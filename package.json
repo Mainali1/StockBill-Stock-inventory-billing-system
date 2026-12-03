@@ -13,7 +13,7 @@
     "dev:web": "vite --config vite.web.config.ts --host 0.0.0.0 --port 3000",
     "build": "vite build --config vite.web.config.ts",
     "preview": "vite preview --config vite.web.config.ts --host 0.0.0.0 --port 3000",
-    "dist": "npm run build && electron-builder --publish never",
+    "dist": "electron-vite build && electron-builder --publish never",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "lint": "eslint .",
     "format": "prettier --write .",
