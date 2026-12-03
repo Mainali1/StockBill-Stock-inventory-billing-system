@@ -221,4 +221,99 @@ describe("DashboardPage component tests", () => {
       expect(screen.getByText("TODAY'S SALES")).toBeInTheDocument();
     });
   });
+
+  it("DASH-6: displays low-inventory monitor items and filters by custom minimum threshold", async () => {
+    const user = userEvent.setup();
+    const callSpy = vi.spyOn(api, "call").mockImplementation(
+      <C extends ChannelName>(channel: C, payload?: unknown): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "dashboard:get") {
+          return Promise.resolve({
+            ...mockDashboardData,
+            restock: [],
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "dashboard:getLowStock") {
+          const req = (payload ?? {}) as { threshold?: number };
+          const threshold = req.threshold ?? 10;
+          if (threshold >= 20) {
+            return Promise.resolve({
+              threshold,
+              totalCount: 2,
+              outOfStockCount: 0,
+              items: [
+                {
+                  productId: 5,
+                  name: "Tea 250g",
+                  code: "TEA-250",
+                  category: "Beverages",
+                  quantity: 6,
+                  reorderLevel: 5,
+                  supplierId: 2,
+                  supplierName: "Ilam Tea Co",
+                },
+                {
+                  productId: 9,
+                  name: "Sugar 1kg",
+                  code: "SUG-1",
+                  category: "Grocery",
+                  quantity: 18,
+                  reorderLevel: 10,
+                  supplierId: 1,
+                  supplierName: "Koshi Wholesale",
+                },
+              ],
+            } as unknown as IpcChannels[C]["out"]);
+          }
+          return Promise.resolve({
+            threshold,
+            totalCount: 1,
+            outOfStockCount: 0,
+            items: [
+              {
+                productId: 5,
+                name: "Tea 250g",
+                code: "TEA-250",
+                category: "Beverages",
+                quantity: 6,
+                reorderLevel: 5,
+                supplierId: 2,
+                supplierName: "Ilam Tea Co",
+              },
+            ],
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      },
+    );
+
+    renderDashboardPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("Low inventory alert (minimum threshold)")).toBeInTheDocument();
+    });
+
+    expect(screen.getByText("Tea 250g")).toBeInTheDocument();
+    expect(screen.getByText("Ilam Tea Co")).toBeInTheDocument();
+    expect(screen.getByText("Need +4")).toBeInTheDocument();
+    expect(screen.queryByText("Sugar 1kg")).not.toBeInTheDocument();
+
+    // Select quick preset <= 20
+    await user.click(screen.getByRole("button", { name: "≤ 20" }));
+
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith("dashboard:getLowStock", { threshold: 20, save: true });
+      expect(screen.getByText("Sugar 1kg")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Need +2")).toBeInTheDocument();
+
+    // Custom threshold input + Apply
+    const thresholdInput = screen.getByLabelText(/Min threshold/i) as HTMLInputElement;
+    await user.clear(thresholdInput);
+    await user.type(thresholdInput, "25");
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith("dashboard:getLowStock", { threshold: 25, save: true });
+    });
+  });
 });

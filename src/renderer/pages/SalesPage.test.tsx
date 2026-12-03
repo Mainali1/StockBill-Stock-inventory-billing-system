@@ -351,4 +351,73 @@ describe("SalesPage component tests", () => {
       expect(calls).toContain("sales:update");
     });
   });
+
+  it("SAL-6: generates and prints a professional PDF invoice for the current transaction", async () => {
+    const user = userEvent.setup();
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+
+    vi.spyOn(api, "call").mockImplementation(
+      <C extends ChannelName>(channel: C): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "sales:picker") {
+          return Promise.resolve(mockPickerData as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "settings:get") {
+          return Promise.resolve({
+            shopName: "Everest Mart Pvt. Ltd.",
+            address: "New Road, Kathmandu",
+            phone: "01-5550123",
+            panVatNo: "601234567",
+            defaultTaxRate: 13,
+            receiptFooter: "Goods once sold are exchangeable within 7 days.",
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "customers:list") {
+          return Promise.resolve([
+            {
+              id: 5,
+              name: "Sita Traders",
+              phone: "9841000000",
+              address: "Patan",
+              balance: 0,
+              createdAt: "2026-01-01 09:00",
+            },
+          ] as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      },
+    );
+
+    renderSalesPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("Basmati Rice 5kg")).toBeInTheDocument();
+    });
+
+    const printInvoiceBtn = screen.getByRole("button", { name: "Print PDF invoice" });
+    expect(printInvoiceBtn).toBeDisabled();
+
+    const basmatiRow = screen.getByText("Basmati Rice 5kg").closest("tr");
+    await user.click(basmatiRow!.querySelector("button")!);
+
+    expect(printInvoiceBtn).toBeEnabled();
+    await user.click(printInvoiceBtn);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("PROFORMA INVOICE");
+    expect(dialog).toHaveTextContent("Everest Mart Pvt. Ltd.");
+    expect(dialog).toHaveTextContent("601234567");
+    expect(dialog).toHaveTextContent("Basmati Rice 5kg");
+    expect(dialog).toHaveTextContent("GRAND TOTAL");
+    expect(dialog).toHaveTextContent("Customer Signature");
+    expect(dialog).toHaveTextContent("Authorized Signatory");
+
+    const triggerPrintBtn = screen.getByRole("button", { name: "Print / Save PDF" });
+    await user.click(triggerPrintBtn);
+
+    expect(printSpy).toHaveBeenCalledTimes(1);
+    expect(document.body.classList.contains("printing-invoice")).toBe(true);
+
+    printSpy.mockRestore();
+    document.body.classList.remove("printing-invoice");
+  });
 });

@@ -1,11 +1,15 @@
 import type {
+  DayBucketDto,
   DuesReportDto,
   ProfitReportDto,
+  ReportDto,
   ReportTab,
   SalesReportDto,
   StockReportDto,
 } from "@shared/ipc/reports";
 import type { MockModule } from "../mockApi";
+import { getMockSessionRole } from "./auth";
+import { getStore } from "./store";
 
 interface MockReportsGetInput {
   tab: ReportTab;
@@ -13,103 +17,216 @@ interface MockReportsGetInput {
   to: string;
 }
 
+function escapeCsvCell(value: string | number): string {
+  const s = String(value);
+  if (/[",\n\r]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+function buildReport(tab: ReportTab, from: string, to: string): ReportDto {
+  const store = getStore();
+  const rangeSales = store.sales.filter((s) => {
+    const d = s.soldAt.slice(0, 10);
+    return d >= from && d <= to;
+  });
+
+  const dayMap = new Map<string, DayBucketDto>();
+  for (const s of rangeSales) {
+    const d = s.soldAt.slice(0, 10);
+    const cur = dayMap.get(d) ?? { date: d, sales: 0, profit: 0, count: 0 };
+    cur.sales += s.quantity * s.unitPrice;
+    cur.profit += s.quantity * (s.unitPrice - s.unitCost);
+    cur.count += 1;
+    dayMap.set(d, cur);
+  }
+  const byDay = Array.from(dayMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+
+  if (tab === "profit") {
+    const totalSales = rangeSales.reduce((acc, s) => acc + s.quantity * s.unitPrice, 0);
+    const costOfGoods = rangeSales.reduce((acc, s) => acc + s.quantity * s.unitCost, 0);
+    const grossProfit = totalSales - costOfGoods;
+
+    const topMap = new Map<
+      number,
+      { productId: number; name: string; sold: number; sales: number; profit: number }
+    >();
+    for (const s of rangeSales) {
+      const cur = topMap.get(s.productId) ?? {
+        productId: s.productId,
+        name: s.productName,
+        sold: 0,
+        sales: 0,
+        profit: 0,
+      };
+      cur.sold += s.quantity;
+      cur.sales += s.quantity * s.unitPrice;
+      cur.profit += s.quantity * (s.unitPrice - s.unitCost);
+      topMap.set(s.productId, cur);
+    }
+    const top = Array.from(topMap.values())
+      .sort((a, b) => b.profit - a.profit || b.sales - a.sales)
+      .slice(0, 10);
+
+    const profitReport: ProfitReportDto = {
+      tab: "profit",
+      totalSales,
+      costOfGoods,
+      grossProfit,
+      count: rangeSales.length,
+      byDay,
+      top,
+    };
+    return profitReport;
+  }
+
+  if (tab === "sales") {
+    const total = rangeSales.reduce((acc, s) => acc + s.quantity * s.unitPrice, 0);
+    let byHour: number[] | null = null;
+    if (from === to) {
+      byHour = new Array<number>(24).fill(0);
+      for (const s of rangeSales) {
+        const hr = Number(s.soldAt.slice(11, 13));
+        if (Number.isInteger(hr) && hr >= 0 && hr < 24) {
+          byHour[hr] = (byHour[hr] ?? 0) + s.quantity * s.unitPrice;
+        }
+      }
+    }
+
+    const salesReport: SalesReportDto = {
+      tab: "sales",
+      total,
+      count: rangeSales.length,
+      byDay,
+      byHour,
+    };
+    return salesReport;
+  }
+
+  if (tab === "stock") {
+    const activeProducts = store.products.filter((p) => !p.archived);
+    const valuation = activeProducts.reduce((acc, p) => acc + p.quantity * p.cost, 0);
+    const low = activeProducts
+      .filter((p) => p.quantity <= p.reorderLevel)
+      .sort((a, b) => a.quantity - b.quantity || a.name.localeCompare(b.name))
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        quantity: p.quantity,
+        reorderLevel: p.reorderLevel,
+        status: p.quantity === 0 ? ("OUT" as const) : ("LOW" as const),
+      }));
+
+    const stockReport: StockReportDto = {
+      tab: "stock",
+      valuation,
+      productCount: activeProducts.length,
+      low,
+    };
+    return stockReport;
+  }
+
+  const suppliersWithDues = store.suppliers
+    .filter((s) => !s.archived)
+    .map((s) => ({
+      id: s.id,
+      name: s.name,
+      due: s.invoices.reduce((acc, inv) => acc + (inv.total - inv.paidAmount), 0),
+    }))
+    .filter((s) => s.due > 0)
+    .sort((a, b) => b.due - a.due);
+
+  const duesReport: DuesReportDto = {
+    tab: "dues",
+    suppliers: suppliersWithDues,
+    totalDue: suppliersWithDues.reduce((acc, s) => acc + s.due, 0),
+  };
+  return duesReport;
+}
+
+function toCsv(report: ReportDto): string {
+  const lines: string[] = [];
+  if (report.tab === "sales") {
+    lines.push("Date,Sale Rows,Sales (Rs.)");
+    for (const row of report.byDay) {
+      lines.push(
+        [escapeCsvCell(row.date), escapeCsvCell(row.count), escapeCsvCell((row.sales / 100).toFixed(2))].join(","),
+      );
+    }
+  } else if (report.tab === "profit") {
+    lines.push("Date,Sale Rows,Sales (Rs.),Profit (Rs.)");
+    for (const row of report.byDay) {
+      lines.push(
+        [
+          escapeCsvCell(row.date),
+          escapeCsvCell(row.count),
+          escapeCsvCell((row.sales / 100).toFixed(2)),
+          escapeCsvCell((row.profit / 100).toFixed(2)),
+        ].join(","),
+      );
+    }
+  } else if (report.tab === "stock") {
+    lines.push("Product,Quantity,Reorder Level,Status");
+    for (const row of report.low) {
+      lines.push(
+        [
+          escapeCsvCell(row.name),
+          escapeCsvCell(row.quantity),
+          escapeCsvCell(row.reorderLevel),
+          escapeCsvCell(row.status),
+        ].join(","),
+      );
+    }
+  } else {
+    lines.push("Supplier,Balance Due (Rs.)");
+    for (const row of report.suppliers) {
+      lines.push([escapeCsvCell(row.name), escapeCsvCell((row.due / 100).toFixed(2))].join(","));
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+
 const reportsMock: MockModule = {
   "reports:get": (rawInput: unknown) => {
     const { tab, from, to } = rawInput as MockReportsGetInput;
-
-    if (tab === "profit") {
-      const profitReport: ProfitReportDto = {
-        tab: "profit",
-        totalSales: 28640000,
-        costOfGoods: 21930000,
-        grossProfit: 6710000,
-        count: 142,
-        byDay: [
-          { date: "2026-11-01", sales: 70000, profit: 16000, count: 5 },
-          { date: "2026-11-02", sales: 95000, profit: 22000, count: 7 },
-          { date: "2026-11-03", sales: 60000, profit: 14000, count: 4 },
-          { date: "2026-11-04", sales: 120000, profit: 28000, count: 8 },
-          { date: "2026-11-05", sales: 150000, profit: 35000, count: 10 },
-          { date: "2026-11-06", sales: 85000, profit: 20000, count: 6 },
-          { date: "2026-11-07", sales: 110000, profit: 26000, count: 8 },
-        ],
-        top: [
-          { productId: 1, name: "Basmati rice 5kg", sold: 96, sales: 11040000, profit: 1632000 },
-          { productId: 2, name: "Sunflower oil 1L", sold: 120, sales: 3840000, profit: 600000 },
-          { productId: 3, name: "Sugar 1kg", sold: 210, sales: 2310000, profit: 315000 },
-          { productId: 4, name: "Tea 250g", sold: 80, sales: 2240000, profit: 360000 },
-          { productId: 5, name: "Notebook A4", sold: 150, sales: 1350000, profit: 270000 },
-        ],
+    const isCashier = getMockSessionRole() === "cashier";
+    if (isCashier && (tab === "profit" || tab === "dues")) {
+      throw {
+        code: "FORBIDDEN",
+        message: "Owner permission is required to view profit or supplier dues reports.",
       };
-      return profitReport;
     }
-
-    if (tab === "sales") {
-      const salesReport: SalesReportDto = {
-        tab: "sales",
-        total: 28640000,
-        count: 142,
-        byDay: [
-          { date: "2026-11-01", sales: 70000, profit: 16000, count: 5 },
-          { date: "2026-11-02", sales: 95000, profit: 22000, count: 7 },
-          { date: "2026-11-03", sales: 60000, profit: 14000, count: 4 },
-          { date: "2026-11-04", sales: 120000, profit: 28000, count: 8 },
-          { date: "2026-11-05", sales: 150000, profit: 35000, count: 10 },
-          { date: "2026-11-06", sales: 85000, profit: 20000, count: 6 },
-          { date: "2026-11-07", sales: 110000, profit: 26000, count: 8 },
-        ],
-        byHour:
-          from === to
-            ? [
-                0, 0, 0, 0, 0, 0, 0, 0, 0, 20000, 30000, 15000, 45000, 10000, 25000, 0, 0,
-                0, 0, 0, 0, 0, 0, 0,
-              ]
-            : null,
+    const report = buildReport(tab, from, to);
+    if (isCashier && report.tab === "sales") {
+      return {
+        ...report,
+        byDay: report.byDay.map((d) => ({ ...d, profit: 0 })),
       };
-      return salesReport;
     }
-
-    if (tab === "stock") {
-      const stockReport: StockReportDto = {
-        tab: "stock",
-        valuation: 45000000,
-        productCount: 12,
-        low: [
-          { id: 4, name: "Sunflower Oil 1L", quantity: 4, reorderLevel: 12, status: "LOW" },
-          { id: 5, name: "Tea 250g", quantity: 2, reorderLevel: 8, status: "LOW" },
-          { id: 7, name: "Salt 1kg", quantity: 0, reorderLevel: 15, status: "OUT" },
-          { id: 8, name: "Notebook A4", quantity: 5, reorderLevel: 15, status: "LOW" },
-        ],
-      };
-      return stockReport;
+    if (isCashier && report.tab === "stock") {
+      return { ...report, valuation: 0 };
     }
-
-    if (tab === "dues") {
-      const duesReport: DuesReportDto = {
-        tab: "dues",
-        suppliers: [
-          { id: 1, name: "Koshi Wholesale", due: 3500000 },
-          { id: 3, name: "Himal Traders", due: 1500000 },
-          { id: 4, name: "Sagarmatha Stationers", due: 2000000 },
-        ],
-        totalDue: 7000000,
-      };
-      return duesReport;
-    }
-
-    return {
-      tab: "sales",
-      total: 0,
-      count: 0,
-      byDay: [],
-      byHour: null,
-    };
+    return report;
   },
 
-  "reports:exportCsv": () => {
+  "reports:exportCsv": (rawInput: unknown) => {
+    const { tab, from, to } = rawInput as MockReportsGetInput;
+    const isCashier = getMockSessionRole() === "cashier";
+    if (isCashier && (tab === "profit" || tab === "dues")) {
+      throw {
+        code: "FORBIDDEN",
+        message: "Owner permission is required to export profit or supplier dues reports.",
+      };
+    }
+    const report = buildReport(tab, from, to);
+    const csvContent = toCsv(report);
+    const filename = `stockbill-${tab}-${from}-to-${to}.csv`;
     return {
       saved: true,
-      path: "/mock/download/stockbill-report.csv",
+      path: filename,
+      csvContent,
+      filename,
     };
   },
 };

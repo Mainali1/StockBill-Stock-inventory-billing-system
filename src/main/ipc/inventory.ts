@@ -2,6 +2,7 @@ import { z } from "zod";
 import type BetterSqlite3 from "better-sqlite3";
 import { handle } from "./handle";
 import * as inventoryRepo from "../db/repositories/inventory";
+import { getSessionRole } from "../session";
 
 const listInputSchema = z.object({
   search: z.string().optional(),
@@ -27,22 +28,36 @@ const deleteInputSchema = z.object({
 
 export function register(_db: BetterSqlite3.Database): void {
   handle("inventory:list", listInputSchema, { auth: true }, async (input, ctx) => {
-    return inventoryRepo.list(ctx.db, input);
+    const items = inventoryRepo.list(ctx.db, input);
+    if (getSessionRole(ctx.session) === "cashier") {
+      return items.map((item) => ({ ...item, cost: 0 }));
+    }
+    return items;
   });
 
   handle("inventory:categories", z.void(), { auth: true }, async (_input, ctx) => {
     return inventoryRepo.listCategories(ctx.db);
   });
 
-  handle("inventory:save", productInputSchema, { auth: true }, async (input, ctx) => {
-    return inventoryRepo.saveProduct(ctx.db, {
-      ...input,
-      code: input.code ?? null,
-      supplierId: input.supplierId ?? null,
-    });
-  });
+  handle(
+    "inventory:save",
+    productInputSchema,
+    { auth: true, roles: ["owner"] },
+    async (input, ctx) => {
+      return inventoryRepo.saveProduct(ctx.db, {
+        ...input,
+        code: input.code ?? null,
+        supplierId: input.supplierId ?? null,
+      });
+    },
+  );
 
-  handle("inventory:delete", deleteInputSchema, { auth: true }, async (input, ctx) => {
-    return inventoryRepo.deleteProduct(ctx.db, input.id);
-  });
+  handle(
+    "inventory:delete",
+    deleteInputSchema,
+    { auth: true, roles: ["owner"] },
+    async (input, ctx) => {
+      return inventoryRepo.deleteProduct(ctx.db, input.id);
+    },
+  );
 }

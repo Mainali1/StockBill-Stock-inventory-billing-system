@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from "react";
+import type { UserRole } from "@shared/ipc/auth";
 import { call, ApiCallError } from "../api";
 
 interface LoginPageProps {
   version: string;
   shopName: string;
-  onSuccess: (data: { username: string; shopName: string }) => void;
+  onSuccess: (data: { username: string; shopName: string; role?: UserRole }) => void;
 }
 
 export function LoginPage({ version, shopName, onSuccess }: LoginPageProps): JSX.Element {

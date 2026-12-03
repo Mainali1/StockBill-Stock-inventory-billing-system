@@ -37,6 +37,9 @@ const SCREEN_BY_PREFIX: Record<string, string> = {
   SAL: "Sales",
   DASH: "Dashboard",
   REP: "Reports",
+  RBAC: "Settings, NavBar, Dashboard, Inventory, Reports",
+  BKP: "Settings",
+  UPD: "Settings",
   REL: "None (release pipeline)",
 };
 
@@ -45,6 +48,13 @@ const SCREEN_BY_ID: Record<string, string> = {
   "AUTH-2": "Login",
   "AUTH-3": "All screens (session check in the main process)",
   "AUTH-5": "Login",
+  "RBAC-1": "All IPC handlers (main process)",
+  "RBAC-2": "Settings",
+  "RBAC-3": "Settings",
+  "RBAC-4": "NavBar",
+  "RBAC-5": "Dashboard",
+  "RBAC-6": "Inventory",
+  "RBAC-7": "Reports",
   "REL-4": "Setup, Login",
   "REL-6": "None (repository test)",
 };

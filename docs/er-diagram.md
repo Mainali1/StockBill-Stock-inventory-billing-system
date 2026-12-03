@@ -10,6 +10,8 @@ erDiagram
         INTEGER id PK
         TEXT username UK
         TEXT password_hash
+        TEXT role
+        INTEGER active
         TEXT created_at
     }
 
@@ -85,8 +87,9 @@ erDiagram
 
 ## Reading the diagram
 
-- `users` and `settings` have no relations. There is one owner account, and `settings` holds
-  key and value pairs such as `shop_name`.
+- `users` and `settings` have no relations. `users` stores `owner` and `cashier` (Desk Clerk)
+  accounts with an `active` flag, and `settings` holds key/value pairs including `shop_name`,
+  `low_stock_threshold`, backup schedule/directory config, and GitHub updater preferences.
 - A product may have no supplier, because `products.supplier_id` is optional. That is why the
   supplier to product line starts with the "zero or one" mark. Every other foreign key is required.
 - A supplier invoice must list at least one item (SUP-3), so its line to

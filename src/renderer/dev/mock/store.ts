@@ -1,0 +1,565 @@
+import type { UserRole } from "@shared/ipc/auth";
+import type { CustomerPaymentDto } from "@shared/ipc/customers";
+import type { StockAdjustmentDto } from "@shared/ipc/inventory";
+import type { PaymentMethod, SaleBillDto, SaleRowDto } from "@shared/ipc/sales";
+import type { AutoBackupStateDto, ShopSettingsDto } from "@shared/ipc/settings";
+import type { InvoiceDto } from "@shared/ipc/suppliers";
+import type { UpdaterConfigDto } from "@shared/ipc/updater";
+import { DEFAULT_RETENTION_COUNT } from "../../../main/domain/backup";
+import { DEFAULT_LOW_STOCK_THRESHOLD } from "../../../main/domain/dashboard";
+import { todayDb } from "../../../main/domain/dates";
+import { DEFAULT_GITHUB_OWNER, DEFAULT_GITHUB_REPO } from "../../../main/domain/updater";
+
+export interface StoreUser {
+  id: number;
+  username: string;
+  password: string;
+  role: UserRole;
+  active: boolean;
+}
+
+export interface StoreProduct {
+  id: number;
+  name: string;
+  code: string | null;
+  category: string;
+  supplierId: number | null;
+  cost: number;
+  price: number;
+  quantity: number;
+  reorderLevel: number;
+  archived: boolean;
+}
+
+export interface StoreSupplier {
+  id: number;
+  name: string;
+  contactName: string | null;
+  phone: string | null;
+  address: string | null;
+  supplies: string | null;
+  archived: boolean;
+  invoices: InvoiceDto[];
+}
+
+export interface StoreCustomer {
+  id: number;
+  name: string;
+  phone: string | null;
+  address: string | null;
+  notes: string | null;
+  archived: boolean;
+}
+
+export interface StoreSaleRecord {
+  id: number;
+  billNo: string | null;
+  soldAt: string;
+  productId: number;
+  productName: string;
+  quantity: number;
+  unitPrice: number;
+  unitCost: number;
+  paymentMethod: PaymentMethod;
+  customerId: number | null;
+  customerName: string | null;
+}
+
+export interface StoreState {
+  version: number;
+  hasUser: boolean;
+  settings: ShopSettingsDto;
+  users: StoreUser[];
+  products: StoreProduct[];
+  suppliers: StoreSupplier[];
+  customers: StoreCustomer[];
+  customerPayments: CustomerPaymentDto[];
+  sales: StoreSaleRecord[];
+  bills: SaleBillDto[];
+  stockAdjustments: StockAdjustmentDto[];
+  autoBackup: AutoBackupStateDto;
+  updaterConfig: UpdaterConfigDto;
+  lowStockThreshold: number;
+  nextIds: {
+    user: number;
+    product: number;
+    supplier: number;
+    invoice: number;
+    customer: number;
+    customerPayment: number;
+    sale: number;
+    bill: number;
+    adjustment: number;
+  };
+}
+
+export function createDefaultAutoBackupState(): AutoBackupStateDto {
+  return {
+    config: {
+      enabled: false,
+      directory: "StockBill Backups",
+      schedule: "both",
+      retentionCount: DEFAULT_RETENTION_COUNT,
+    },
+    lastBackupAt: null,
+    lastBackupFile: null,
+    lastStatus: "NEVER",
+    lastError: null,
+    files: [],
+  };
+}
+
+export function createDefaultUpdaterConfig(): UpdaterConfigDto {
+  return {
+    autoCheckOnLaunch: true,
+    repoOwner: DEFAULT_GITHUB_OWNER,
+    repoName: DEFAULT_GITHUB_REPO,
+  };
+}
+
+const STORAGE_KEY = "stockbill_web_store_v1";
+
+function shiftDateStr(baseYmd: string, deltaDays: number): string {
+  const parts = baseYmd.split("-").map(Number);
+  const d = new Date(parts[0] ?? 2026, (parts[1] ?? 1) - 1, parts[2] ?? 1);
+  d.setDate(d.getDate() + deltaDays);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+export function createSeedState(): StoreState {
+  const today = todayDb();
+  const d1 = shiftDateStr(today, -1);
+  const d2 = shiftDateStr(today, -2);
+  const d3 = shiftDateStr(today, -3);
+  const d4 = shiftDateStr(today, -4);
+  const d5 = shiftDateStr(today, -5);
+
+  const products: StoreProduct[] = [
+    { id: 1, name: "Basmati Rice 5kg", code: "RICE5", category: "Grocery", supplierId: 1, cost: 98000, price: 115000, quantity: 24, reorderLevel: 10, archived: false },
+    { id: 2, name: "Lentils 1kg", code: "LENT1", category: "Grocery", supplierId: 1, cost: 14000, price: 17000, quantity: 35, reorderLevel: 15, archived: false },
+    { id: 3, name: "Wheat Flour 5kg", code: "FLR5", category: "Grocery", supplierId: 1, cost: 52000, price: 60000, quantity: 18, reorderLevel: 8, archived: false },
+    { id: 4, name: "Sunflower Oil 1L", code: "OIL1", category: "Grocery", supplierId: 2, cost: 27000, price: 32000, quantity: 4, reorderLevel: 12, archived: false },
+    { id: 5, name: "Tea 250g", code: "TEA250", category: "Grocery", supplierId: 3, cost: 23500, price: 28000, quantity: 2, reorderLevel: 8, archived: false },
+    { id: 6, name: "Sugar 1kg", code: "SUG1", category: "Grocery", supplierId: 3, cost: 9500, price: 11000, quantity: 60, reorderLevel: 20, archived: false },
+    { id: 7, name: "Salt 1kg", code: "SALT1", category: "Grocery", supplierId: 3, cost: 2200, price: 2800, quantity: 0, reorderLevel: 15, archived: false },
+    { id: 8, name: "Notebook A4", code: "NB04", category: "Stationery", supplierId: 4, cost: 7200, price: 9000, quantity: 5, reorderLevel: 15, archived: false },
+    { id: 9, name: "Ballpoint Pen Pack", code: "PEN10", category: "Stationery", supplierId: 4, cost: 4500, price: 6000, quantity: 40, reorderLevel: 12, archived: false },
+    { id: 10, name: "Marker Set", code: "MRK4", category: "Stationery", supplierId: 4, cost: 12000, price: 16000, quantity: 22, reorderLevel: 6, archived: false },
+    { id: 11, name: "Soap Bar", code: "SOAP1", category: "Household", supplierId: 5, cost: 3600, price: 4500, quantity: 80, reorderLevel: 25, archived: false },
+    { id: 12, name: "Detergent Powder 1kg", code: "DET1", category: "Household", supplierId: 5, cost: 13000, price: 16000, quantity: 14, reorderLevel: 10, archived: false },
+  ];
+
+  const suppliers: StoreSupplier[] = [
+    {
+      id: 1,
+      name: "Koshi Wholesale",
+      contactName: "Koshi Rep",
+      phone: "9800000001",
+      address: "Biratnagar",
+      supplies: "Grocery staples",
+      archived: false,
+      invoices: [
+        {
+          id: 6,
+          supplierId: 1,
+          supplierName: "Koshi Wholesale",
+          invoiceNo: "KW-2026-019",
+          invoiceDate: d2,
+          total: 1568000,
+          paidAmount: 0,
+          status: "DUE",
+          items: [{ productId: 1, productName: "Basmati Rice 5kg", quantity: 16, unitCost: 98000 }],
+        },
+        {
+          id: 1,
+          supplierId: 1,
+          supplierName: "Koshi Wholesale",
+          invoiceNo: "KW-2026-014",
+          invoiceDate: d5,
+          total: 6380000,
+          paidAmount: 6380000,
+          status: "PAID",
+          items: [
+            { productId: 1, productName: "Basmati Rice 5kg", quantity: 38, unitCost: 98000 },
+            { productId: 2, productName: "Lentils 1kg", quantity: 56, unitCost: 14000 },
+            { productId: 3, productName: "Wheat Flour 5kg", quantity: 36, unitCost: 52000 },
+          ],
+        },
+      ],
+    },
+    {
+      id: 2,
+      name: "Everest Oil Depot",
+      contactName: "Everest Rep",
+      phone: "9800000002",
+      address: "Kathmandu",
+      supplies: "Cooking oil",
+      archived: false,
+      invoices: [
+        {
+          id: 2,
+          supplierId: 2,
+          supplierName: "Everest Oil Depot",
+          invoiceNo: "EOD-0881",
+          invoiceDate: d4,
+          total: 810000,
+          paidAmount: 810000,
+          status: "PAID",
+          items: [{ productId: 4, productName: "Sunflower Oil 1L", quantity: 30, unitCost: 27000 }],
+        },
+      ],
+    },
+    {
+      id: 3,
+      name: "Himal Traders",
+      contactName: "Himal Rep",
+      phone: "9800000003",
+      address: "Pokhara",
+      supplies: "Tea, sugar, salt",
+      archived: false,
+      invoices: [
+        {
+          id: 3,
+          supplierId: 3,
+          supplierName: "Himal Traders",
+          invoiceNo: "HT-3302",
+          invoiceDate: d3,
+          total: 1788700,
+          paidAmount: 894350,
+          status: "DUE",
+          items: [
+            { productId: 5, productName: "Tea 250g", quantity: 33, unitCost: 23500 },
+            { productId: 6, productName: "Sugar 1kg", quantity: 96, unitCost: 9500 },
+            { productId: 7, productName: "Salt 1kg", quantity: 46, unitCost: 2200 },
+          ],
+        },
+      ],
+    },
+    {
+      id: 4,
+      name: "Sagarmatha Stationers",
+      contactName: "Sagarmatha Rep",
+      phone: "9800000004",
+      address: "Kathmandu",
+      supplies: "Stationery",
+      archived: false,
+      invoices: [
+        {
+          id: 4,
+          supplierId: 4,
+          supplierName: "Sagarmatha Stationers",
+          invoiceNo: "SS-207",
+          invoiceDate: d1,
+          total: 741000,
+          paidAmount: 0,
+          status: "DUE",
+          items: [
+            { productId: 8, productName: "Notebook A4", quantity: 35, unitCost: 7200 },
+            { productId: 9, productName: "Ballpoint Pen Pack", quantity: 50, unitCost: 4500 },
+            { productId: 10, productName: "Marker Set", quantity: 22, unitCost: 12000 },
+          ],
+        },
+      ],
+    },
+    {
+      id: 5,
+      name: "Mechi Household Supplies",
+      contactName: "Mechi Rep",
+      phone: "9800000005",
+      address: "Jhapa",
+      supplies: "Soap, cleaning",
+      archived: false,
+      invoices: [
+        {
+          id: 5,
+          supplierId: 5,
+          supplierName: "Mechi Household Supplies",
+          invoiceNo: "MH-118",
+          invoiceDate: d1,
+          total: 659800,
+          paidAmount: 659800,
+          status: "PAID",
+          items: [
+            { productId: 11, productName: "Soap Bar", quantity: 93, unitCost: 3600 },
+            { productId: 12, productName: "Detergent Powder 1kg", quantity: 25, unitCost: 13000 },
+          ],
+        },
+      ],
+    },
+  ];
+
+  const customers: StoreCustomer[] = [
+    { id: 1, name: "Aarav Shrestha", phone: "9841001122", address: "Main Road, Ward 4", notes: "Monthly grocery account", archived: false },
+    { id: 2, name: "Sita Gurung", phone: "9842003344", address: "College Chowk", notes: "Local tea shop", archived: false },
+    { id: 3, name: "Madan Karki", phone: "9813005566", address: "Hospital Lane", notes: null, archived: false },
+  ];
+
+  const bills: SaleBillDto[] = [
+    {
+      id: 1,
+      billNo: "BILL-0001",
+      soldAt: `${d3} 10:15`,
+      customerId: 1,
+      customerName: "Aarav Shrestha",
+      paymentMethod: "CREDIT",
+      subtotal: 294000,
+      discount: 0,
+      taxRate: 0,
+      taxAmount: 0,
+      total: 294000,
+      items: [
+        { productId: 1, productName: "Basmati Rice 5kg", quantity: 2, unitPrice: 115000, lineTotal: 230000 },
+        { productId: 4, productName: "Sunflower Oil 1L", quantity: 2, unitPrice: 32000, lineTotal: 64000 },
+      ],
+    },
+    {
+      id: 2,
+      billNo: "BILL-0002",
+      soldAt: `${d2} 14:20`,
+      customerId: 2,
+      customerName: "Sita Gurung",
+      paymentMethod: "CREDIT",
+      subtotal: 162000,
+      discount: 2000,
+      taxRate: 0,
+      taxAmount: 0,
+      total: 160000,
+      items: [
+        { productId: 5, productName: "Tea 250g", quantity: 3, unitPrice: 28000, lineTotal: 84000 },
+        { productId: 6, productName: "Sugar 1kg", quantity: 6, unitPrice: 11000, lineTotal: 66000 },
+        { productId: 9, productName: "Ballpoint Pen Pack", quantity: 2, unitPrice: 6000, lineTotal: 12000 },
+      ],
+    },
+    {
+      id: 3,
+      billNo: "BILL-0003",
+      soldAt: `${d1} 16:45`,
+      customerId: null,
+      customerName: null,
+      paymentMethod: "QR",
+      subtotal: 194000,
+      discount: 0,
+      taxRate: 0,
+      taxAmount: 0,
+      total: 194000,
+      items: [
+        { productId: 3, productName: "Wheat Flour 5kg", quantity: 2, unitPrice: 60000, lineTotal: 120000 },
+        { productId: 2, productName: "Lentils 1kg", quantity: 3, unitPrice: 17000, lineTotal: 51000 },
+        { productId: 11, productName: "Soap Bar", quantity: 5, unitPrice: 4500, lineTotal: 22500 },
+      ],
+    },
+    {
+      id: 4,
+      billNo: "BILL-0004",
+      soldAt: `${today} 09:30`,
+      customerId: null,
+      customerName: null,
+      paymentMethod: "CASH",
+      subtotal: 164000,
+      discount: 0,
+      taxRate: 0,
+      taxAmount: 0,
+      total: 164000,
+      items: [
+        { productId: 1, productName: "Basmati Rice 5kg", quantity: 1, unitPrice: 115000, lineTotal: 115000 },
+        { productId: 12, productName: "Detergent Powder 1kg", quantity: 2, unitPrice: 16000, lineTotal: 32000 },
+        { productId: 2, productName: "Lentils 1kg", quantity: 1, unitPrice: 17000, lineTotal: 17000 },
+      ],
+    },
+    {
+      id: 5,
+      billNo: "BILL-0005",
+      soldAt: `${today} 11:15`,
+      customerId: 3,
+      customerName: "Madan Karki",
+      paymentMethod: "QR",
+      subtotal: 82000,
+      discount: 0,
+      taxRate: 0,
+      taxAmount: 0,
+      total: 82000,
+      items: [
+        { productId: 10, productName: "Marker Set", quantity: 3, unitPrice: 16000, lineTotal: 48000 },
+        { productId: 8, productName: "Notebook A4", quantity: 2, unitPrice: 9000, lineTotal: 18000 },
+        { productId: 12, productName: "Detergent Powder 1kg", quantity: 1, unitPrice: 16000, lineTotal: 16000 },
+      ],
+    },
+  ];
+
+  const sales: StoreSaleRecord[] = [
+    { id: 1, billNo: "BILL-0001", soldAt: `${d3} 10:15`, productId: 1, productName: "Basmati Rice 5kg", quantity: 2, unitPrice: 115000, unitCost: 98000, paymentMethod: "CREDIT", customerId: 1, customerName: "Aarav Shrestha" },
+    { id: 2, billNo: "BILL-0001", soldAt: `${d3} 10:15`, productId: 4, productName: "Sunflower Oil 1L", quantity: 2, unitPrice: 32000, unitCost: 27000, paymentMethod: "CREDIT", customerId: 1, customerName: "Aarav Shrestha" },
+    { id: 3, billNo: "BILL-0002", soldAt: `${d2} 14:20`, productId: 5, productName: "Tea 250g", quantity: 3, unitPrice: 28000, unitCost: 23500, paymentMethod: "CREDIT", customerId: 2, customerName: "Sita Gurung" },
+    { id: 4, billNo: "BILL-0002", soldAt: `${d2} 14:20`, productId: 6, productName: "Sugar 1kg", quantity: 6, unitPrice: 11000, unitCost: 9500, paymentMethod: "CREDIT", customerId: 2, customerName: "Sita Gurung" },
+    { id: 5, billNo: "BILL-0002", soldAt: `${d2} 14:20`, productId: 9, productName: "Ballpoint Pen Pack", quantity: 2, unitPrice: 6000, unitCost: 4500, paymentMethod: "CREDIT", customerId: 2, customerName: "Sita Gurung" },
+    { id: 6, billNo: "BILL-0003", soldAt: `${d1} 16:45`, productId: 3, productName: "Wheat Flour 5kg", quantity: 2, unitPrice: 60000, unitCost: 52000, paymentMethod: "QR", customerId: null, customerName: null },
+    { id: 7, billNo: "BILL-0003", soldAt: `${d1} 16:45`, productId: 2, productName: "Lentils 1kg", quantity: 3, unitPrice: 17000, unitCost: 14000, paymentMethod: "QR", customerId: null, customerName: null },
+    { id: 8, billNo: "BILL-0003", soldAt: `${d1} 16:45`, productId: 11, productName: "Soap Bar", quantity: 5, unitPrice: 4500, unitCost: 3600, paymentMethod: "QR", customerId: null, customerName: null },
+    { id: 9, billNo: "BILL-0004", soldAt: `${today} 09:30`, productId: 1, productName: "Basmati Rice 5kg", quantity: 1, unitPrice: 115000, unitCost: 98000, paymentMethod: "CASH", customerId: null, customerName: null },
+    { id: 10, billNo: "BILL-0004", soldAt: `${today} 09:30`, productId: 12, productName: "Detergent Powder 1kg", quantity: 2, unitPrice: 16000, unitCost: 13000, paymentMethod: "CASH", customerId: null, customerName: null },
+    { id: 11, billNo: "BILL-0004", soldAt: `${today} 09:30`, productId: 2, productName: "Lentils 1kg", quantity: 1, unitPrice: 17000, unitCost: 14000, paymentMethod: "CASH", customerId: null, customerName: null },
+    { id: 12, billNo: "BILL-0005", soldAt: `${today} 11:15`, productId: 10, productName: "Marker Set", quantity: 3, unitPrice: 16000, unitCost: 12000, paymentMethod: "QR", customerId: 3, customerName: "Madan Karki" },
+    { id: 13, billNo: "BILL-0005", soldAt: `${today} 11:15`, productId: 8, productName: "Notebook A4", quantity: 2, unitPrice: 9000, unitCost: 7200, paymentMethod: "QR", customerId: 3, customerName: "Madan Karki" },
+    { id: 14, billNo: "BILL-0005", soldAt: `${today} 11:15`, productId: 12, productName: "Detergent Powder 1kg", quantity: 1, unitPrice: 16000, unitCost: 13000, paymentMethod: "QR", customerId: 3, customerName: "Madan Karki" },
+  ];
+
+  const customerPayments: CustomerPaymentDto[] = [
+    { id: 1, customerId: 1, amount: 100000, note: "Partial cash payment", paidAt: `${d1} 18:00` },
+  ];
+
+  return {
+    version: 1,
+    hasUser: true,
+    settings: {
+      shopName: "Demo Mart",
+      address: "Main Bazaar, Biratnagar",
+      phone: "9800000000",
+      panVatNo: "601234567",
+      defaultTaxRate: 13,
+      receiptFooter: "Thank you for shopping with us! Goods sold are returnable within 7 days with bill.",
+    },
+    users: [
+      { id: 1, username: "admin", password: "password123", role: "owner", active: true },
+      { id: 2, username: "cashier1", password: "password123", role: "cashier", active: true },
+    ],
+    products,
+    suppliers,
+    customers,
+    customerPayments,
+    sales,
+    bills,
+    stockAdjustments: [
+      {
+        id: 1,
+        productId: 4,
+        productName: "Sunflower Oil 1L",
+        delta: -1,
+        reason: "DAMAGED",
+        note: "Leaking bottle during shelf restock",
+        createdAt: `${d2} 09:10`,
+      },
+    ],
+    autoBackup: createDefaultAutoBackupState(),
+    updaterConfig: createDefaultUpdaterConfig(),
+    lowStockThreshold: DEFAULT_LOW_STOCK_THRESHOLD,
+    nextIds: {
+      user: 3,
+      product: 13,
+      supplier: 6,
+      invoice: 7,
+      customer: 4,
+      customerPayment: 2,
+      sale: 15,
+      bill: 6,
+      adjustment: 2,
+    },
+  };
+}
+
+let cachedState: StoreState | null = null;
+
+function loadFromStorage(): StoreState | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoreState;
+    if (parsed && parsed.version === 1 && Array.isArray(parsed.products)) {
+      if (!parsed.autoBackup) {
+        parsed.autoBackup = createDefaultAutoBackupState();
+      }
+      if (!parsed.updaterConfig) {
+        parsed.updaterConfig = createDefaultUpdaterConfig();
+      }
+      if (typeof parsed.lowStockThreshold !== "number" || !Number.isFinite(parsed.lowStockThreshold)) {
+        parsed.lowStockThreshold = DEFAULT_LOW_STOCK_THRESHOLD;
+      }
+      return parsed;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+export function getStore(): StoreState {
+  if (cachedState === null) {
+    cachedState = loadFromStorage() ?? createSeedState();
+  }
+  return cachedState;
+}
+
+export function saveStore(): void {
+  if (!cachedState || typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(cachedState));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function replaceStore(next: StoreState): void {
+  if (!next.autoBackup) {
+    next.autoBackup = createDefaultAutoBackupState();
+  }
+  if (!next.updaterConfig) {
+    next.updaterConfig = createDefaultUpdaterConfig();
+  }
+  if (typeof next.lowStockThreshold !== "number" || !Number.isFinite(next.lowStockThreshold)) {
+    next.lowStockThreshold = DEFAULT_LOW_STOCK_THRESHOLD;
+  }
+  cachedState = next;
+  saveStore();
+}
+
+export function resetDemoStore(): void {
+  cachedState = createSeedState();
+  saveStore();
+}
+
+export function toSaleRowDto(r: StoreSaleRecord): SaleRowDto {
+  const lineTotal = r.quantity * r.unitPrice;
+  const profit = r.quantity * (r.unitPrice - r.unitCost);
+  return {
+    id: r.id,
+    soldAt: r.soldAt,
+    productId: r.productId,
+    productName: r.productName,
+    quantity: r.quantity,
+    unitPrice: r.unitPrice,
+    unitCost: r.unitCost,
+    lineTotal,
+    profit,
+    billNo: r.billNo,
+    paymentMethod: r.paymentMethod,
+    customerName: r.customerName,
+  };
+}
+
+export function getCustomerDue(state: StoreState, customerId: number): number {
+  const creditTotal = state.bills
+    .filter((b) => b.customerId === customerId && b.paymentMethod === "CREDIT")
+    .reduce((acc, b) => acc + b.total, 0);
+  const paidTotal = state.customerPayments
+    .filter((p) => p.customerId === customerId)
+    .reduce((acc, p) => acc + p.amount, 0);
+  return Math.max(0, creditTotal - paidTotal);
+}
+
+export function getTotalCustomerDue(state: StoreState): number {
+  return state.customers
+    .filter((c) => !c.archived)
+    .reduce((acc, c) => acc + getCustomerDue(state, c.id), 0);
+}
+
+export function getTotalSupplierDue(state: StoreState): number {
+  return state.suppliers
+    .filter((s) => !s.archived)
+    .reduce(
+      (acc, s) => acc + s.invoices.reduce((sum, inv) => sum + (inv.total - inv.paidAmount), 0),
+      0,
+    );
+}

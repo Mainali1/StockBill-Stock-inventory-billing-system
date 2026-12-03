@@ -1,4 +1,4 @@
-import type { ApiResult } from "@shared/ipc/common";
+import type { ApiResult, ErrorCode } from "@shared/ipc/common";
 
 export type MockHandler = (payload: unknown) => unknown | Promise<unknown>;
 export type MockModule = Record<string, MockHandler>;
@@ -59,7 +59,21 @@ async function mockInvoke(channel: string, payload: unknown): Promise<ApiResult<
   try {
     const data = await handler(payload);
     return { ok: true, data };
-  } catch {
+  } catch (err) {
+    if (err && typeof err === "object" && "message" in err && typeof err.message === "string") {
+      const code: ErrorCode =
+        "code" in err && typeof err.code === "string"
+          ? (err.code as ErrorCode)
+          : "RULE";
+      const fields =
+        "fields" in err && err.fields && typeof err.fields === "object"
+          ? (err.fields as Record<string, string>)
+          : undefined;
+      return {
+        ok: false,
+        error: { code, message: err.message, fields },
+      };
+    }
     return {
       ok: false,
       error: { code: "INTERNAL", message: "Something went wrong. Please try again." },

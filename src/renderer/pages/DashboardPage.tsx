@@ -1,23 +1,56 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import type { DashboardDto, WeekBarDto } from "@shared/ipc/reports";
+import type { UserRole } from "@shared/ipc/auth";
+import type { DashboardDto, LowStockMonitorDto, WeekBarDto } from "@shared/ipc/reports";
 import { ApiCallError, call } from "../api";
 import { NavBar } from "../components/NavBar";
 import { PageFrame } from "../components/PageFrame";
 import { PageHeader } from "../components/PageHeader";
+import { Panel } from "../components/Panel";
 import { StatCard } from "../components/StatCard";
 import { Stamp } from "../components/Stamp";
-import { Button } from "../components/Controls";
+import { Button, Chip } from "../components/Controls";
 import { EmptyState, Loading } from "../components/EmptyState";
+import { useSession } from "../session";
 import { formatCard, formatTable } from "../../main/domain/money";
 import { formatLong, formatShort, todayDb } from "../../main/domain/dates";
+import {
+  DEFAULT_LOW_STOCK_THRESHOLD,
+  normalizeLowStockThreshold,
+} from "../../main/domain/dashboard";
+
+const LOW_STOCK_PRESETS = [5, 10, 20, 50] as const;
 
 export function DashboardPage(): React.JSX.Element {
   const navigate = useNavigate();
+  const session = useSession();
+  const [role, setRole] = useState<UserRole>(session?.role ?? "owner");
   const [selectedDate, setSelectedDate] = useState<string>(() => todayDb());
   const [data, setData] = useState<DashboardDto | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [thresholdInput, setThresholdInput] = useState<string>(
+    String(DEFAULT_LOW_STOCK_THRESHOLD),
+  );
+  const [lowStockData, setLowStockData] = useState<LowStockMonitorDto | null>(null);
+  const [lowStockLoading, setLowStockLoading] = useState<boolean>(true);
+  const [lowStockError, setLowStockError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    call("auth:status", undefined)
+      .then((status) => {
+        if (!cancelled && status?.role) {
+          setRole(status.role);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const isOwner = role === "owner";
 
   const loadDashboard = useCallback(async (date: string) => {
     setLoading(true);
@@ -40,6 +73,57 @@ export function DashboardPage(): React.JSX.Element {
     loadDashboard(selectedDate);
   }, [selectedDate, loadDashboard]);
 
+  const loadLowStock = useCallback(async (threshold?: number, save?: boolean) => {
+    setLowStockLoading(true);
+    setLowStockError(null);
+    try {
+      const res = await call(
+        "dashboard:getLowStock",
+        threshold === undefined ? {} : { threshold, save },
+      );
+      if (!res) {
+        setLowStockData({
+          threshold: threshold ?? DEFAULT_LOW_STOCK_THRESHOLD,
+          totalCount: 0,
+          outOfStockCount: 0,
+          items: [],
+        });
+      } else {
+        setLowStockData(res);
+        if (threshold === undefined) {
+          setThresholdInput(String(res.threshold));
+        }
+      }
+    } catch (err: unknown) {
+      setLowStockError(
+        err instanceof ApiCallError
+          ? err.message
+          : "Failed to load low-inventory monitor.",
+      );
+    } finally {
+      setLowStockLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadLowStock();
+  }, [loadLowStock]);
+
+  const handleApplyThreshold = (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = thresholdInput.trim();
+    const parsed = raw === "" ? DEFAULT_LOW_STOCK_THRESHOLD : Number(raw);
+    const normalized = normalizeLowStockThreshold(parsed);
+    setThresholdInput(String(normalized));
+    void loadLowStock(normalized, isOwner);
+  };
+
+  const handleSelectThresholdPreset = (preset: number) => {
+    setThresholdInput(String(preset));
+    void loadLowStock(preset, isOwner);
+  };
+
+  const activeThreshold = lowStockData?.threshold ?? DEFAULT_LOW_STOCK_THRESHOLD;
   const maxWeekSales = data?.week ? Math.max(0, ...data.week.map((w: WeekBarDto) => w.sales)) : 0;
 
   return (
@@ -103,7 +187,7 @@ export function DashboardPage(): React.JSX.Element {
             <div
               style={{
                 display: "grid",
-                gridTemplateColumns: "repeat(4, 1fr)",
+                gridTemplateColumns: isOwner ? "repeat(4, 1fr)" : "repeat(2, 1fr)",
                 gap: "var(--space-4)",
               }}
             >
@@ -116,18 +200,53 @@ export function DashboardPage(): React.JSX.Element {
                 value={formatCard(data.sales)}
                 tone="default"
               />
-              <StatCard
-                label={
-                  data.isToday
-                    ? "TODAY'S PROFIT"
-                    : `PROFIT ON ${formatShort(data.date).toUpperCase()}`
-                }
-                value={formatCard(data.profit)}
-                tone={data.profit >= 0 ? "good" : "bad"}
-              />
+              {isOwner && (
+                <StatCard
+                  label={
+                    data.isToday
+                      ? "TODAY'S PROFIT"
+                      : `PROFIT ON ${formatShort(data.date).toUpperCase()}`
+                  }
+                  value={formatCard(data.profit)}
+                  tone={data.profit >= 0 ? "good" : "bad"}
+                />
+              )}
               <StatCard label="LOW-STOCK ITEMS" value={data.lowStockCount} tone="bad" />
-              <StatCard label="SUPPLIER DUES" value={formatCard(data.supplierDue)} tone="default" />
+              {isOwner && (
+                <StatCard label="SUPPLIER DUES" value={formatCard(data.supplierDue)} tone="default" />
+              )}
             </div>
+
+            {data.customerDue !== undefined && (
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  padding: "var(--space-3) var(--space-4)",
+                  border: "var(--border-thin) solid var(--ink)",
+                  background: "var(--paper-hi)",
+                }}
+              >
+                <span style={{ fontSize: "var(--text-sm)" }}>
+                  Customer credit receivables (Khata):{" "}
+                  <strong style={{ fontFamily: "var(--font-mono)", color: data.customerDue > 0 ? "var(--red)" : "var(--green)" }}>
+                    {formatCard(data.customerDue)}
+                  </strong>
+                </span>
+                <Link
+                  to="/customers"
+                  style={{
+                    fontSize: "var(--text-sm)",
+                    fontWeight: 600,
+                    color: "var(--red)",
+                    textDecoration: "underline",
+                  }}
+                >
+                  Open customer ledger
+                </Link>
+              </div>
+            )}
 
             {/* Middle Section: Sales This Week & Needs Restock */}
             <div style={{ display: "flex", gap: "var(--space-6)" }}>
@@ -292,7 +411,297 @@ export function DashboardPage(): React.JSX.Element {
               </section>
             </div>
 
-            {/* Bottom Section: Recent supplier invoices */}
+            {/* Low Inventory Threshold Monitor */}
+            <Panel title="Low inventory alert (minimum threshold)">
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: "var(--space-3)",
+                }}
+              >
+                <form
+                  onSubmit={handleApplyThreshold}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: "var(--space-2)",
+                  }}
+                >
+                  <label
+                    htmlFor="dashboard-min-threshold"
+                    style={{
+                      fontSize: "var(--text-xs)",
+                      color: "var(--ink-soft)",
+                      textTransform: "uppercase",
+                      letterSpacing: "0.05em",
+                      fontWeight: 600,
+                    }}
+                  >
+                    Min threshold
+                  </label>
+                  <input
+                    id="dashboard-min-threshold"
+                    type="number"
+                    min={0}
+                    max={100000}
+                    step={1}
+                    value={thresholdInput}
+                    onChange={(e) => setThresholdInput(e.target.value)}
+                    style={{
+                      minHeight: "32px",
+                      width: "84px",
+                      padding: "var(--space-1) var(--space-2)",
+                      border: "var(--border-thin) solid var(--ink)",
+                      background: "var(--paper)",
+                      color: "var(--ink)",
+                      fontFamily: "var(--font-mono)",
+                      fontSize: "var(--text-sm)",
+                    }}
+                  />
+                  <Button type="submit" variant="primary" disabled={lowStockLoading}>
+                    Apply
+                  </Button>
+                  <div
+                    role="group"
+                    aria-label="Quick threshold presets"
+                    style={{ display: "flex", alignItems: "center", gap: "var(--space-1)", marginLeft: "var(--space-2)" }}
+                  >
+                    {LOW_STOCK_PRESETS.map((preset) => (
+                      <Chip
+                        key={preset}
+                        selected={activeThreshold === preset}
+                        onClick={() => handleSelectThresholdPreset(preset)}
+                      >
+                        {`≤ ${preset}`}
+                      </Chip>
+                    ))}
+                  </div>
+                </form>
+
+                {lowStockData && (
+                  <Stamp
+                    kind={
+                      lowStockData.totalCount === 0
+                        ? "paid"
+                        : lowStockData.outOfStockCount > 0
+                          ? "out"
+                          : "low"
+                    }
+                  >
+                    {lowStockData.totalCount === 0
+                      ? "ALL STOCKED"
+                      : `${lowStockData.totalCount} AT OR BELOW ${lowStockData.threshold}`}
+                  </Stamp>
+                )}
+              </div>
+
+              {lowStockLoading && !lowStockData ? (
+                <Loading />
+              ) : lowStockError ? (
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "var(--space-3)",
+                    padding: "var(--space-3)",
+                    border: "var(--border-thin) solid var(--red)",
+                  }}
+                >
+                  <span style={{ color: "var(--red)", fontSize: "var(--text-sm)" }}>
+                    {lowStockError}
+                  </span>
+                  <Button variant="secondary" onClick={() => void loadLowStock(activeThreshold, false)}>
+                    Retry
+                  </Button>
+                </div>
+              ) : !lowStockData || lowStockData.items.length === 0 ? (
+                <EmptyState title={`No items at or below ${activeThreshold} units`} />
+              ) : (
+                <>
+                  <div style={{ width: "100%", overflowX: "auto" }}>
+                    <table
+                      style={{
+                        width: "100%",
+                        borderCollapse: "collapse",
+                        fontSize: "var(--text-sm)",
+                        textAlign: "left",
+                      }}
+                    >
+                      <thead>
+                        <tr style={{ borderBottom: "var(--border-thin) solid var(--ink)" }}>
+                          <th
+                            style={{
+                              padding: "var(--space-2) var(--space-3)",
+                              fontSize: "var(--text-xs)",
+                              color: "var(--ink-soft)",
+                              textTransform: "uppercase",
+                              letterSpacing: "0.05em",
+                              fontWeight: 600,
+                            }}
+                          >
+                            Item
+                          </th>
+                          <th
+                            style={{
+                              padding: "var(--space-2) var(--space-3)",
+                              textAlign: "right",
+                              fontSize: "var(--text-xs)",
+                              color: "var(--ink-soft)",
+                              textTransform: "uppercase",
+                              letterSpacing: "0.05em",
+                              fontWeight: 600,
+                            }}
+                          >
+                            On hand
+                          </th>
+                          <th
+                            style={{
+                              padding: "var(--space-2) var(--space-3)",
+                              textAlign: "right",
+                              fontSize: "var(--text-xs)",
+                              color: "var(--ink-soft)",
+                              textTransform: "uppercase",
+                              letterSpacing: "0.05em",
+                              fontWeight: 600,
+                            }}
+                          >
+                            Reorder lvl
+                          </th>
+                          <th
+                            style={{
+                              padding: "var(--space-2) var(--space-3)",
+                              textAlign: "right",
+                              fontSize: "var(--text-xs)",
+                              color: "var(--ink-soft)",
+                              textTransform: "uppercase",
+                              letterSpacing: "0.05em",
+                              fontWeight: 600,
+                            }}
+                          >
+                            Shortfall
+                          </th>
+                          {isOwner && (
+                            <th
+                              style={{
+                                padding: "var(--space-2) var(--space-3)",
+                                fontSize: "var(--text-xs)",
+                                color: "var(--ink-soft)",
+                                textTransform: "uppercase",
+                                letterSpacing: "0.05em",
+                                fontWeight: 600,
+                              }}
+                            >
+                              Supplier
+                            </th>
+                          )}
+                          <th
+                            style={{
+                              padding: "var(--space-2) var(--space-3)",
+                              textAlign: "right",
+                              fontSize: "var(--text-xs)",
+                              color: "var(--ink-soft)",
+                              textTransform: "uppercase",
+                              letterSpacing: "0.05em",
+                              fontWeight: 600,
+                            }}
+                          >
+                            Action
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {lowStockData.items.map((item) => {
+                          const shortfall = Math.max(0, activeThreshold - item.quantity);
+                          return (
+                            <tr
+                              key={item.productId}
+                              style={{ borderBottom: "var(--border-thin) solid var(--rule)" }}
+                            >
+                              <td style={{ padding: "var(--space-2) var(--space-3)" }}>
+                                <div style={{ fontWeight: 600 }}>{item.name}</div>
+                                <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                                  {item.code ? `${item.code} · ` : ""}
+                                  {item.category}
+                                </div>
+                              </td>
+                              <td
+                                style={{
+                                  padding: "var(--space-2) var(--space-3)",
+                                  textAlign: "right",
+                                  fontFamily: "var(--font-mono)",
+                                  fontWeight: 700,
+                                  color: "var(--red)",
+                                }}
+                              >
+                                {item.quantity} left
+                              </td>
+                              <td
+                                style={{
+                                  padding: "var(--space-2) var(--space-3)",
+                                  textAlign: "right",
+                                  fontFamily: "var(--font-mono)",
+                                  color: "var(--ink-soft)",
+                                }}
+                              >
+                                {item.reorderLevel}
+                              </td>
+                              <td
+                                style={{
+                                  padding: "var(--space-2) var(--space-3)",
+                                  textAlign: "right",
+                                  fontFamily: "var(--font-mono)",
+                                }}
+                              >
+                                {shortfall > 0 ? `Need +${shortfall}` : "At limit"}
+                              </td>
+                              {isOwner && (
+                                <td style={{ padding: "var(--space-2) var(--space-3)" }}>
+                                  {item.supplierName ?? "—"}
+                                </td>
+                              )}
+                              <td style={{ padding: "var(--space-2) var(--space-3)", textAlign: "right" }}>
+                                <Link
+                                  to={isOwner ? `/inventory?product=${item.productId}` : "/inventory"}
+                                  style={{
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    minHeight: "32px",
+                                    padding: "0 var(--space-3)",
+                                    border: "var(--border-thin) solid var(--ink)",
+                                    background: "var(--paper)",
+                                    color: "var(--ink)",
+                                    fontSize: "var(--text-xs)",
+                                    fontWeight: 600,
+                                    textDecoration: "none",
+                                  }}
+                                >
+                                  Restock
+                                </Link>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  {lowStockData.totalCount > lowStockData.items.length && (
+                    <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                      Showing first {lowStockData.items.length} of {lowStockData.totalCount} items at
+                      or below {lowStockData.threshold} units.
+                    </div>
+                  )}
+                </>
+              )}
+            </Panel>
+
+            {/* Bottom Section: Recent supplier invoices (Owner only) */}
+            {isOwner && (
             <section
               style={{
                 display: "flex",
@@ -435,6 +844,7 @@ export function DashboardPage(): React.JSX.Element {
                 </div>
               )}
             </section>
+            )}
           </div>
         ) : null}
       </PageFrame>

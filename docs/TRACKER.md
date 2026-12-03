@@ -15,6 +15,7 @@ Agents: work only on the phase you are assigned. Tick tasks when their tests pas
 | P5 | Dashboard and reports | P2, P3, P4 | done |
 | P6 | Documentation, polish, demo readiness | P5 | done |
 | P7 | Release pipeline | P0, P1 | done |
+| P8 | Commercial extensions, PDF invoices, low-stock monitor | P6, P7 | done |
 
 P7 is independent of P2 to P6 and may run at any time after P1. It touches only `.github/`, `electron-builder.yml`, `tests/`, `docs/release-process.md` and the README Download section.
 
@@ -79,6 +80,14 @@ The workflow files and `electron-builder.yml` already exist. This phase proves t
 - [x] Fix any workflow step that cannot succeed with this project's actual scripts, keeping the structure (verify, version, build matrix, release) intact; record each change in the agent log
 - [x] README Download section (REL-5) and a status badge for the Release workflow
 - [x] `docs/release-process.md` with a Mermaid flowchart (REL-7)
+
+## P8 Commercial extensions, PDF invoices & low-stock monitor (BKP-1 to BKP-7, UPD-1 to UPD-6, RBAC-1 to RBAC-7, SAL-6, DASH-6)
+- [x] Automated SQLite database backup (daily/on-close schedule, retention pruning, verified online backup, Settings UI)
+- [x] GitHub Releases auto-updater (`electron-updater`, Settings feed/check/download/install UI, update banner)
+- [x] Multi-user Role-Based Access Control (`owner` vs `cashier`/Desk Clerk migration, IPC `FORBIDDEN` guards, staff management UI, scoped Dashboard/Inventory/Reports/NavBar)
+- [x] SalesPage professional A4 PDF invoice & 80mm thermal receipt preview/print for current and saved bills (`SAL-6`)
+- [x] Dashboard Low Inventory Alert widget with user-defined minimum threshold, quick presets, shortfall indicators, and Restock links (`DASH-6`)
+- [x] Documentation and `requirements-trace.md` synchronized with `tests/docs.test.ts`
 
 ## Agent log
 - 2026-11-05, phase S (skeleton). Built the application frame only: repo hygiene files, `package.json`
@@ -172,3 +181,10 @@ The workflow files and `electron-builder.yml` already exist. This phase proves t
   - Sales edit dialog now closes on Escape, returns focus to the Edit button, and submits on Enter (tests under `SAL-4`).
   - README: features, screenshots (`docs/screenshots/`), demo, documents table, security, scripts.
   - Checked at 1280x900 and 1100x700 in `dev:web`: no horizontal scroll and no overlap on the five main screens. `npm run verify` and `npm run build` pass (189 tests).
+- 2026-12-03, phase P8 (commercial extensions, PDF invoices & low-stock monitor):
+  - Added automated SQLite backup (`src/main/domain/backup.ts`, `src/main/ipc/backup.ts`, Settings UI, tests `BKP-1` to `BKP-7`).
+  - Added GitHub Releases auto-updater (`src/main/domain/updater.ts`, `src/main/ipc/updater.ts`, Settings UI & update banner, tests `UPD-1` to `UPD-6`).
+  - Added multi-user RBAC with `owner` and `cashier` (Desk Clerk) roles (`src/main/db/migrations/002_user_roles.sql`, IPC role guards, Settings staff management, scoped Dashboard/Inventory/Reports/NavBar, tests `RBAC-1` to `RBAC-7`).
+  - Added `SAL-6` on `SalesPage` & `ReceiptModal` (`src/renderer/styles/print.css`): generates and prints a professional A4 PDF invoice (`PROFORMA INVOICE` for the current unsaved transaction or `TAX INVOICE` for saved bills) with mode toggle to 80mm thermal receipt via `window.print()`.
+  - Added `DASH-6` on `DashboardPage`, `src/main/ipc/dashboard.ts`, `src/main/db/repositories/dashboard.ts`, and `src/renderer/dev/mock/dashboard.ts`: `dashboard:getLowStock` filters active products at or below a user-defined minimum threshold (with quick presets, owner-persisted setting, shortfall calculation, cashier supplier redaction, and Restock links).
+  - Updated `docs/SPEC.md`, `docs/use-case.md`, `docs/architecture.md`, `docs/er-diagram.md`, `docs/demo-script.md`, `docs/requirements-trace.md` (via `npm run trace`), and `README.md`.

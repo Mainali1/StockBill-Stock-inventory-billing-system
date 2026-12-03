@@ -1,9 +1,10 @@
 import React, { useState } from "react";
+import type { UserRole } from "@shared/ipc/auth";
 import { call, ApiCallError } from "../api";
 
 interface SetupPageProps {
   version: string;
-  onSuccess: (data: { username: string; shopName: string }) => void;
+  onSuccess: (data: { username: string; shopName: string; role?: UserRole }) => void;
 }
 
 export function SetupPage({ version, onSuccess }: SetupPageProps): JSX.Element {

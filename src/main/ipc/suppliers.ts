@@ -6,14 +6,19 @@ import * as suppliersAdminRepo from "../db/repositories/suppliersAdmin";
 import * as supplierInvoicesRepo from "../db/repositories/supplierInvoices";
 
 export function register(_db: BetterSqlite3.Database): void {
-  handle("suppliers:listActive", z.void(), { auth: true }, async (_input, ctx) => {
-    return suppliersRepo.listActive(ctx.db);
-  });
+  handle(
+    "suppliers:listActive",
+    z.void(),
+    { auth: true, roles: ["owner"] },
+    async (_input, ctx) => {
+      return suppliersRepo.listActive(ctx.db);
+    },
+  );
 
   handle(
     "suppliers:productOptions",
     z.void(),
-    { auth: true },
+    { auth: true, roles: ["owner"] },
     async (_input, ctx) => {
       const stmt = ctx.db.prepare<[], { id: number; name: string; code: string | null; cost: number }>(`
         SELECT id, name, code, cost
@@ -28,7 +33,7 @@ export function register(_db: BetterSqlite3.Database): void {
   handle(
     "suppliers:list",
     z.object({ search: z.string().optional() }),
-    { auth: true },
+    { auth: true, roles: ["owner"] },
     async (input, ctx) => {
       return suppliersAdminRepo.listSuppliers(ctx.db, input);
     }
@@ -37,7 +42,7 @@ export function register(_db: BetterSqlite3.Database): void {
   handle(
     "suppliers:get",
     z.object({ id: z.number().int() }),
-    { auth: true },
+    { auth: true, roles: ["owner"] },
     async (input, ctx) => {
       return suppliersAdminRepo.getSupplierDetail(ctx.db, input.id);
     }
@@ -53,7 +58,7 @@ export function register(_db: BetterSqlite3.Database): void {
       address: z.string().nullable().optional(),
       supplies: z.string().nullable().optional(),
     }),
-    { auth: true },
+    { auth: true, roles: ["owner"] },
     async (input, ctx) => {
       return suppliersAdminRepo.saveSupplier(ctx.db, {
         id: input.id,
@@ -69,7 +74,7 @@ export function register(_db: BetterSqlite3.Database): void {
   handle(
     "suppliers:delete",
     z.object({ id: z.number().int() }),
-    { auth: true },
+    { auth: true, roles: ["owner"] },
     async (input, ctx) => {
       return suppliersAdminRepo.deleteSupplier(ctx.db, input.id);
     }
@@ -90,7 +95,7 @@ export function register(_db: BetterSqlite3.Database): void {
       ),
       paidNow: z.number().int(),
     }),
-    { auth: true },
+    { auth: true, roles: ["owner"] },
     async (input, ctx) => {
       return supplierInvoicesRepo.createInvoice(ctx.db, input);
     }
@@ -102,7 +107,7 @@ export function register(_db: BetterSqlite3.Database): void {
       supplierId: z.number().int(),
       amount: z.number().int(),
     }),
-    { auth: true },
+    { auth: true, roles: ["owner"] },
     async (input, ctx) => {
       return supplierInvoicesRepo.recordPayment(ctx.db, input);
     }

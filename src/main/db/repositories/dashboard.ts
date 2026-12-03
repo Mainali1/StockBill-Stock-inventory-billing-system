@@ -1,8 +1,16 @@
 import type BetterSqlite3 from "better-sqlite3";
 import type { InvoiceStatus } from "@shared/ipc/common";
-import type { DashboardDto } from "@shared/ipc/reports";
-import { buildWeekBars, isDateToday } from "../../domain/dashboard";
+import type { DashboardDto, LowStockItemDto, LowStockMonitorDto } from "@shared/ipc/reports";
+import {
+  buildWeekBars,
+  DEFAULT_LOW_STOCK_THRESHOLD,
+  isDateToday,
+  normalizeLowStockThreshold,
+} from "../../domain/dashboard";
 import { weekRange } from "../../domain/dates";
+import * as settingsRepo from "./settings";
+
+const KEY_LOW_STOCK_THRESHOLD = "low_stock_threshold";
 
 export function getDashboardData(db: BetterSqlite3.Database, date: string): DashboardDto {
   // 1. Sales and profit on that date
@@ -97,5 +105,62 @@ export function getDashboardData(db: BetterSqlite3.Database, date: string): Dash
     week,
     restock: restockRows,
     recentInvoices: recentInvoicesRows,
+  };
+}
+
+export function getSavedLowStockThreshold(db: BetterSqlite3.Database): number {
+  const raw = settingsRepo.get(db, KEY_LOW_STOCK_THRESHOLD);
+  if (raw === null) return DEFAULT_LOW_STOCK_THRESHOLD;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? normalizeLowStockThreshold(parsed) : DEFAULT_LOW_STOCK_THRESHOLD;
+}
+
+export function getLowStockMonitor(
+  db: BetterSqlite3.Database,
+  options?: { threshold?: number; save?: boolean },
+): LowStockMonitorDto {
+  const hasExplicit = options?.threshold !== undefined;
+  const threshold = hasExplicit
+    ? normalizeLowStockThreshold(options.threshold)
+    : getSavedLowStockThreshold(db);
+
+  if (hasExplicit && options?.save) {
+    settingsRepo.set(db, KEY_LOW_STOCK_THRESHOLD, String(threshold));
+  }
+
+  const countRow = db
+    .prepare<[number], { totalCount: number; outOfStockCount: number }>(`
+      SELECT
+        COUNT(*) AS totalCount,
+        COALESCE(SUM(CASE WHEN quantity <= 0 THEN 1 ELSE 0 END), 0) AS outOfStockCount
+      FROM products
+      WHERE archived = 0 AND quantity <= ?
+    `)
+    .get(threshold);
+
+  const items = db
+    .prepare<[number], LowStockItemDto>(`
+      SELECT
+        p.id AS productId,
+        p.name,
+        p.code,
+        p.category,
+        p.quantity,
+        p.reorder_level AS reorderLevel,
+        p.supplier_id AS supplierId,
+        s.name AS supplierName
+      FROM products p
+      LEFT JOIN suppliers s ON s.id = p.supplier_id AND s.archived = 0
+      WHERE p.archived = 0 AND p.quantity <= ?
+      ORDER BY p.quantity ASC, p.name COLLATE NOCASE ASC
+      LIMIT 50
+    `)
+    .all(threshold);
+
+  return {
+    threshold,
+    totalCount: countRow?.totalCount ?? 0,
+    outOfStockCount: countRow?.outOfStockCount ?? 0,
+    items,
   };
 }

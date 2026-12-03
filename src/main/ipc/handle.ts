@@ -2,9 +2,10 @@ import type BetterSqlite3 from "better-sqlite3";
 import { ipcMain, type IpcMainInvokeEvent } from "electron";
 import type { ZodError, ZodType } from "zod";
 import type { ChannelName } from "@shared/ipc";
+import type { UserRole } from "@shared/ipc/auth";
 import type { ApiResult, ErrorCode } from "@shared/ipc/common";
 import { DomainError } from "../domain/errors";
-import { getSession, type Session } from "../session";
+import { getSession, getSessionRole, type Session } from "../session";
 
 export interface HandlerContext {
   db: BetterSqlite3.Database;
@@ -43,14 +44,19 @@ function validationError(error: ZodError): ApiResult<never> {
   };
 }
 
+export interface HandlerOptions {
+  auth: boolean;
+  roles?: readonly UserRole[];
+}
+
 /**
  * Builds the asynchronous function that every handler shares: validate input,
- * check the session when required, call the feature function and turn thrown
+ * check the session and optional role when required, call the feature function and turn thrown
  * errors into results. Exported for tests that do not need Electron.
  */
 export function createHandler<In, Out>(
   schema: ZodType<In>,
-  options: { auth: boolean },
+  options: HandlerOptions,
   fn: (input: In, ctx: HandlerContext) => Out | Promise<Out>,
 ): (rawInput: unknown, ctx: HandlerContext) => Promise<ApiResult<Out>> {
   return async (rawInput, ctx) => {
@@ -61,6 +67,19 @@ export function createHandler<In, Out>(
 
     if (options.auth && ctx.session === null) {
       return { ok: false, error: { code: "UNAUTHENTICATED", message: "Please sign in." } };
+    }
+
+    if (options.roles && ctx.session !== null) {
+      const role = getSessionRole(ctx.session);
+      if (!options.roles.includes(role)) {
+        return {
+          ok: false,
+          error: {
+            code: "FORBIDDEN",
+            message: "Owner permission is required for this action.",
+          },
+        };
+      }
     }
 
     try {
@@ -86,7 +105,7 @@ export function createHandler<In, Out>(
 export function handle<In, Out>(
   channel: ChannelName,
   schema: ZodType<In>,
-  options: { auth: boolean },
+  options: HandlerOptions,
   fn: (input: In, ctx: HandlerContext) => Out | Promise<Out>,
 ): void {
   const handler = createHandler(schema, options, fn);

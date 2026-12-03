@@ -7,22 +7,26 @@ import { SetupPage } from "./pages/SetupPage";
 import { LoginPage } from "./pages/LoginPage";
 import { InventoryPage } from "./pages/InventoryPage";
 import { SuppliersPage } from "./pages/SuppliersPage";
+import { CustomersPage } from "./pages/CustomersPage";
 import { SalesPage } from "./pages/SalesPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { ReportsPage } from "./pages/ReportsPage";
+import { SettingsPage } from "./pages/SettingsPage";
 
 type AuthStatus = IpcChannels["auth:status"]["out"];
 
 type GuardArea = "setup" | "login" | "app";
 
-/** Sends the visitor to the screen that matches the current session state. */
+/** Sends the visitor to the screen that matches the current session state and role. */
 function Guard({
   status,
   area,
+  ownerOnly = false,
   children,
 }: {
   status: AuthStatus;
   area: GuardArea;
+  ownerOnly?: boolean;
   children: ReactNode;
 }) {
   if (!status.hasUser) {
@@ -31,7 +35,14 @@ function Guard({
   if (!status.signedIn) {
     return area === "login" ? <>{children}</> : <Navigate to="/login" replace />;
   }
-  return area === "app" ? <>{children}</> : <Navigate to="/" replace />;
+  if (area === "app") {
+    const role = status.role ?? "owner";
+    if (ownerOnly && role !== "owner") {
+      return <Navigate to="/" replace />;
+    }
+    return <>{children}</>;
+  }
+  return <Navigate to="/" replace />;
 }
 
 export function App() {
@@ -72,6 +83,8 @@ export function App() {
   }
 
   const sessionControls: SessionControls = {
+    role: status.role ?? "owner",
+    username: status.username,
     markSignedOut: () => {
       setStatus((current) =>
         current === null ? current : { ...current, signedIn: false, username: null },
@@ -94,6 +107,7 @@ export function App() {
                     signedIn: true,
                     username: data.username,
                     shopName: data.shopName,
+                    role: data.role ?? "owner",
                   });
                 }}
               />
@@ -113,6 +127,7 @@ export function App() {
                     signedIn: true,
                     username: data.username,
                     shopName: data.shopName,
+                    role: data.role ?? "owner",
                   });
                 }}
               />
@@ -144,9 +159,17 @@ export function App() {
           }
         />
         <Route
-          path="/suppliers"
+          path="/customers"
           element={
             <Guard status={status} area="app">
+              <CustomersPage />
+            </Guard>
+          }
+        />
+        <Route
+          path="/suppliers"
+          element={
+            <Guard status={status} area="app" ownerOnly>
               <SuppliersPage />
             </Guard>
           }
@@ -156,6 +179,14 @@ export function App() {
           element={
             <Guard status={status} area="app">
               <ReportsPage />
+            </Guard>
+          }
+        />
+        <Route
+          path="/settings"
+          element={
+            <Guard status={status} area="app" ownerOnly>
+              <SettingsPage />
             </Guard>
           }
         />

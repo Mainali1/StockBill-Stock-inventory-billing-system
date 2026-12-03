@@ -1,8 +1,11 @@
 import { createContext, useContext } from "react";
+import type { UserRole } from "@shared/ipc/auth";
 
 export interface SessionControls {
-  /** Tells the app shell that the owner has signed out, so it stops treating the session as active. */
+  /** Tells the app shell that the user has signed out, so it stops treating the session as active. */
   markSignedOut: () => void;
+  role?: UserRole;
+  username?: string | null;
 }
 
 export const SessionContext = createContext<SessionControls | null>(null);

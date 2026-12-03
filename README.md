@@ -2,23 +2,25 @@
 
 [![Release](https://github.com/Mainali1/StockBill-Stock-inventory-billing-system/actions/workflows/release.yml/badge.svg)](https://github.com/Mainali1/StockBill-Stock-inventory-billing-system/actions/workflows/release.yml)
 
-StockBill is an offline desktop stock-keeping manager for a single shop. The owner keeps a product
+StockBill is an offline-first desktop stock-keeping and billing manager for a shop. The owner keeps a product
 list with cost, price, quantity and reorder level; records invoices received from suppliers (which
-add stock and create amounts owed); records what was sold, per item, at a chosen date and time
-(which removes stock); and reads a dashboard and reports for any day or range. There are no
-customers, no payment methods, no tax and no receipts. It is one offline program with a single owner
-account.
+add stock and create amounts owed); records sales with customer selection, payment methods, discounts, VAT,
+and printable A4 PDF invoices or 80mm receipts; monitors low inventory using custom minimum thresholds;
+manages Desk Clerk (`cashier`) vs Owner (`owner`) role permissions; configures automated SQLite backups;
+and checks GitHub Releases for application updates.
 
 ## Features
 
-| Screen | What the owner can do |
+| Screen | What it provides |
 |---|---|
-| Setup and Login | Create the shop and the single owner account on first launch, then sign in. Five wrong passwords lock the form for 30 seconds. |
-| Dashboard | See sales, profit, low-stock items and supplier dues for any date, this week's sales by day, the products that need restocking, and the latest supplier invoices. |
-| Inventory | Search products by name or code, filter by category or low stock, add and edit products with cost, price, quantity and reorder level, and delete or archive them. |
-| Suppliers | Keep supplier contacts, record supplier invoices (which add stock and create an amount owed), and record payments (which settle the oldest unpaid invoices first). |
-| Sales | Record what was sold at a chosen date and time, see the day's total, profit and hour-by-hour chart, and edit or delete a sale with the stock put back. |
-| Reports | Sales, Profit, Stock and Supplier dues for today, this week, this month or a custom range, with CSV export and a print layout. |
+| Setup and Login | Create the shop and initial owner account on first launch, then sign in as Owner or Desk Clerk. Five wrong passwords lock the form for 30 seconds. |
+| Dashboard | See sales, profit (Owner), low-stock items and supplier dues (Owner) for any date, this week's sales by day, the **Low inventory alert** widget with user-defined minimum threshold and Restock links, and the latest supplier invoices. |
+| Inventory | Search products by name or code, filter by category or low stock, add and edit products with cost, price, quantity and reorder level, CSV import, and delete or archive them (Desk Clerks see stock/selling price only). |
+| Customers | Track customer contacts and credit receivables (Khata), and record customer payments. |
+| Suppliers | *(Owner only)* Keep supplier contacts, record supplier invoices (which add stock and create an amount owed), and record payments (which settle the oldest unpaid invoices first). |
+| Sales | Scan or pick items, set date-time, customer, payment method, discount, and VAT, print A4 PDF invoices (`PROFORMA INVOICE` / `TAX INVOICE`) or 80mm thermal receipts via `window.print()`, view the day's hourly chart, and edit or delete rows (Owner). |
+| Reports | Sales, Profit (Owner), Stock and Supplier dues (Owner) for today, this week, this month or a custom range, with CSV export and print layout. |
+| Settings | *(Owner only)* Shop profile & tax/receipt defaults, automated SQLite database backup (daily/on-close schedule, directory picker, retention pruning), GitHub Releases auto-updater, and multi-user staff role management. |
 
 ## Screenshots
 
@@ -144,7 +146,7 @@ test or if the schema document and the ER diagram no longer match the database.
 - Every query is a prepared statement with bound parameters. There is no ORM and no query is built by joining user text.
 - Passwords are stored only as bcrypt hashes, and no handler returns one.
 - The window runs with context isolation, no Node integration and the sandbox on. The renderer can only call named IPC channels.
-- The main process validates every input with zod and checks the session before it touches data.
+- The main process validates every input with zod, checks the session, and enforces role-based access control (`owner` vs `cashier`) before touching data.
 
 ## Project layout
 

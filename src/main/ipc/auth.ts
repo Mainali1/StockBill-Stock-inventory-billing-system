@@ -2,7 +2,7 @@ import { z } from "zod";
 import { DomainError } from "../domain/errors";
 import { handle } from "./handle";
 import { hashPassword, verifyPassword } from "../auth/password";
-import { setSession, clearSession } from "../session";
+import { setSession, clearSession, getSessionRole } from "../session";
 import * as settingsRepo from "../db/repositories/settings";
 import * as usersRepo from "../db/repositories/users";
 import { nowDbDateTime } from "../domain/dates";
@@ -48,6 +48,7 @@ export function register(): void {
       signedIn,
       username: ctx.session?.username ?? null,
       shopName: shopName ?? null,
+      role: ctx.session ? getSessionRole(ctx.session) : undefined,
     };
   });
 
@@ -65,6 +66,7 @@ export function register(): void {
       userId = usersRepo.insert(ctx.db, {
         username: input.username,
         passwordHash,
+        role: "owner",
         createdAt: nowDbDateTime(),
       });
     })();
@@ -72,11 +74,13 @@ export function register(): void {
     setSession({
       userId,
       username: input.username,
+      role: "owner",
     });
 
     return {
       username: input.username,
       shopName: input.shopName,
+      role: "owner" as const,
     };
   });
 
@@ -112,19 +116,25 @@ export function register(): void {
       throw new DomainError("RULE", "Invalid username or password.");
     }
 
+    if (!user || user.active !== 1) {
+      throw new DomainError("RULE", "This account is disabled. Ask the shop owner to enable it.");
+    }
+
     consecutiveFailures = 0;
     lockoutUntil = 0;
 
     setSession({
-      userId: user!.id,
-      username: user!.username,
+      userId: user.id,
+      username: user.username,
+      role: user.role,
     });
 
     const shopName = settingsRepo.get(ctx.db, "shop_name") ?? "";
 
     return {
-      username: user!.username,
+      username: user.username,
       shopName,
+      role: user.role,
     };
   });
 

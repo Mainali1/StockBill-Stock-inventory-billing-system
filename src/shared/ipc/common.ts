@@ -1,5 +1,5 @@
 export type ErrorCode =
-  | "VALIDATION" | "UNAUTHENTICATED" | "NOT_FOUND" | "CONFLICT" | "RULE" | "LOCKED" | "INTERNAL";
+  | "VALIDATION" | "UNAUTHENTICATED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "RULE" | "LOCKED" | "INTERNAL";
 
 export interface ApiError {
   code: ErrorCode;

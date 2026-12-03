@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import type { UserRole } from "@shared/ipc/auth";
 import type {
   DuesReportDto,
   ProfitReportDto,
@@ -10,7 +11,7 @@ import type {
 import { formatCard, formatTable } from "../../main/domain/money";
 import { formatLong, formatShort, todayDb } from "../../main/domain/dates";
 import { resolveRange, type RangePreset } from "../../main/domain/reports";
-import { call } from "../api";
+import { ApiCallError, call } from "../api";
 import { BarChart, type BarGroup } from "../components/BarChart";
 import { Button, Chip, TextInput } from "../components/Controls";
 import { DataTable } from "../components/DataTable";
@@ -21,9 +22,13 @@ import { PageHeader } from "../components/PageHeader";
 import { Stamp } from "../components/Stamp";
 import { StatCard } from "../components/StatCard";
 import { useToast } from "../components/Toast";
+import { useSession } from "../session";
 
 export function ReportsPage(): React.JSX.Element {
-  const [tab, setTab] = useState<ReportTab>("profit");
+  const session = useSession();
+  const initialRole: UserRole = session?.role ?? "owner";
+  const [role, setRole] = useState<UserRole>(initialRole);
+  const [tab, setTab] = useState<ReportTab>(initialRole === "cashier" ? "sales" : "profit");
   const [preset, setPreset] = useState<RangePreset | "custom">("week");
   const today = todayDb(new Date());
   const initialWeekRange = resolveRange("week", today);
@@ -41,14 +46,21 @@ export function ReportsPage(): React.JSX.Element {
   useEffect(() => {
     call("auth:status", undefined)
       .then((status) => {
-        if (status.shopName) {
+        if (status?.shopName) {
           setShopName(status.shopName);
+        }
+        const resolvedRole: UserRole = status?.role ?? session?.role ?? "owner";
+        setRole(resolvedRole);
+        if (resolvedRole === "cashier") {
+          setTab((prev) => (prev === "profit" || prev === "dues" ? "sales" : prev));
         }
       })
       .catch(() => {
         // fallback
       });
-  }, []);
+  }, [session?.role]);
+
+  const isOwner = role === "owner";
 
   const loadReport = useCallback(
     (currentTab: ReportTab, currentFrom: string, currentTo: string) => {
@@ -64,6 +76,12 @@ export function ReportsPage(): React.JSX.Element {
         })
         .catch((err) => {
           if (active) {
+            const isForbidden = err instanceof ApiCallError && err.code === "FORBIDDEN";
+            if (isForbidden && (currentTab === "profit" || currentTab === "dues")) {
+              setRole("cashier");
+              setTab("sales");
+              return;
+            }
             const msg = err?.message || "Failed to load report.";
             setError(msg);
             toastError(msg);
@@ -98,6 +116,17 @@ export function ReportsPage(): React.JSX.Element {
     try {
       const res = await call("reports:exportCsv", { tab, from, to });
       if (res.saved) {
+        if (res.csvContent) {
+          const blob = new Blob([res.csvContent], { type: "text/csv;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = res.filename ?? `stockbill-${tab}-${from}-to-${to}.csv`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+        }
         toast.success(`Report exported to ${res.path ?? "CSV"}.`);
       }
     } catch (err: unknown) {
@@ -139,7 +168,11 @@ export function ReportsPage(): React.JSX.Element {
         <div className="no-print">
           <PageHeader
             title="Reports"
-            subtitle="Sales and profit for the period you choose"
+            subtitle={
+              isOwner
+                ? "Sales and profit for the period you choose"
+                : "Sales and stock summary for the period you choose"
+            }
             right={
               <div style={{ display: "flex", gap: "var(--space-2)" }}>
                 <Button variant="secondary" onClick={handleExportCsv}>
@@ -185,23 +218,25 @@ export function ReportsPage(): React.JSX.Element {
             >
               Sales
             </button>
-            <button
-              type="button"
-              onClick={() => handleTabChange("profit")}
-              style={{
-                minHeight: "40px",
-                padding: "0 var(--space-4)",
-                border: "var(--border-thin) solid var(--ink)",
-                cursor: "pointer",
-                fontFamily: "var(--font-body)",
-                fontSize: "var(--text-sm)",
-                fontWeight: 500,
-                background: tab === "profit" ? "var(--ink)" : "transparent",
-                color: tab === "profit" ? "var(--paper-hi)" : "var(--ink)",
-              }}
-            >
-              Profit
-            </button>
+            {isOwner && (
+              <button
+                type="button"
+                onClick={() => handleTabChange("profit")}
+                style={{
+                  minHeight: "40px",
+                  padding: "0 var(--space-4)",
+                  border: "var(--border-thin) solid var(--ink)",
+                  cursor: "pointer",
+                  fontFamily: "var(--font-body)",
+                  fontSize: "var(--text-sm)",
+                  fontWeight: 500,
+                  background: tab === "profit" ? "var(--ink)" : "transparent",
+                  color: tab === "profit" ? "var(--paper-hi)" : "var(--ink)",
+                }}
+              >
+                Profit
+              </button>
+            )}
             <button
               type="button"
               onClick={() => handleTabChange("stock")}
@@ -219,23 +254,25 @@ export function ReportsPage(): React.JSX.Element {
             >
               Stock
             </button>
-            <button
-              type="button"
-              onClick={() => handleTabChange("dues")}
-              style={{
-                minHeight: "40px",
-                padding: "0 var(--space-4)",
-                border: "var(--border-thin) solid var(--ink)",
-                cursor: "pointer",
-                fontFamily: "var(--font-body)",
-                fontSize: "var(--text-sm)",
-                fontWeight: 500,
-                background: tab === "dues" ? "var(--ink)" : "transparent",
-                color: tab === "dues" ? "var(--paper-hi)" : "var(--ink)",
-              }}
-            >
-              Supplier dues
-            </button>
+            {isOwner && (
+              <button
+                type="button"
+                onClick={() => handleTabChange("dues")}
+                style={{
+                  minHeight: "40px",
+                  padding: "0 var(--space-4)",
+                  border: "var(--border-thin) solid var(--ink)",
+                  cursor: "pointer",
+                  fontFamily: "var(--font-body)",
+                  fontSize: "var(--text-sm)",
+                  fontWeight: 500,
+                  background: tab === "dues" ? "var(--ink)" : "transparent",
+                  color: tab === "dues" ? "var(--paper-hi)" : "var(--ink)",
+                }}
+              >
+                Supplier dues
+              </button>
+            )}
           </div>
 
           {/* Range Selection */}
@@ -295,22 +332,22 @@ export function ReportsPage(): React.JSX.Element {
         ) : !report ? (
           <EmptyState title="No report data" />
         ) : (
-          renderReportContent(report, from)
+          renderReportContent(report, from, isOwner)
         )}
       </PageFrame>
     </>
   );
 }
 
-function renderReportContent(report: ReportDto, from: string): React.JSX.Element {
+function renderReportContent(report: ReportDto, from: string, isOwner: boolean): React.JSX.Element {
   if (report.tab === "sales") {
-    return renderSalesReport(report, from);
+    return renderSalesReport(report, from, isOwner);
   }
   if (report.tab === "profit") {
     return renderProfitReport(report);
   }
   if (report.tab === "stock") {
-    return renderStockReport(report);
+    return renderStockReport(report, isOwner);
   }
   if (report.tab === "dues") {
     return renderDuesReport(report);
@@ -318,7 +355,7 @@ function renderReportContent(report: ReportDto, from: string): React.JSX.Element
   return <div />;
 }
 
-function renderSalesReport(report: SalesReportDto, from: string): React.JSX.Element {
+function renderSalesReport(report: SalesReportDto, from: string, isOwner: boolean): React.JSX.Element {
   const isSingleDay = report.byHour !== null;
   const groups: BarGroup[] = report.byDay.map((d, index) => {
     // If range is over 31 days, show only first of each week (approx every 7th day)
@@ -408,16 +445,20 @@ function renderSalesReport(report: SalesReportDto, from: string): React.JSX.Elem
                   mono: true,
                   render: (row) => formatTable(row.sales),
                 },
-                {
-                  header: "Profit",
-                  align: "right",
-                  mono: true,
-                  render: (row) => (
-                    <span style={{ color: row.profit < 0 ? "var(--red)" : "inherit" }}>
-                      {formatTable(row.profit)}
-                    </span>
-                  ),
-                },
+                ...(isOwner
+                  ? [
+                      {
+                        header: "Profit",
+                        align: "right" as const,
+                        mono: true,
+                        render: (row: SalesReportDto["byDay"][number]) => (
+                          <span style={{ color: row.profit < 0 ? "var(--red)" : "inherit" }}>
+                            {formatTable(row.profit)}
+                          </span>
+                        ),
+                      },
+                    ]
+                  : []),
               ]}
               rows={report.byDay.filter((b) => b.count > 0 || !isSingleDay)}
               rowKey={(r) => r.date}
@@ -572,14 +613,16 @@ function renderProfitReport(report: ProfitReportDto): React.JSX.Element {
   );
 }
 
-function renderStockReport(report: StockReportDto): React.JSX.Element {
+function renderStockReport(report: StockReportDto, isOwner: boolean): React.JSX.Element {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-5)" }}>
-      {/* 3 Stat Cards */}
+      {/* Stat Cards */}
       <div style={{ display: "flex", gap: "var(--space-4)" }}>
-        <div style={{ flex: 1 }}>
-          <StatCard label="STOCK VALUE" value={formatCard(report.valuation)} />
-        </div>
+        {isOwner && (
+          <div style={{ flex: 1 }}>
+            <StatCard label="STOCK VALUE" value={formatCard(report.valuation)} />
+          </div>
+        )}
         <div style={{ flex: 1 }}>
           <StatCard label="PRODUCTS" value={report.productCount.toString()} />
         </div>
@@ -592,9 +635,11 @@ function renderStockReport(report: StockReportDto): React.JSX.Element {
         </div>
       </div>
 
-      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)", fontStyle: "italic" }}>
-        Stock value uses each product's current cost.
-      </div>
+      {isOwner && (
+        <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)", fontStyle: "italic" }}>
+          Stock value uses each product's current cost.
+        </div>
+      )}
 
       <div>
         <div

@@ -1,6 +1,13 @@
 import React, { useEffect, useState, useMemo, useRef, useCallback } from "react";
 import { useSearchParams } from "react-router-dom";
-import type { ProductDto, ProductInput } from "@shared/ipc/inventory";
+import type { UserRole } from "@shared/ipc/auth";
+import type {
+  InventoryCsvRowInput,
+  ProductDto,
+  ProductInput,
+  StockAdjustmentDto,
+  StockAdjustmentReason,
+} from "@shared/ipc/inventory";
 import { ApiCallError, call } from "../api";
 import { DataTable, type Column } from "../components/DataTable";
 import { Panel } from "../components/Panel";
@@ -12,6 +19,7 @@ import { useToast } from "../components/Toast";
 import { PageHeader } from "../components/PageHeader";
 import { PageFrame } from "../components/PageFrame";
 import { NavBar } from "../components/NavBar";
+import { useSession } from "../session";
 import { paisaToRupeesString, rupeesToPaisa, formatTable } from "../money";
 
 interface SupplierOption {
@@ -45,6 +53,10 @@ const emptyFormData: ProductFormData = {
 export function InventoryPage(): React.JSX.Element {
   const [searchParams, setSearchParams] = useSearchParams();
   const { success, error: toastError } = useToast();
+  const session = useSession();
+
+  const [role, setRole] = useState<UserRole>(session?.role ?? "owner");
+  const isOwner = role === "owner";
 
   const [products, setProducts] = useState<ProductDto[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
@@ -70,6 +82,19 @@ export function InventoryPage(): React.JSX.Element {
   } | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
+  // Stock adjustment modal & history
+  const [adjustOpen, setAdjustOpen] = useState(false);
+  const [adjustDelta, setAdjustDelta] = useState("-1");
+  const [adjustReason, setAdjustReason] = useState<StockAdjustmentReason>("DAMAGED");
+  const [adjustNote, setAdjustNote] = useState("");
+  const [adjustError, setAdjustError] = useState<string | null>(null);
+  const [adjustments, setAdjustments] = useState<StockAdjustmentDto[]>([]);
+
+  // CSV bulk import modal
+  const [csvOpen, setCsvOpen] = useState(false);
+  const [csvText, setCsvText] = useState("");
+  const [csvError, setCsvError] = useState<string | null>(null);
+
   // Debounce search 200ms
   const searchTimerRef = useRef<NodeJS.Timeout | null>(null);
   const handleSearchChange = (val: string) => {
@@ -94,6 +119,9 @@ export function InventoryPage(): React.JSX.Element {
       const supps = await call("suppliers:listActive", undefined);
       setSuppliers(supps);
     } catch (err: unknown) {
+      if (err instanceof ApiCallError && err.code === "FORBIDDEN") {
+        return;
+      }
       toastError(err instanceof Error ? err.message : "Failed to load suppliers.");
     }
   }, [toastError]);
@@ -118,12 +146,45 @@ export function InventoryPage(): React.JSX.Element {
 
   useEffect(() => {
     loadCategories();
-    loadSuppliers();
-  }, [loadCategories, loadSuppliers]);
+    let cancelled = false;
+    call("auth:status", undefined)
+      .then((status) => {
+        if (cancelled) return;
+        const resolvedRole: UserRole = status?.role ?? session?.role ?? "owner";
+        setRole(resolvedRole);
+        if (resolvedRole === "owner") {
+          void loadSuppliers();
+        }
+      })
+      .catch(() => {
+        if (!cancelled && (session?.role ?? "owner") === "owner") {
+          void loadSuppliers();
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadCategories, loadSuppliers, session?.role]);
 
   useEffect(() => {
     loadProducts();
   }, [loadProducts]);
+
+  const loadAdjustments = useCallback((productId: number) => {
+    call("inventory:adjustments", { productId })
+      .then((res) => {
+        if (Array.isArray(res)) setAdjustments(res);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (selectedProduct && !isNew) {
+      loadAdjustments(selectedProduct.id);
+    } else {
+      setAdjustments([]);
+    }
+  }, [selectedProduct, isNew, loadAdjustments]);
 
   const selectProductInternal = useCallback(
     (prod: ProductDto | null, brandNew: boolean) => {
@@ -155,6 +216,7 @@ export function InventoryPage(): React.JSX.Element {
 
   // Handle URL query parameter ?product=<id>
   useEffect(() => {
+    if (!isOwner) return;
     const prodIdParam = searchParams.get("product");
     if (prodIdParam && products.length > 0) {
       const targetId = Number(prodIdParam);
@@ -163,7 +225,7 @@ export function InventoryPage(): React.JSX.Element {
         selectProductInternal(target, false);
       }
     }
-  }, [searchParams, products, selectProductInternal]);
+  }, [isOwner, searchParams, products, selectProductInternal]);
 
   const requestSelectProduct = (prod: ProductDto | null, brandNew: boolean) => {
     if (isDirty) {
@@ -308,6 +370,82 @@ export function InventoryPage(): React.JSX.Element {
     }
   };
 
+  const handleAdjustStock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedProduct) return;
+    setAdjustError(null);
+    const delta = Number(adjustDelta);
+    if (!Number.isInteger(delta) || delta === 0) {
+      setAdjustError("Enter a non-zero whole number (e.g. -2 or 5).");
+      return;
+    }
+    try {
+      const res = await call("inventory:adjustStock", {
+        productId: selectedProduct.id,
+        delta,
+        reason: adjustReason,
+        note: adjustNote.trim() || null,
+      });
+      setAdjustOpen(false);
+      setAdjustDelta("-1");
+      setAdjustNote("");
+      success("Stock adjusted.");
+      await loadProducts();
+      selectProductInternal(res.product, false);
+      loadAdjustments(res.product.id);
+    } catch (err) {
+      setAdjustError(err instanceof Error ? err.message : "Failed to adjust stock.");
+    }
+  };
+
+  const parseCsvRows = (raw: string): InventoryCsvRowInput[] => {
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    if (lines.length === 0) return [];
+    const startIdx = lines[0]?.toLowerCase().startsWith("name,") ? 1 : 0;
+    const rows: InventoryCsvRowInput[] = [];
+    for (let i = startIdx; i < lines.length; i++) {
+      const cols = (lines[i] ?? "").split(",").map((c) => c.trim());
+      const name = cols[0] ?? "";
+      if (!name) continue;
+      const code = cols[1] || null;
+      const category = cols[2] || "General";
+      const cost = rupeesToPaisa(cols[3] || "0");
+      const price = rupeesToPaisa(cols[4] || "0");
+      const quantity = Math.max(0, Math.floor(Number(cols[5] || "0")));
+      const reorderLevel = Math.max(0, Math.floor(Number(cols[6] || "5")));
+      rows.push({ name, code, category, cost, price, quantity, reorderLevel });
+    }
+    return rows;
+  };
+
+  const handleCsvImport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCsvError(null);
+    let rows: InventoryCsvRowInput[] = [];
+    try {
+      rows = parseCsvRows(csvText);
+    } catch (err) {
+      setCsvError(err instanceof Error ? err.message : "Check CSV number formatting.");
+      return;
+    }
+    if (rows.length === 0) {
+      setCsvError("Paste at least one product row to import.");
+      return;
+    }
+    try {
+      const res = await call("inventory:importCsv", { rows });
+      setCsvOpen(false);
+      setCsvText("");
+      success(`Imported ${res.created} new and updated ${res.updated} existing product(s).`);
+      await Promise.all([loadCategories(), loadProducts()]);
+    } catch (err) {
+      setCsvError(err instanceof Error ? err.message : "Import failed.");
+    }
+  };
+
   const columns: Column<ProductDto>[] = [
     {
       header: "Product",
@@ -351,12 +489,16 @@ export function InventoryPage(): React.JSX.Element {
         );
       },
     },
-    {
-      header: "Cost",
-      align: "right",
-      mono: true,
-      render: (p) => formatTable(p.cost),
-    },
+    ...(isOwner
+      ? [
+          {
+            header: "Cost",
+            align: "right" as const,
+            mono: true,
+            render: (p: ProductDto) => formatTable(p.cost),
+          },
+        ]
+      : []),
     {
       header: "Price",
       align: "right",
@@ -372,22 +514,26 @@ export function InventoryPage(): React.JSX.Element {
         return <Stamp kind={kind}>{label}</Stamp>;
       },
     },
-    {
-      header: "",
-      align: "right",
-      render: (p) => (
-        <Button
-          variant="secondary"
-          onClick={(e) => {
-            e.stopPropagation();
-            requestSelectProduct(p, false);
-          }}
-          style={{ minHeight: "32px", padding: "0 var(--space-3)" }}
-        >
-          Edit
-        </Button>
-      ),
-    },
+    ...(isOwner
+      ? [
+          {
+            header: "",
+            align: "right" as const,
+            render: (p: ProductDto) => (
+              <Button
+                variant="secondary"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  requestSelectProduct(p, false);
+                }}
+                style={{ minHeight: "32px", padding: "0 var(--space-3)" }}
+              >
+                Edit
+              </Button>
+            ),
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -396,15 +542,33 @@ export function InventoryPage(): React.JSX.Element {
       <PageFrame>
         <PageHeader
           title="Inventory"
-          subtitle="Products, stock levels and prices"
+          subtitle={
+            isOwner
+              ? "Products, stock levels and prices"
+              : "Stock availability and selling prices (read-only)"
+          }
           right={
-            <Button
-              variant="primary"
-              onClick={() => requestSelectProduct(null, true)}
-              style={{ minHeight: "40px" }}
-            >
-              Add product
-            </Button>
+            isOwner ? (
+              <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setCsvError(null);
+                    setCsvOpen(true);
+                  }}
+                  style={{ minHeight: "40px" }}
+                >
+                  Import CSV
+                </Button>
+                <Button
+                  variant="primary"
+                  onClick={() => requestSelectProduct(null, true)}
+                  style={{ minHeight: "40px" }}
+                >
+                  Add product
+                </Button>
+              </div>
+            ) : undefined
           }
         />
 
@@ -477,8 +641,8 @@ export function InventoryPage(): React.JSX.Element {
                 columns={columns}
                 rows={products}
                 rowKey={(p) => p.id}
-                selectedKey={selectedProduct?.id}
-                onRowClick={(p) => requestSelectProduct(p, false)}
+                selectedKey={isOwner ? selectedProduct?.id : undefined}
+                onRowClick={isOwner ? (p) => requestSelectProduct(p, false) : undefined}
                 emptyTitle={
                   products.length === 0 && !debouncedSearch && !selectedCategory && !lowOnly
                     ? "No products yet"
@@ -486,7 +650,9 @@ export function InventoryPage(): React.JSX.Element {
                 }
                 emptyHint={
                   products.length === 0 && !debouncedSearch && !selectedCategory && !lowOnly
-                    ? "Add your first product with the button above."
+                    ? isOwner
+                      ? "Add your first product with the button above."
+                      : "Ask the shop owner to add products."
                     : "Try a different search or filter."
                 }
               />
@@ -494,7 +660,7 @@ export function InventoryPage(): React.JSX.Element {
           </section>
 
           {/* Right section: Panel */}
-          {(selectedProduct || isNew) && (
+          {isOwner && (selectedProduct || isNew) && (
             <div style={{ flex: "2 1 320px", minWidth: "300px" }}>
               <Panel title={isNew ? "New product" : "Edit product"}>
                 <form
@@ -631,20 +797,84 @@ export function InventoryPage(): React.JSX.Element {
                     }}
                   >
                     {!isNew && (
-                      <Button
-                        type="button"
-                        variant="danger"
-                        onClick={() => setDeleteConfirmOpen(true)}
-                        style={{ flex: 1 }}
-                      >
-                        Delete
-                      </Button>
+                      <>
+                        <Button
+                          type="button"
+                          variant="danger"
+                          onClick={() => setDeleteConfirmOpen(true)}
+                          style={{ flex: 1 }}
+                        >
+                          Delete
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={() => {
+                            setAdjustError(null);
+                            setAdjustOpen(true);
+                          }}
+                          style={{ flex: 1 }}
+                        >
+                          Adjust stock
+                        </Button>
+                      </>
                     )}
                     <Button type="submit" variant="primary" style={{ flex: 2 }}>
                       Save changes
                     </Button>
                   </div>
                 </form>
+
+                {!isNew && adjustments.length > 0 && (
+                  <div
+                    style={{
+                      marginTop: "var(--space-4)",
+                      paddingTop: "var(--space-3)",
+                      borderTop: "var(--border-thin) solid var(--rule)",
+                    }}
+                  >
+                    <div
+                      style={{
+                        fontSize: "var(--text-xs)",
+                        textTransform: "uppercase",
+                        letterSpacing: "0.06em",
+                        color: "var(--ink-soft)",
+                        fontWeight: 600,
+                        marginBottom: "var(--space-2)",
+                      }}
+                    >
+                      Recent stock adjustments
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                      {adjustments.slice(0, 5).map((adj) => (
+                        <div
+                          key={adj.id}
+                          style={{
+                            fontSize: "var(--text-xs)",
+                            display: "flex",
+                            justifyContent: "space-between",
+                            padding: "4px 0",
+                            borderBottom: "1px dotted var(--rule)",
+                          }}
+                        >
+                          <span>
+                            <strong>{adj.reason.replace("_", " ")}</strong>
+                            {adj.note ? ` — ${adj.note}` : ""}
+                          </span>
+                          <span
+                            style={{
+                              fontFamily: "var(--font-mono)",
+                              fontWeight: 700,
+                              color: adj.delta < 0 ? "var(--red)" : "var(--green)",
+                            }}
+                          >
+                            {adj.delta > 0 ? `+${adj.delta}` : adj.delta}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </Panel>
             </div>
           )}
@@ -676,6 +906,201 @@ export function InventoryPage(): React.JSX.Element {
           onConfirm={handleDelete}
           onCancel={() => setDeleteConfirmOpen(false)}
         />
+
+        {/* Stock Adjustment Modal */}
+        {adjustOpen && selectedProduct && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="adjust-stock-title"
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(59, 42, 26, 0.45)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 1000,
+            }}
+          >
+            <form
+              onSubmit={handleAdjustStock}
+              style={{
+                background: "var(--paper-hi)",
+                border: "var(--border-thick) solid var(--ink)",
+                padding: "var(--space-6)",
+                width: "400px",
+                maxWidth: "92vw",
+                display: "flex",
+                flexDirection: "column",
+                gap: "var(--space-4)",
+              }}
+            >
+              <h3 id="adjust-stock-title" style={{ margin: 0, fontSize: "var(--text-lg)" }}>
+                Adjust stock: {selectedProduct.name}
+              </h3>
+              <div style={{ fontSize: "var(--text-sm)", color: "var(--ink-soft)" }}>
+                Current stock: <strong>{selectedProduct.quantity}</strong>
+              </div>
+              {adjustError && (
+                <div
+                  role="alert"
+                  style={{
+                    padding: "var(--space-2)",
+                    border: "var(--border-thin) solid var(--red)",
+                    color: "var(--red)",
+                    fontSize: "var(--text-sm)",
+                  }}
+                >
+                  {adjustError}
+                </div>
+              )}
+              <Field label="Reason">
+                <Select
+                  value={adjustReason}
+                  onChange={(e) => setAdjustReason(e.target.value as StockAdjustmentReason)}
+                >
+                  <option value="DAMAGED">Damaged</option>
+                  <option value="EXPIRED">Expired</option>
+                  <option value="RETURN">Customer return (+)</option>
+                  <option value="COUNT_CORRECTION">Physical count correction</option>
+                </Select>
+              </Field>
+              <Field label="Quantity change (+/-)">
+                <TextInput
+                  mono
+                  type="number"
+                  step="1"
+                  value={adjustDelta}
+                  onChange={(e) => setAdjustDelta(e.target.value)}
+                />
+              </Field>
+              <Field label="Note (optional)">
+                <TextInput
+                  value={adjustNote}
+                  onChange={(e) => setAdjustNote(e.target.value)}
+                  placeholder="Reason details"
+                />
+              </Field>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-2)" }}>
+                <Button type="button" variant="secondary" onClick={() => setAdjustOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" variant="primary">
+                  Apply adjustment
+                </Button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* CSV Import Modal */}
+        {csvOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="csv-import-title"
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(59, 42, 26, 0.45)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 1000,
+            }}
+          >
+            <form
+              onSubmit={handleCsvImport}
+              style={{
+                background: "var(--paper-hi)",
+                border: "var(--border-thick) solid var(--ink)",
+                padding: "var(--space-6)",
+                width: "540px",
+                maxWidth: "94vw",
+                display: "flex",
+                flexDirection: "column",
+                gap: "var(--space-4)",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <h3 id="csv-import-title" style={{ margin: 0, fontSize: "var(--text-lg)" }}>
+                  Bulk import products (CSV)
+                </h3>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() =>
+                    setCsvText(
+                      "name,code,category,cost,price,quantity,reorder_level\nMustard Oil 1L,MUST1,Grocery,280.00,330.00,25,8\nExercise Book,EXB1,Stationery,45.00,60.00,50,15",
+                    )
+                  }
+                  style={{ fontSize: "var(--text-xs)", padding: "4px 8px" }}
+                >
+                  Fill sample
+                </Button>
+              </div>
+
+              <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                Format: <code>name,code,category,cost,price,quantity,reorder_level</code> (costs/prices in Rs.). Matching codes or names update existing stock.
+              </div>
+
+              <div>
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      if (typeof reader.result === "string") setCsvText(reader.result);
+                    };
+                    reader.readAsText(file);
+                  }}
+                />
+              </div>
+
+              {csvError && (
+                <div
+                  role="alert"
+                  style={{
+                    padding: "var(--space-2)",
+                    border: "var(--border-thin) solid var(--red)",
+                    color: "var(--red)",
+                    fontSize: "var(--text-sm)",
+                  }}
+                >
+                  {csvError}
+                </div>
+              )}
+
+              <textarea
+                rows={7}
+                value={csvText}
+                onChange={(e) => setCsvText(e.target.value)}
+                placeholder="name,code,category,cost,price,quantity,reorder_level"
+                style={{
+                  width: "100%",
+                  padding: "var(--space-2)",
+                  border: "var(--border-thin) solid var(--ink)",
+                  background: "var(--paper)",
+                  fontFamily: "var(--font-mono)",
+                  fontSize: "var(--text-xs)",
+                }}
+              />
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-2)" }}>
+                <Button type="button" variant="secondary" onClick={() => setCsvOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" variant="primary">
+                  Import rows
+                </Button>
+              </div>
+            </form>
+          </div>
+        )}
       </PageFrame>
     </>
   );

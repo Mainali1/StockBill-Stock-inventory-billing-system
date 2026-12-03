@@ -9,6 +9,7 @@ export interface DashboardDto {
   profit: number;
   lowStockCount: number;
   supplierDue: number;
+  customerDue?: number;
   week: WeekBarDto[];
   restock: { productId: number; name: string; quantity: number }[];
   recentInvoices: {
@@ -52,13 +53,35 @@ export interface DuesReportDto {
   totalDue: number;
 }
 
+export interface LowStockItemDto {
+  productId: number;
+  name: string;
+  code: string | null;
+  category: string;
+  quantity: number;
+  reorderLevel: number;
+  supplierId: number | null;
+  supplierName: string | null;
+}
+
+export interface LowStockMonitorDto {
+  threshold: number;
+  totalCount: number;
+  outOfStockCount: number;
+  items: LowStockItemDto[];
+}
+
 export type ReportDto = SalesReportDto | ProfitReportDto | StockReportDto | DuesReportDto;
 
 export interface ReportsChannels {
   "dashboard:get": { in: { date: string }; out: DashboardDto };
+  "dashboard:getLowStock": {
+    in: { threshold?: number; save?: boolean };
+    out: LowStockMonitorDto;
+  };
   "reports:get": { in: { tab: ReportTab; from: string; to: string }; out: ReportDto };
   "reports:exportCsv": {
     in: { tab: ReportTab; from: string; to: string };
-    out: { saved: boolean; path: string | null };
+    out: { saved: boolean; path: string | null; csvContent?: string; filename?: string };
   };
 }

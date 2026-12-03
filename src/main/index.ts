@@ -1,7 +1,28 @@
 import { app, BrowserWindow, shell } from "electron";
+import type BetterSqlite3 from "better-sqlite3";
 import { join } from "node:path";
+import {
+  getAutoBackupConfig,
+  runDatabaseBackup,
+  startDailyBackupScheduler,
+} from "./backup/service";
 import { openDatabase } from "./db/connection";
 import { registerAllHandlers } from "./ipc";
+import { startStartupUpdateCheck } from "./updater/service";
+
+let activeDb: BetterSqlite3.Database | null = null;
+let stopBackupScheduler: (() => void) | null = null;
+let stopUpdateTimer: (() => void) | null = null;
+let quitBackupDone = false;
+let quitBackupInFlight = false;
+
+function getDefaultBackupDir(): string {
+  try {
+    return join(app.getPath("documents"), "StockBill Backups");
+  } catch {
+    return "";
+  }
+}
 
 function isAllowedNavigation(url: string): boolean {
   const devServer = process.env.ELECTRON_RENDERER_URL;
@@ -54,7 +75,10 @@ app.whenReady().then(() => {
   const databasePath =
     process.env.STOCKBILL_DB ?? join(app.getPath("userData"), "stockbill.db");
   const db = openDatabase(databasePath);
+  activeDb = db;
   registerAllHandlers(db);
+  stopBackupScheduler = startDailyBackupScheduler(db, getDefaultBackupDir());
+  stopUpdateTimer = startStartupUpdateCheck(db);
 
   createWindow();
 
@@ -63,6 +87,74 @@ app.whenReady().then(() => {
       createWindow();
     }
   });
+});
+
+app.on("before-quit", (event) => {
+  if (quitBackupDone || !activeDb) {
+    return;
+  }
+
+  const db = activeDb;
+  let shouldBackupOnClose = false;
+  let backupDirectory = "";
+  let retentionCount = 14;
+
+  try {
+    const config = getAutoBackupConfig(db, getDefaultBackupDir());
+    backupDirectory = config.directory.trim();
+    retentionCount = config.retentionCount;
+    shouldBackupOnClose =
+      config.enabled &&
+      backupDirectory.length > 0 &&
+      (config.schedule === "on_close" || config.schedule === "both");
+  } catch {
+    shouldBackupOnClose = false;
+  }
+
+  if (!shouldBackupOnClose) {
+    stopBackupScheduler?.();
+    stopBackupScheduler = null;
+    stopUpdateTimer?.();
+    stopUpdateTimer = null;
+    try {
+      db.close();
+    } catch {
+      // Ignore close errors during shutdown
+    }
+    activeDb = null;
+    quitBackupDone = true;
+    return;
+  }
+
+  event.preventDefault();
+  if (quitBackupInFlight) {
+    return;
+  }
+  quitBackupInFlight = true;
+
+  void (async () => {
+    try {
+      await runDatabaseBackup(db, {
+        directory: backupDirectory,
+        retentionCount,
+      });
+    } catch (err) {
+      console.error("On-close SQLite backup failed:", err);
+    } finally {
+      stopBackupScheduler?.();
+      stopBackupScheduler = null;
+      stopUpdateTimer?.();
+      stopUpdateTimer = null;
+      try {
+        db.close();
+      } catch {
+        // Ignore close errors during shutdown
+      }
+      activeDb = null;
+      quitBackupDone = true;
+      app.quit();
+    }
+  })();
 });
 
 app.on("window-all-closed", () => {

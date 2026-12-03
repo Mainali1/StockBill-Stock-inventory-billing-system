@@ -29,6 +29,8 @@ import {
   getSaleFacts,
   getSupplierDues,
 } from "../db/repositories/reports";
+import { DomainError } from "../domain/errors";
+import { getSessionRole } from "../session";
 import { createHandler, handle } from "./handle";
 
 function dayDiff(from: string, to: string): number {
@@ -98,11 +100,21 @@ export const reportsGetHandler = createHandler(
   { auth: true },
   (input, ctx): ReportDto => {
     const { tab, from, to } = input;
+    const role = getSessionRole(ctx.session);
+
+    if (role === "cashier" && (tab === "profit" || tab === "dues")) {
+      throw new DomainError(
+        "FORBIDDEN",
+        "Owner permission is required to view profit or supplier dues reports.",
+      );
+    }
 
     if (tab === "sales") {
       const rows = getSaleFacts(ctx.db, from, to);
       const total = sumSales(rows);
-      const byDay = bucketByDay(rows, from, to);
+      const rawByDay = bucketByDay(rows, from, to);
+      const byDay =
+        role === "cashier" ? rawByDay.map((d) => ({ ...d, profit: 0 })) : rawByDay;
       const byHour = from === to ? bucketByHour(rows) : null;
 
       const salesReport: SalesReportDto = {
@@ -137,7 +149,7 @@ export const reportsGetHandler = createHandler(
 
     if (tab === "stock") {
       const activeProducts = getActiveProducts(ctx.db);
-      const valuation = stockValuation(activeProducts);
+      const valuation = role === "cashier" ? 0 : stockValuation(activeProducts);
       const low = getLowStockProducts(ctx.db);
 
       const stockReport: StockReportDto = {
@@ -175,6 +187,13 @@ export const reportsExportCsvHandler = createHandler(
   reportsRangeSchema,
   { auth: true },
   async (input, ctx): Promise<{ saved: boolean; path: string | null }> => {
+    const role = getSessionRole(ctx.session);
+    if (role === "cashier" && (input.tab === "profit" || input.tab === "dues")) {
+      throw new DomainError(
+        "FORBIDDEN",
+        "Owner permission is required to export profit or supplier dues reports.",
+      );
+    }
     const csvContent = generateReportCsvText(ctx.db, input.tab, input.from, input.to);
 
     const defaultFilename =

@@ -1,6 +1,6 @@
 # StockBill specification
 
-Scope: single-shop, single-account, offline desktop stock-keeping. Requirement IDs below are referenced by tests, commits and the tracker.
+Scope: single-shop, multi-user (`owner` and `cashier`/Desk Clerk), offline-first desktop stock-keeping and billing. Requirement IDs below are referenced by tests, commits and the tracker.
 
 ## 1. Data model
 
@@ -8,8 +8,8 @@ All money columns are INTEGER paisa. All `*_at`/`*_date` text columns follow the
 
 | Table | Columns and constraints |
 |---|---|
-| `users` | id PK, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, created_at TEXT NOT NULL |
-| `settings` | key TEXT PK, value TEXT NOT NULL. Keys: `shop_name` |
+| `users` | id PK, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'owner' CHECK(role IN ('owner', 'cashier')), active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)), created_at TEXT NOT NULL |
+| `settings` | key TEXT PK, value TEXT NOT NULL. Keys include `shop_name`, `low_stock_threshold`, backup schedule/directory settings, and GitHub Releases updater settings |
 | `suppliers` | id PK, name TEXT UNIQUE NOT NULL, contact_name TEXT, phone TEXT, address TEXT, supplies TEXT, archived INTEGER NOT NULL DEFAULT 0 |
 | `products` | id PK, name TEXT NOT NULL, code TEXT UNIQUE NULL, category TEXT NOT NULL, supplier_id INTEGER NULL FK suppliers, cost INTEGER NOT NULL CHECK(cost>=0), price INTEGER NOT NULL CHECK(price>=0), quantity INTEGER NOT NULL CHECK(quantity>=0), reorder_level INTEGER NOT NULL CHECK(reorder_level>=0), archived INTEGER NOT NULL DEFAULT 0 |
 | `sales` | id PK, product_id FK products NOT NULL, quantity INTEGER NOT NULL CHECK(quantity>0), unit_price INTEGER NOT NULL, unit_cost INTEGER NOT NULL, sold_at TEXT NOT NULL |
@@ -50,6 +50,7 @@ Derived values (never stored): product status, supplier due, invoice status (PAI
 - **SAL-3** A "Sales on <date>" panel always reflects the date part of the date-time field: total sales, profit, number of sale rows, an hour-by-hour bar chart (00 to 23), and the day's rows sorted by time. It refreshes immediately after a save and when the date changes. This is the viva demonstration of totals changing as sales occur at different times and days.
 - **SAL-4** Rows in that panel can be edited (quantity, unit price, date-time) or deleted. Delete restores stock; edit applies the stock difference. Both are transactional and refuse results that would make stock negative.
 - **SAL-5** Profit of a row is quantity x (unit_price - unit_cost) from the snapshots; later cost or price changes never change old rows.
+- **SAL-6** Generate and print a professional A4 PDF invoice (and switchable 80mm thermal receipt) via `window.print()` for the current transaction (`PROFORMA INVOICE`) or any saved bill (`TAX INVOICE`), showing shop letterhead, PAN/VAT, customer details, itemized ledger, discount/VAT totals, and signatory lines.
 
 ### Dashboard
 - **DASH-1** A date field (default today, any date allowed) controls the cards and chart. Cards: Sales on that date, Profit on that date, Low-stock items (count of products with quantity <= reorder_level and not archived), Supplier dues.
@@ -57,6 +58,7 @@ Derived values (never stored): product status, supplier due, invoice status (PAI
 - **DASH-3** "Needs restock": up to 4 lowest-quantity products at or below reorder level, with `N left` in red; clicking one opens it in Inventory.
 - **DASH-4** "Recent supplier invoices": last 4 by creation, with number, supplier, amount, PAID/DUE stamp.
 - **DASH-5** A "New sale" button goes to Sales.
+- **DASH-6** Low inventory alert widget filters active products at or below a user-defined minimum threshold (default 10, quick preset chips, owner-persisted preference), displays shortfall (`Need +N`) and supplier name for owners, and links directly to restock in Inventory.
 
 ### Reports
 - **REP-1** Tabs: Sales, Profit, Stock, Supplier dues. Range chips: Today, This week, This month, Custom (from and to dates, inclusive). Ranges are relative to the real current date.
@@ -76,9 +78,35 @@ Derived values (never stored): product status, supplier due, invoice status (PAI
 - **REL-6** A repository test fails when any `npm run <script>` used in `.github/workflows/*.yml` is missing from `package.json`, or when `electron-builder.yml` is missing or lacks `asarUnpack`.
 - **REL-7** `docs/release-process.md` explains the pipeline with a Mermaid flowchart from pull request to published release.
 
+### Multi-user Role-Based Access Control
+- **RBAC-1** Enforce `owner` vs `cashier` (Desk Clerk) permissions on every IPC handler in the main process, returning `FORBIDDEN` when a cashier invokes owner-only actions.
+- **RBAC-2** Manage staff accounts in the main process: create staff (`owner` or `cashier`), change roles, reset passwords, and disable/enable accounts while preventing disabling or demoting the last active owner.
+- **RBAC-3** Manage user accounts, roles, and password resets from the owner-only Settings screen.
+- **RBAC-4** NavBar displays the active role label (`Owner` or `Desk Clerk`) and hides owner-only navigation links (`Suppliers`, `Settings`) from cashiers.
+- **RBAC-5** Dashboard hides owner-only financial figures (`Today's Profit`, `Supplier Dues`, recent supplier invoices, and supplier columns) when signed in as a Desk Clerk.
+- **RBAC-6** Inventory hides the Cost column, Add/Import controls, and edit/delete controls from Desk Clerks while preserving stock lookup.
+- **RBAC-7** Reports defaults to the Sales tab and hides Profit and Supplier dues tabs when signed in as a Desk Clerk.
+
+### Automated SQLite Backup
+- **BKP-1** Build timestamped `stockbill-auto-YYYY-MM-DD-HHMMSS.db` backup filenames and distinguish managed auto-backup files from unrelated user files.
+- **BKP-2** Evaluate daily backup schedule state so at most one automatic daily backup runs per calendar day when scheduled.
+- **BKP-3** Prune the oldest automated backup files beyond the configured retention count while preserving newest backups and unrelated files.
+- **BKP-4** Require an authenticated owner session for all automated backup IPC channels.
+- **BKP-5** Validate and persist automated backup configuration (enabled flag, target directory, daily/on-close/both schedule, retention count) in `settings`.
+- **BKP-6** Execute verified SQLite file backups via `better-sqlite3` online backup API, enforce daily scheduling, and record verified backup history.
+- **BKP-7** Provide Settings UI to browse/choose the backup directory, save the automated schedule, run an immediate backup, and view verified backup history.
+
+### GitHub Releases Auto-Updater
+- **UPD-1** Normalize semantic version strings by trimming whitespace and leading `v` prefixes.
+- **UPD-2** Compare semantic versions accurately across major, minor, patch, and prerelease segments.
+- **UPD-3** Validate GitHub owner and repository identifiers before saving or querying release feeds.
+- **UPD-4** Enforce authentication and owner role for updater configuration, check, download, and install IPC handlers.
+- **UPD-5** Query GitHub Releases (`electron-updater` / GitHub API), detect newer versions, handle up-to-date states, and handle 404 or network failures cleanly.
+- **UPD-6** Provide Settings UI (and in-app update banner) for owners to configure the GitHub Releases feed, check for updates, download installers, and trigger restart-and-install.
+
 ## 3. Screens and visual language
 
-Navigation: Dashboard, Sales, Inventory, Suppliers, Reports. Right side of the bar shows the username and a Sign out button. Setup and Login are centered cards on the page background; the bottom-right of each card shows the version text (REL-4) in the position the earlier mock used for "Version 1.0".
+Navigation: Dashboard, Sales, Inventory, Customers, Suppliers (Owner only), Reports, Settings (Owner only). Right side of the bar shows the username, role badge (`Owner` or `Desk Clerk`), and a Sign out button. Setup and Login are centered cards on the page background; the bottom-right of each card shows the version text (REL-4) in the position the earlier mock used for "Version 1.0".
 
 Palette (sample exact values from `design/`; these are approximations):
 `--bg-center #ead9b0`, `--bg-edge #d3b98a` (radial page gradient), `--paper #f3e8cd`, `--paper-hi #fbf4e1`, `--ink #3b2a1a`, `--ink-soft #6b5a45`, `--rule #d9c49a`, `--red #8e2418`, `--green #2c5233`.

@@ -1,4 +1,8 @@
 @media print {
+  @page {
+    margin: 12mm;
+  }
+
   body {
     background: #fff;
     color: #000;
@@ -10,6 +14,47 @@
 
   .print-only {
     display: block !important;
+  }
+
+  body.printing-receipt .page-frame,
+  body.printing-receipt .navbar,
+  body.printing-invoice .page-frame,
+  body.printing-invoice .navbar {
+    display: none !important;
+  }
+
+  body.printing-receipt .receipt-modal-backdrop,
+  body.printing-invoice .receipt-modal-backdrop {
+    position: static !important;
+    background: transparent !important;
+    padding: 0 !important;
+    display: block !important;
+  }
+
+  body.printing-receipt .receipt-paper {
+    border: 1px solid #000 !important;
+    box-shadow: none !important;
+    width: 100% !important;
+    max-width: 340px !important;
+    max-height: none !important;
+    overflow: visible !important;
+    margin: 0 auto !important;
+  }
+
+  body.printing-invoice .receipt-paper--invoice {
+    border: none !important;
+    box-shadow: none !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #fff !important;
+  }
+
+  body.printing-invoice table thead {
+    display: table-header-group;
   }
 
   /* Black on white, charts retain fills */

@@ -1,3 +1,5 @@
+export type PaymentMethod = "CASH" | "QR" | "CREDIT";
+
 export interface SalePickerProductDto {
   id: number;
   name: string;
@@ -13,6 +15,29 @@ export interface SaleLineInput {
   unitPrice: number;
 }
 
+export interface SaleBillItemDto {
+  productId: number;
+  productName: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+}
+
+export interface SaleBillDto {
+  id: number;
+  billNo: string;
+  soldAt: string;
+  customerId: number | null;
+  customerName: string | null;
+  paymentMethod: PaymentMethod;
+  subtotal: number;
+  discount: number;
+  taxRate: number;
+  taxAmount: number;
+  total: number;
+  items: SaleBillItemDto[];
+}
+
 export interface SaleRowDto {
   id: number;
   soldAt: string;
@@ -23,6 +48,9 @@ export interface SaleRowDto {
   unitCost: number;
   lineTotal: number;
   profit: number;
+  billNo?: string | null;
+  paymentMethod?: PaymentMethod;
+  customerName?: string | null;
 }
 
 export interface DaySalesDto {
@@ -33,6 +61,17 @@ export interface DaySalesDto {
   /** 24 entries, index = hour 0 to 23, value = sales in paisa */
   hourly: number[];
   rows: SaleRowDto[];
+  bills?: SaleBillDto[];
+}
+
+export interface SalesSaveInput {
+  soldAt: string;
+  lines: SaleLineInput[];
+  customerId?: number | null;
+  paymentMethod?: PaymentMethod;
+  discount?: number;
+  applyTax?: boolean;
+  taxRate?: number;
 }
 
 export interface SalesChannels {
@@ -40,8 +79,9 @@ export interface SalesChannels {
     in: { search?: string; category?: string | null };
     out: { products: SalePickerProductDto[]; categories: string[] };
   };
-  "sales:save": { in: { soldAt: string; lines: SaleLineInput[] }; out: DaySalesDto };
+  "sales:save": { in: SalesSaveInput; out: DaySalesDto };
   "sales:day": { in: { date: string }; out: DaySalesDto };
   "sales:update": { in: { id: number; quantity: number; unitPrice: number; soldAt: string }; out: void };
   "sales:delete": { in: { id: number }; out: void };
+  "sales:getBill": { in: { billNo: string }; out: SaleBillDto };
 }

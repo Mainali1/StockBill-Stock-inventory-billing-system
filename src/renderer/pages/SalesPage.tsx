@@ -5,10 +5,12 @@ import { PageHeader } from "../components/PageHeader";
 import { Panel } from "../components/Panel";
 import { StatCard } from "../components/StatCard";
 import { BarChart, type BarGroup } from "../components/BarChart";
-import { Button, Chip, TextInput } from "../components/Controls";
+import { Button, Chip, Select, TextInput } from "../components/Controls";
 import { DataTable, type Column } from "../components/DataTable";
 import { EmptyState } from "../components/EmptyState";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { ReceiptModal, type PrintBillMode } from "../components/ReceiptModal";
+import { Stamp } from "../components/Stamp";
 import { call, ApiCallError } from "../api";
 import { useToast } from "../components/Toast";
 import {
@@ -18,7 +20,15 @@ import {
   rupeesToPaisa,
 } from "../../main/domain/money";
 import { nowDbDateTime, dbToInput, inputToDb, formatLong } from "../../main/domain/dates";
-import type { SalePickerProductDto, DaySalesDto, SaleRowDto } from "@shared/ipc/sales";
+import type { UserRole } from "@shared/ipc/auth";
+import type {
+  SalePickerProductDto,
+  DaySalesDto,
+  SaleRowDto,
+  SaleBillDto,
+  PaymentMethod,
+} from "@shared/ipc/sales";
+import type { ShopSettingsDto } from "@shared/ipc/settings";
 
 interface CartLine {
   productId: number;
@@ -28,6 +38,21 @@ interface CartLine {
   unitPricePaisa: number;
   unitPriceRupees: string;
 }
+
+interface CustomerOption {
+  id: number;
+  name: string;
+  due: number;
+}
+
+const DEFAULT_SETTINGS: ShopSettingsDto = {
+  shopName: "StockBill",
+  address: "",
+  phone: "",
+  panVatNo: "",
+  defaultTaxRate: 13,
+  receiptFooter: "Thank you for your business!",
+};
 
 export function SalesPage(): React.JSX.Element {
   const toast = useToast();
@@ -39,11 +64,26 @@ export function SalesPage(): React.JSX.Element {
   const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
 
+  // Commercial POS checkout state
+  const [customers, setCustomers] = useState<CustomerOption[]>([]);
+  const [shopSettings, setShopSettings] = useState<ShopSettingsDto>(DEFAULT_SETTINGS);
+  const [userRole, setUserRole] = useState<UserRole>("owner");
+  const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(null);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH");
+  const [discountRupees, setDiscountRupees] = useState<string>("");
+  const [applyTax, setApplyTax] = useState<boolean>(false);
+
   // Cart / Entry state
   const [whenInput, setWhenInput] = useState<string>(() => dbToInput(nowDbDateTime()));
   const [lines, setLines] = useState<CartLine[]>([]);
   const [ruleError, setRuleError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // Receipt / PDF invoice modal state
+  const [activeReceipt, setActiveReceipt] = useState<SaleBillDto | null>(null);
+  const [receiptMode, setReceiptMode] = useState<PrintBillMode>("receipt");
+  const [receiptIsDraft, setReceiptIsDraft] = useState(false);
+  const [lastSavedBill, setLastSavedBill] = useState<SaleBillDto | null>(null);
 
   // Day sales state
   const datePart = useMemo(() => {
@@ -82,6 +122,29 @@ export function SalesPage(): React.JSX.Element {
 
   // Delete dialog state
   const [deletingSaleId, setDeletingSaleId] = useState<number | null>(null);
+
+  // Auxiliary metadata (silently falls back if unavailable in isolated tests)
+  useEffect(() => {
+    let cancelled = false;
+    call("customers:listActive", undefined)
+      .then((res) => {
+        if (!cancelled && Array.isArray(res)) setCustomers(res);
+      })
+      .catch(() => {});
+    call("settings:get", undefined)
+      .then((res) => {
+        if (!cancelled && res) setShopSettings(res);
+      })
+      .catch(() => {});
+    call("auth:status", undefined)
+      .then((res) => {
+        if (!cancelled && res?.role) setUserRole(res.role);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const loadDaySales = useCallback(
     async (date: string) => {
@@ -154,6 +217,25 @@ export function SalesPage(): React.JSX.Element {
     });
   };
 
+  const handleBarcodeEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== "Enter") return;
+    const query = search.trim().toLowerCase();
+    if (!query) return;
+
+    const exactCode = products.find(
+      (p) => p.code && p.code.toLowerCase() === query && p.quantity > 0,
+    );
+    const inStockMatches = products.filter((p) => p.quantity > 0);
+    const target = exactCode ?? (inStockMatches.length === 1 ? inStockMatches[0] : undefined);
+
+    if (target) {
+      e.preventDefault();
+      handleAddToCart(target);
+      setSearch("");
+      toast.success(`Added ${target.name}`);
+    }
+  };
+
   const handleQuantityChange = (productId: number, qty: number) => {
     setRuleError(null);
     setLines((prev) =>
@@ -184,8 +266,35 @@ export function SalesPage(): React.JSX.Element {
     setLines((prev) => prev.filter((l) => l.productId !== productId));
   };
 
+  const cartSubtotal = useMemo(() => {
+    return lines.reduce((acc, l) => acc + l.quantity * l.unitPricePaisa, 0);
+  }, [lines]);
+
+  const discountPaisa = useMemo(() => {
+    if (!discountRupees.trim()) return 0;
+    try {
+      const val = rupeesToPaisa(discountRupees.trim());
+      return Math.max(0, Math.min(cartSubtotal, val));
+    } catch {
+      return 0;
+    }
+  }, [discountRupees, cartSubtotal]);
+
+  const taxAmountPaisa = useMemo(() => {
+    if (!applyTax || shopSettings.defaultTaxRate <= 0) return 0;
+    const taxable = Math.max(0, cartSubtotal - discountPaisa);
+    return Math.round((taxable * shopSettings.defaultTaxRate) / 100);
+  }, [applyTax, shopSettings.defaultTaxRate, cartSubtotal, discountPaisa]);
+
+  const cartTotal = Math.max(0, cartSubtotal - discountPaisa) + taxAmountPaisa;
+
   const handleSaveSales = async () => {
     if (lines.length === 0 || saving) return;
+    if (paymentMethod === "CREDIT" && !selectedCustomerId) {
+      setRuleError("Select a customer to record a Credit (Khata) sale.");
+      return;
+    }
+
     setRuleError(null);
     setSaving(true);
 
@@ -197,18 +306,31 @@ export function SalesPage(): React.JSX.Element {
         unitPrice: l.unitPricePaisa,
       }));
 
-      await call("sales:save", {
+      const savedDay = await call("sales:save", {
         soldAt: soldAtDb,
         lines: payloadLines,
+        customerId: selectedCustomerId,
+        paymentMethod,
+        discount: discountPaisa,
+        applyTax,
+        taxRate: applyTax ? shopSettings.defaultTaxRate : 0,
       });
 
       const count = lines.length;
+      const latestBill = savedDay?.bills?.[0] ?? null;
+      if (latestBill) {
+        setLastSavedBill(latestBill);
+      }
+
       toast.success(`Saved ${count} item(s).`);
       setLines([]);
+      setDiscountRupees("");
+      setPaymentMethod("CASH");
+      setSelectedCustomerId(null);
       await Promise.all([loadProducts(), loadDaySales(datePart)]);
     } catch (err) {
       if (err instanceof ApiCallError) {
-        if (err.code === "RULE") {
+        if (err.code === "RULE" || err.code === "VALIDATION") {
           setRuleError(err.message);
         } else {
           toast.error(err.message);
@@ -221,9 +343,57 @@ export function SalesPage(): React.JSX.Element {
     }
   };
 
-  const cartTotal = useMemo(() => {
-    return lines.reduce((acc, l) => acc + l.quantity * l.unitPricePaisa, 0);
-  }, [lines]);
+  const handleOpenCurrentInvoice = () => {
+    if (lines.length === 0) return;
+    let soldAtStr: string;
+    try {
+      soldAtStr = whenInput ? inputToDb(whenInput) : nowDbDateTime();
+    } catch {
+      soldAtStr = nowDbDateTime();
+    }
+    const customer = selectedCustomerId
+      ? customers.find((c) => c.id === selectedCustomerId) ?? null
+      : null;
+
+    const draftBill: SaleBillDto = {
+      id: 0,
+      billNo: `PROFORMA-${soldAtStr.slice(0, 10).replaceAll("-", "")}`,
+      soldAt: soldAtStr,
+      customerId: selectedCustomerId,
+      customerName: customer?.name ?? null,
+      paymentMethod,
+      subtotal: cartSubtotal,
+      discount: discountPaisa,
+      taxRate: applyTax ? shopSettings.defaultTaxRate : 0,
+      taxAmount: taxAmountPaisa,
+      total: cartTotal,
+      items: lines.map((l) => ({
+        productId: l.productId,
+        productName: l.productName,
+        quantity: l.quantity,
+        unitPrice: l.unitPricePaisa,
+        lineTotal: l.quantity * l.unitPricePaisa,
+      })),
+    };
+
+    setReceiptMode("invoice");
+    setReceiptIsDraft(true);
+    setActiveReceipt(draftBill);
+  };
+
+  const handleOpenReceiptByNo = useCallback(
+    async (billNo: string, mode: PrintBillMode = "receipt") => {
+      try {
+        const bill = await call("sales:getBill", { billNo });
+        setReceiptMode(mode);
+        setReceiptIsDraft(false);
+        setActiveReceipt(bill);
+      } catch (err) {
+        toastError(err instanceof Error ? err.message : "Could not load receipt.");
+      }
+    },
+    [toastError],
+  );
 
   const hourlyChartGroups: BarGroup[] = useMemo(() => {
     if (!daySales) return [];
@@ -288,76 +458,113 @@ export function SalesPage(): React.JSX.Element {
     }
   };
 
-  const daySaleColumns: Column<SaleRowDto>[] = [
-    {
-      header: "Time",
-      mono: true,
-      render: (r) => r.soldAt.slice(11, 16),
-    },
-    {
-      header: "Product",
-      render: (r) => <span style={{ fontWeight: 600 }}>{r.productName}</span>,
-    },
-    {
-      header: "Qty",
-      align: "right",
-      mono: true,
-      render: (r) => r.quantity,
-    },
-    {
-      header: "Unit price",
-      align: "right",
-      mono: true,
-      render: (r) => formatTable(r.unitPrice),
-    },
-    {
-      header: "Line total",
-      align: "right",
-      mono: true,
-      render: (r) => formatTable(r.lineTotal),
-    },
-    {
-      header: "Profit",
-      align: "right",
-      mono: true,
-      render: (r) => (
-        <span
-          style={{
-            color: r.profit < 0 ? "var(--red)" : "var(--green)",
-            fontWeight: 600,
-          }}
-        >
-          {formatTable(r.profit)}
-        </span>
-      ),
-    },
-    {
+  const daySaleColumns: Column<SaleRowDto>[] = useMemo(() => {
+    const cols: Column<SaleRowDto>[] = [
+      {
+        header: "Time",
+        mono: true,
+        render: (r) => r.soldAt.slice(11, 16),
+      },
+      {
+        header: "Product",
+        render: (r) => (
+          <div>
+            <span style={{ fontWeight: 600 }}>{r.productName}</span>
+            {r.billNo && (
+              <span
+                style={{
+                  marginLeft: "var(--space-2)",
+                  fontSize: "var(--text-xs)",
+                  fontFamily: "var(--font-mono)",
+                  color: "var(--ink-soft)",
+                }}
+              >
+                {r.billNo}
+              </span>
+            )}
+          </div>
+        ),
+      },
+      {
+        header: "Qty",
+        align: "right",
+        mono: true,
+        render: (r) => r.quantity,
+      },
+      {
+        header: "Unit price",
+        align: "right",
+        mono: true,
+        render: (r) => formatTable(r.unitPrice),
+      },
+      {
+        header: "Line total",
+        align: "right",
+        mono: true,
+        render: (r) => formatTable(r.lineTotal),
+      },
+    ];
+
+    if (userRole === "owner") {
+      cols.push({
+        header: "Profit",
+        align: "right",
+        mono: true,
+        render: (r) => (
+          <span
+            style={{
+              color: r.profit < 0 ? "var(--red)" : "var(--green)",
+              fontWeight: 600,
+            }}
+          >
+            {formatTable(r.profit)}
+          </span>
+        ),
+      });
+    }
+
+    cols.push({
       header: "",
       align: "right",
       render: (r) => (
         <div style={{ display: "flex", gap: "var(--space-2)", justifyContent: "flex-end" }}>
-          <Button
-            variant="secondary"
-            onClick={() => handleOpenEdit(r)}
-            style={{ padding: "var(--space-1) var(--space-2)", fontSize: "var(--text-xs)" }}
-          >
-            Edit
-          </Button>
-          <Button
-            variant="secondary"
-            onClick={() => setDeletingSaleId(r.id)}
-            style={{
-              padding: "var(--space-1) var(--space-2)",
-              fontSize: "var(--text-xs)",
-              color: "var(--red)",
-            }}
-          >
-            Delete
-          </Button>
+          {r.billNo && (
+            <Button
+              variant="secondary"
+              onClick={() => void handleOpenReceiptByNo(r.billNo!)}
+              style={{ padding: "var(--space-1) var(--space-2)", fontSize: "var(--text-xs)" }}
+            >
+              Receipt
+            </Button>
+          )}
+          {userRole === "owner" && (
+            <>
+              <Button
+                variant="secondary"
+                onClick={() => handleOpenEdit(r)}
+                style={{ padding: "var(--space-1) var(--space-2)", fontSize: "var(--text-xs)" }}
+              >
+                Edit
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => setDeletingSaleId(r.id)}
+                style={{
+                  padding: "var(--space-1) var(--space-2)",
+                  fontSize: "var(--text-xs)",
+                  color: "var(--red)",
+                }}
+              >
+                Delete
+              </Button>
+            </>
+          )}
         </div>
       ),
-    },
-  ];
+    });
+
+    return cols;
+  }, [userRole, handleOpenReceiptByNo]);
 
   const productColumns: Column<SalePickerProductDto>[] = [
     {
@@ -416,16 +623,37 @@ export function SalesPage(): React.JSX.Element {
     },
   ];
 
+  const dayBills = daySales?.bills ?? [];
+
   return (
     <>
       <NavBar />
       <PageFrame>
-        <PageHeader title="Sales" subtitle="Record what was sold, and when" />
+        <PageHeader
+          title="Sales"
+          subtitle="Scan barcode or pick items, apply discount/VAT, and print PDF invoices"
+          right={
+            lastSavedBill ? (
+              <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setReceiptMode("invoice");
+                    setReceiptIsDraft(false);
+                    setActiveReceipt(lastSavedBill);
+                  }}
+                >
+                  Last invoice ({lastSavedBill.billNo})
+                </Button>
+              </div>
+            ) : undefined
+          }
+        />
 
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "1.2fr 1fr",
+            gridTemplateColumns: "1.15fr 1fr",
             gap: "var(--space-6)",
             marginBottom: "var(--space-8)",
           }}
@@ -433,9 +661,10 @@ export function SalesPage(): React.JSX.Element {
           {/* Left column: Product picker */}
           <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-4)" }}>
             <TextInput
-              placeholder="Search product or code"
+              placeholder="Scan barcode or search product / code (Enter to quick-add)"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={handleBarcodeEnter}
             />
 
             <div
@@ -514,10 +743,76 @@ export function SalesPage(): React.JSX.Element {
                 </div>
               </div>
 
+              {/* Customer & Payment row */}
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "1fr 1fr",
+                  gap: "var(--space-3)",
+                }}
+              >
+                <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
+                  <label
+                    htmlFor="sales-customer-select"
+                    style={{
+                      fontSize: "var(--text-xs)",
+                      textTransform: "uppercase",
+                      letterSpacing: "0.06em",
+                      color: "var(--ink-soft)",
+                      fontWeight: 600,
+                    }}
+                  >
+                    Customer
+                  </label>
+                  <Select
+                    id="sales-customer-select"
+                    value={selectedCustomerId ?? ""}
+                    onChange={(e) =>
+                      setSelectedCustomerId(e.target.value ? Number(e.target.value) : null)
+                    }
+                  >
+                    <option value="">Walk-in customer</option>
+                    {customers.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
+                  <span
+                    style={{
+                      fontSize: "var(--text-xs)",
+                      textTransform: "uppercase",
+                      letterSpacing: "0.06em",
+                      color: "var(--ink-soft)",
+                      fontWeight: 600,
+                    }}
+                  >
+                    Payment
+                  </span>
+                  <div style={{ display: "flex", gap: "var(--space-1)" }}>
+                    {(["CASH", "QR", "CREDIT"] as const).map((method) => (
+                      <Chip
+                        key={method}
+                        selected={paymentMethod === method}
+                        onClick={() => {
+                          setRuleError(null);
+                          setPaymentMethod(method);
+                        }}
+                      >
+                        {method === "QR" ? "QR" : method === "CREDIT" ? "Credit" : "Cash"}
+                      </Chip>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
               {/* Line items */}
               <div
                 style={{
-                  minHeight: "160px",
+                  minHeight: "140px",
                   display: "flex",
                   flexDirection: "column",
                   gap: "var(--space-2)",
@@ -529,7 +824,7 @@ export function SalesPage(): React.JSX.Element {
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
-                      height: "160px",
+                      height: "140px",
                       color: "var(--ink-soft)",
                       fontSize: "var(--text-sm)",
                       border: "var(--border-thin) dashed var(--rule)",
@@ -658,6 +953,66 @@ export function SalesPage(): React.JSX.Element {
                 )}
               </div>
 
+              {/* Discount & Tax controls */}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "var(--space-3)",
+                  paddingTop: "var(--space-2)",
+                  borderTop: "var(--border-thin) dashed var(--rule)",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+                  <label
+                    htmlFor="sales-discount-input"
+                    style={{
+                      fontSize: "var(--text-xs)",
+                      textTransform: "uppercase",
+                      fontWeight: 600,
+                      color: "var(--ink-soft)",
+                    }}
+                  >
+                    Discount (Rs.)
+                  </label>
+                  <input
+                    id="sales-discount-input"
+                    type="text"
+                    placeholder="0.00"
+                    value={discountRupees}
+                    onChange={(e) => setDiscountRupees(e.target.value)}
+                    style={{
+                      width: "90px",
+                      height: "32px",
+                      padding: "0 var(--space-2)",
+                      textAlign: "right",
+                      border: "var(--border-thin) solid var(--ink)",
+                      background: "var(--paper-hi)",
+                      fontFamily: "var(--font-mono)",
+                      fontSize: "var(--text-sm)",
+                    }}
+                  />
+                </div>
+
+                <label
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "var(--space-2)",
+                    fontSize: "var(--text-sm)",
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={applyTax}
+                    onChange={(e) => setApplyTax(e.target.checked)}
+                  />
+                  <span>Add VAT ({shopSettings.defaultTaxRate}%)</span>
+                </label>
+              </div>
+
               {/* Error message */}
               {ruleError && (
                 <div
@@ -680,12 +1035,25 @@ export function SalesPage(): React.JSX.Element {
                 style={{
                   display: "flex",
                   justifyContent: "space-between",
-                  alignItems: "center",
+                  alignItems: "flex-end",
                   paddingTop: "var(--space-4)",
                   borderTop: "var(--border-thin) solid var(--ink)",
                 }}
               >
-                <div>
+                <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                  {(discountPaisa > 0 || taxAmountPaisa > 0) && (
+                    <div
+                      style={{
+                        fontSize: "var(--text-xs)",
+                        fontFamily: "var(--font-mono)",
+                        color: "var(--ink-soft)",
+                      }}
+                    >
+                      Sub {formatTable(cartSubtotal)}
+                      {discountPaisa > 0 ? ` · Disc -${formatTable(discountPaisa)}` : ""}
+                      {taxAmountPaisa > 0 ? ` · VAT +${formatTable(taxAmountPaisa)}` : ""}
+                    </div>
+                  )}
                   <div
                     style={{
                       fontSize: "var(--text-xs)",
@@ -705,13 +1073,23 @@ export function SalesPage(): React.JSX.Element {
                     Rs. {formatTable(cartTotal)}
                   </div>
                 </div>
-                <Button
-                  variant="primary"
-                  disabled={lines.length === 0 || saving}
-                  onClick={handleSaveSales}
-                >
-                  Save sales
-                </Button>
+                <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={lines.length === 0 || saving}
+                    onClick={handleOpenCurrentInvoice}
+                  >
+                    Print PDF invoice
+                  </Button>
+                  <Button
+                    variant="primary"
+                    disabled={lines.length === 0 || saving}
+                    onClick={handleSaveSales}
+                  >
+                    Save sales
+                  </Button>
+                </div>
               </div>
             </div>
           </Panel>
@@ -745,20 +1123,22 @@ export function SalesPage(): React.JSX.Element {
             </h2>
           </div>
 
-          {/* Three stat cards */}
+          {/* Three stat cards (or two for cashier role) */}
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(3, 1fr)",
+              gridTemplateColumns: userRole === "owner" ? "repeat(3, 1fr)" : "repeat(2, 1fr)",
               gap: "var(--space-4)",
             }}
           >
             <StatCard label="Total sales" value={formatCard(daySales?.total ?? 0)} tone="default" />
-            <StatCard
-              label="Profit"
-              value={formatCard(daySales?.profit ?? 0)}
-              tone={(daySales?.profit ?? 0) >= 0 ? "good" : "bad"}
-            />
+            {userRole === "owner" && (
+              <StatCard
+                label="Profit"
+                value={formatCard(daySales?.profit ?? 0)}
+                tone={(daySales?.profit ?? 0) >= 0 ? "good" : "bad"}
+              />
+            )}
             <StatCard label="Sale rows" value={daySales?.count ?? 0} tone="default" />
           </div>
 
@@ -790,6 +1170,84 @@ export function SalesPage(): React.JSX.Element {
             </div>
           </div>
 
+          {/* Bills summary on this day */}
+          {dayBills.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+              <span
+                style={{
+                  fontSize: "var(--text-xs)",
+                  textTransform: "uppercase",
+                  letterSpacing: "0.06em",
+                  color: "var(--ink-soft)",
+                  fontWeight: 600,
+                }}
+              >
+                Bills & Receipts
+              </span>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))",
+                  gap: "var(--space-3)",
+                }}
+              >
+                {dayBills.map((b) => (
+                  <div
+                    key={b.id}
+                    style={{
+                      border: "var(--border-thin) solid var(--ink)",
+                      background: "var(--paper)",
+                      padding: "var(--space-3)",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: "var(--space-2)",
+                    }}
+                  >
+                    <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700, fontSize: "var(--text-sm)" }}>
+                        {b.billNo} · {b.soldAt.slice(11, 16)}
+                      </div>
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                        {b.customerName ?? "Walk-in"} · {b.paymentMethod}
+                      </div>
+                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 600, fontSize: "var(--text-sm)" }}>
+                        Rs. {formatTable(b.total)}
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "var(--space-2)" }}>
+                      <Stamp kind={b.paymentMethod === "CREDIT" ? "due" : "paid"} />
+                      <div style={{ display: "flex", gap: "var(--space-1)" }}>
+                        <Button
+                          variant="secondary"
+                          onClick={() => {
+                            setReceiptMode("invoice");
+                            setReceiptIsDraft(false);
+                            setActiveReceipt(b);
+                          }}
+                          style={{ padding: "2px var(--space-2)", fontSize: "var(--text-xs)" }}
+                        >
+                          PDF
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          onClick={() => {
+                            setReceiptMode("receipt");
+                            setReceiptIsDraft(false);
+                            setActiveReceipt(b);
+                          }}
+                          style={{ padding: "2px var(--space-2)", fontSize: "var(--text-xs)" }}
+                        >
+                          Print
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Table of the day's rows */}
           <div style={{ border: "var(--border-thin) solid var(--ink)" }}>
             {!daySales || daySales.rows.length === 0 ? (
@@ -802,6 +1260,15 @@ export function SalesPage(): React.JSX.Element {
             )}
           </div>
         </div>
+
+        {/* Receipt & PDF Invoice Modal */}
+        <ReceiptModal
+          bill={activeReceipt}
+          settings={shopSettings}
+          initialMode={receiptMode}
+          isDraft={receiptIsDraft}
+          onClose={() => setActiveReceipt(null)}
+        />
 
         {/* Edit Sale Dialog */}
         {editingSale && (

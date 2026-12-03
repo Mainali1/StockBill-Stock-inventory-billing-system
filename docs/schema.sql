@@ -67,7 +67,7 @@ CREATE TABLE users (
   username TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
   created_at TEXT NOT NULL
-);
+, role TEXT NOT NULL DEFAULT 'owner' CHECK (role IN ('owner', 'cashier')), active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)));
 
 CREATE INDEX idx_invoices_supplier_date ON supplier_invoices(supplier_id, invoice_date);
 

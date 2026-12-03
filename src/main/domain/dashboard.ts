@@ -36,3 +36,13 @@ export function buildWeekBars(
     };
   });
 }
+
+export const DEFAULT_LOW_STOCK_THRESHOLD = 10;
+
+/** Clamps a user-defined minimum inventory threshold to a safe non-negative integer. */
+export function normalizeLowStockThreshold(value: number | undefined | null): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_LOW_STOCK_THRESHOLD;
+  }
+  return Math.max(0, Math.min(100_000, Math.floor(value)));
+}

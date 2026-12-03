@@ -2,6 +2,7 @@ import type BetterSqlite3 from "better-sqlite3";
 import { z } from "zod";
 import { createHandler, handle } from "./handle";
 import { getPickerData, saveSale, getDaySales, updateSale, deleteSale } from "../db/repositories/sales";
+import { getSessionRole } from "../session";
 
 const pickerInputSchema = z.object({
   search: z.string().optional(),
@@ -54,13 +55,21 @@ export const getDaySalesHandler = createHandler(
   daySalesInputSchema,
   { auth: true },
   (input, ctx) => {
-    return getDaySales(ctx.db, input.date);
+    const data = getDaySales(ctx.db, input.date);
+    if (getSessionRole(ctx.session) === "cashier") {
+      return {
+        ...data,
+        profit: 0,
+        rows: data.rows.map((r) => ({ ...r, unitCost: 0, profit: 0 })),
+      };
+    }
+    return data;
   }
 );
 
 export const updateSaleHandler = createHandler(
   updateSaleInputSchema,
-  { auth: true },
+  { auth: true, roles: ["owner"] },
   (input, ctx) => {
     return updateSale(ctx.db, input);
   }
@@ -68,7 +77,7 @@ export const updateSaleHandler = createHandler(
 
 export const deleteSaleHandler = createHandler(
   deleteSaleInputSchema,
-  { auth: true },
+  { auth: true, roles: ["owner"] },
   (input, ctx) => {
     return deleteSale(ctx.db, input.id);
   }
@@ -84,14 +93,22 @@ export function register(_db: BetterSqlite3.Database): void {
   });
 
   handle("sales:day", daySalesInputSchema, { auth: true }, (input, ctx) => {
-    return getDaySales(ctx.db, input.date);
+    const data = getDaySales(ctx.db, input.date);
+    if (getSessionRole(ctx.session) === "cashier") {
+      return {
+        ...data,
+        profit: 0,
+        rows: data.rows.map((r) => ({ ...r, unitCost: 0, profit: 0 })),
+      };
+    }
+    return data;
   });
 
-  handle("sales:update", updateSaleInputSchema, { auth: true }, (input, ctx) => {
+  handle("sales:update", updateSaleInputSchema, { auth: true, roles: ["owner"] }, (input, ctx) => {
     return updateSale(ctx.db, input);
   });
 
-  handle("sales:delete", deleteSaleInputSchema, { auth: true }, (input, ctx) => {
+  handle("sales:delete", deleteSaleInputSchema, { auth: true, roles: ["owner"] }, (input, ctx) => {
     return deleteSale(ctx.db, input.id);
   });
 }

@@ -43,12 +43,12 @@ runtime calls.
 
 | Layer | Folder | Responsibility |
 |---|---|---|
-| Renderer | `src/renderer/` | Screens, components and styles. Calls `window.api` only. It cannot import Node, Electron or database code (enforced by an ESLint rule). |
+| Renderer | `src/renderer/` | Screens, components and styles (`print.css` handles A4 PDF invoices, 80mm thermal receipts, and printable reports). Calls `window.api` only. It cannot import Node, Electron or database code (enforced by an ESLint rule). |
 | Preload | `src/preload/` | Exposes one function, `invoke`, to the page through `contextBridge`. |
-| IPC handlers | `src/main/ipc/` | One file per feature. Each handler validates its input with zod, checks the session, calls repositories and domain functions, and turns errors into a result object. |
-| Domain | `src/main/domain/` | Pure functions with no Electron or file system imports: money, date helpers, stock status, dashboard and report aggregation, CSV building. |
+| IPC handlers | `src/main/ipc/` | One file per feature (including `backup.ts`, `updater.ts`, `settings.ts`). Each handler validates its input with zod, checks the session and role (`owner` vs `cashier`), calls repositories and domain functions, and turns errors into a result object. |
+| Domain | `src/main/domain/` | Pure functions with no Electron or file system imports: money, date helpers, stock status, dashboard/threshold helpers, report aggregation, CSV building, backup filename/retention math, and semver update comparison. |
 | Repositories | `src/main/db/repositories/` | Raw SQL as prepared statements. Multi-table changes run in one transaction. |
-| Database | `src/main/db/` | Connection, numbered SQL migrations bundled into the build, and the file `stockbill.db` in `app.getPath('userData')`. |
+| Database | `src/main/db/` | Connection, numbered SQL migrations bundled into the build, and `stockbill.db` in `app.getPath('userData')`, with online SQLite backup support. |
 | Shared | `src/shared/` | The IPC contract: channel names and the input and output type of each channel. |
 
 ## Security
@@ -64,8 +64,7 @@ runtime calls.
   the app is blocked and external links open in the system browser.
 - **Input validation.** Every handler parses its input with a zod schema before doing anything. Invalid
   input returns a `VALIDATION` result with a message per field.
-- **Authentication.** Every handler except the setup check, setup, login and get-app-version rejects a call
-  that has no session. The session lives in the main process and is cleared by logout.
+- **Authentication & Role-Based Access Control (RBAC).** Every handler except the setup check, setup, login and get-app-version rejects calls without an active session. Owner-only operations (supplier management, cost/profit visibility, backups, updates, and staff administration) enforce `roles: ["owner"]` in the main process (`FORBIDDEN` for `cashier` accounts) and scope returned DTO fields by role.
 - **Injection tests.** Payloads such as `' OR '1'='1` and `'; DROP TABLE users; --` are tested to confirm
   they never log in and never change data (AUTH-5).
 

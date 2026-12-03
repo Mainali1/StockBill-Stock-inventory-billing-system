@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildWeekBars, isDateToday } from "./dashboard";
+import {
+  buildWeekBars,
+  DEFAULT_LOW_STOCK_THRESHOLD,
+  isDateToday,
+  normalizeLowStockThreshold,
+} from "./dashboard";
 import { todayDb } from "./dates";
 
 describe("DASH-1: Dashboard domain functions", () => {
@@ -26,5 +31,15 @@ describe("DASH-1: Dashboard domain functions", () => {
     expect(bars[6]?.label).toBe("Sat");
     expect(bars[6]?.date).toBe("2026-11-07");
     expect(bars[6]?.sales).toBe(0);
+  });
+
+  it("DASH-6: normalizeLowStockThreshold defaults and clamps thresholds safely", () => {
+    expect(DEFAULT_LOW_STOCK_THRESHOLD).toBe(10);
+    expect(normalizeLowStockThreshold(undefined)).toBe(10);
+    expect(normalizeLowStockThreshold(null)).toBe(10);
+    expect(normalizeLowStockThreshold(Number.NaN)).toBe(10);
+    expect(normalizeLowStockThreshold(-5)).toBe(0);
+    expect(normalizeLowStockThreshold(15.9)).toBe(15);
+    expect(normalizeLowStockThreshold(250000)).toBe(100000);
   });
 });

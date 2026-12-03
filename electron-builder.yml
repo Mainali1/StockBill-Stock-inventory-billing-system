@@ -39,5 +39,12 @@ mac:
   target:
     - target: dmg
       arch: [arm64]
+    - target: zip
+      arch: [arm64]
   category: public.app-category.business
   identity: null
+
+publish:
+  - provider: github
+    owner: Mainali1
+    repo: StockBill-Stock-inventory-billing-system

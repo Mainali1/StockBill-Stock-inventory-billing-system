@@ -1,0 +1,5 @@
+{
+  "name": "StockBill",
+  "description": "Stock-keeping manager for a single shop: inventory, suppliers, sales, and reports.",
+  "requestFramePermissions": []
+}

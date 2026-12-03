@@ -13,7 +13,13 @@ export default defineConfig({
       "@": resolve(root, "src/renderer"),
     },
   },
+  build: {
+    outDir: resolve(root, "dist"),
+    emptyOutDir: true,
+  },
   server: {
-    port: 5173,
+    host: "0.0.0.0",
+    port: 3000,
+    allowedHosts: true,
   },
 });
