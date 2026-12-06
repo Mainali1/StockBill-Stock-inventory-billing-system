@@ -91,12 +91,14 @@ export function SuppliersPage(): React.JSX.Element {
     }, 200);
   };
 
-  const loadSupplierDetail = useCallback(async (id: number) => {
+  const loadSupplierDetail = useCallback(async (id: number, preserveRestock = false) => {
     try {
       setLoadingDetail(true);
       const detail = await call("suppliers:get", { id });
       setSelectedSupplierDetail(detail);
-      setSearchParams({ supplier: String(id) });
+      if (!preserveRestock) {
+        setSearchParams({ supplier: String(id) });
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to load supplier detail";
       toastError(msg);
@@ -104,6 +106,9 @@ export function SuppliersPage(): React.JSX.Element {
       setLoadingDetail(false);
     }
   }, [setSearchParams, toastError]);
+
+  const searchParamsRef = useRef(searchParams);
+  searchParamsRef.current = searchParams;
 
   const loadSuppliersList = useCallback(async (selectId?: number) => {
     try {
@@ -113,10 +118,17 @@ export function SuppliersPage(): React.JSX.Element {
       setSuppliers(res.suppliers);
       setTotalDue(res.totalDue);
 
+      const urlSuppId = Number(searchParamsRef.current.get("supplier"));
+      const hasRestock = Boolean(searchParamsRef.current.get("restockProduct"));
+
       if (selectId) {
-        loadSupplierDetail(selectId);
+        loadSupplierDetail(selectId, hasRestock);
       } else if (res.suppliers.length > 0 && !selectedSupplierDetail && mode === "detail") {
-        loadSupplierDetail(res.suppliers[0]!.id);
+        const initialId =
+          urlSuppId && res.suppliers.some((s) => s.id === urlSuppId)
+            ? urlSuppId
+            : res.suppliers[0]!.id;
+        loadSupplierDetail(initialId, hasRestock);
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to load suppliers";
@@ -160,13 +172,41 @@ export function SuppliersPage(): React.JSX.Element {
 
   useEffect(() => {
     const suppIdParam = searchParams.get("supplier");
+    const hasRestock = Boolean(searchParams.get("restockProduct"));
     if (suppIdParam && suppliers.length > 0) {
       const targetId = Number(suppIdParam);
       if (selectedSupplierDetail?.id !== targetId) {
-        loadSupplierDetail(targetId);
+        void loadSupplierDetail(targetId, hasRestock);
       }
     }
   }, [searchParams, suppliers, loadSupplierDetail, selectedSupplierDetail?.id]);
+
+  useEffect(() => {
+    const restockProdParam = searchParams.get("restockProduct");
+    const restockQtyParam = searchParams.get("qty");
+    const suppIdParam = searchParams.get("supplier");
+    if (!restockProdParam || !selectedSupplierDetail || productOptions.length === 0) return;
+    if (suppIdParam && selectedSupplierDetail.id !== Number(suppIdParam)) return;
+
+    const prodId = Number(restockProdParam);
+    const prod = productOptions.find((p) => p.id === prodId);
+    if (!prod) return;
+
+    const qtyNum = Math.max(1, parseInt(restockQtyParam ?? "1", 10) || 1);
+    setInvoiceNo("");
+    setInvoiceDate(todayDb());
+    setInvoiceItems([
+      {
+        productId: prod.id,
+        quantity: String(qtyNum),
+        unitCostRupees: paisaToRupeesString(prod.cost),
+      },
+    ]);
+    setPaidNowRupees("0");
+    setInvoiceFieldErrors({});
+    setMode("invoiceForm");
+    setSearchParams({ supplier: String(selectedSupplierDetail.id) });
+  }, [searchParams, selectedSupplierDetail, productOptions, setSearchParams]);
 
   const toggleInvoiceExpanded = (invId: number) => {
     setExpandedInvoiceIds((prev) => {

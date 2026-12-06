@@ -5,17 +5,23 @@ import { z } from "zod";
 import {
   getAutoBackupConfig,
   getAutoBackupState,
+  restoreDatabaseBackup,
   runDatabaseBackup,
   saveAutoBackupConfig,
 } from "../backup/service";
+import { recordAuditSafe } from "../db/repositories/audit";
 import { MAX_RETENTION_COUNT, MIN_RETENTION_COUNT } from "../domain/backup";
-import { handle, type HandlerContext } from "./handle";
+import { handle, setDatabase, type HandlerContext } from "./handle";
 
 export const saveAutoBackupSchema = z.object({
   enabled: z.boolean(),
   directory: z.string().max(500),
   schedule: z.enum(["daily", "on_close", "both"]),
   retentionCount: z.number().int().min(MIN_RETENTION_COUNT).max(MAX_RETENTION_COUNT),
+});
+
+export const restoreAutoBackupSchema = z.object({
+  filename: z.string().min(1).max(200),
 });
 
 export interface DirectoryPickResult {
@@ -26,6 +32,7 @@ export interface DirectoryPickResult {
 export interface BackupHandlerDeps {
   getDefaultDir?: () => string;
   pickDirectory?: () => Promise<DirectoryPickResult>;
+  onRestoredDb?: (newDb: BetterSqlite3.Database) => void;
 }
 
 export function getDefaultBackupDirectory(): string {
@@ -58,6 +65,7 @@ async function defaultPickDirectory(): Promise<DirectoryPickResult> {
 export function buildBackupHandlers(deps: BackupHandlerDeps = {}) {
   const resolveDefaultDir = deps.getDefaultDir ?? getDefaultBackupDirectory;
   const pickDirectory = deps.pickDirectory ?? defaultPickDirectory;
+  const onRestoredDb = deps.onRestoredDb ?? setDatabase;
 
   return {
     getAutoConfig: (_input: void, ctx: HandlerContext) => {
@@ -69,6 +77,11 @@ export function buildBackupHandlers(deps: BackupHandlerDeps = {}) {
       ctx: HandlerContext,
     ) => {
       saveAutoBackupConfig(ctx.db, input);
+      recordAuditSafe(ctx.db, ctx.session, {
+        action: "BACKUP_CONFIG_SAVED",
+        entityType: "backup",
+        summary: `Updated backup schedule (${input.enabled ? input.schedule : "disabled"})`,
+      });
       return getAutoBackupState(ctx.db, resolveDefaultDir());
     },
 
@@ -82,7 +95,31 @@ export function buildBackupHandlers(deps: BackupHandlerDeps = {}) {
         directory: current.directory,
         retentionCount: current.retentionCount,
       });
+      recordAuditSafe(ctx.db, ctx.session, {
+        action: "BACKUP_CREATED",
+        entityType: "backup",
+        summary: `Created manual SQLite backup in ${current.directory}`,
+      });
       return getAutoBackupState(ctx.db, resolveDefaultDir());
+    },
+
+    restoreAuto: async (
+      input: z.infer<typeof restoreAutoBackupSchema>,
+      ctx: HandlerContext,
+    ) => {
+      const current = getAutoBackupConfig(ctx.db, resolveDefaultDir());
+      const { state, activeDb } = await restoreDatabaseBackup(ctx.db, {
+        directory: current.directory,
+        filename: input.filename,
+        onRestoredDb,
+      });
+      recordAuditSafe(activeDb, ctx.session, {
+        action: "BACKUP_RESTORED",
+        entityType: "backup",
+        entityId: input.filename,
+        summary: `Restored SQLite database from ${input.filename}`,
+      });
+      return state;
     },
   };
 }
@@ -105,4 +142,10 @@ export function register(_db: BetterSqlite3.Database): void {
     handlers.chooseDirectory,
   );
   handle("backup:runNow", z.void(), { auth: true, roles: ["owner"] }, handlers.runNow);
+  handle(
+    "backup:restoreAuto",
+    restoreAutoBackupSchema,
+    { auth: true, roles: ["owner"] },
+    handlers.restoreAuto,
+  );
 }

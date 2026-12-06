@@ -124,4 +124,95 @@ describe("REP-7: ReportsPage component", () => {
     expect(screen.getByText("From:")).toBeInTheDocument();
     expect(screen.getByText("To:")).toBeInTheDocument();
   });
+
+  it("EXP-1: renders Net Profit on Profit tab and records operating expenses on Expenses tab", async () => {
+    const user = userEvent.setup();
+    const savedExpenses: IpcChannels["expenses:list"]["out"]["expenses"] = [
+      {
+        id: 1,
+        expenseDate: "2026-11-01",
+        category: "Rent",
+        description: "Monthly shop rent",
+        amount: 200000,
+        createdBy: "owner",
+        createdAt: "2026-11-01 09:00",
+      },
+    ];
+
+    vi.spyOn(api, "call").mockImplementation(
+      <C extends ChannelName>(channel: C, payload: unknown): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "auth:status") {
+          return Promise.resolve({
+            hasUser: true,
+            signedIn: true,
+            username: "owner",
+            role: "owner",
+            shopName: "Demo Mart",
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "reports:get") {
+          return Promise.resolve({
+            tab: "profit",
+            totalSales: 1000000,
+            costOfGoods: 600000,
+            grossProfit: 400000,
+            operatingExpenses: 200000,
+            netProfit: 200000,
+            expenseBreakdown: [{ category: "Rent", total: 200000 }],
+            count: 10,
+            byDay: [],
+            top: [],
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "expenses:list") {
+          return Promise.resolve({
+            expenses: [...savedExpenses],
+            total: savedExpenses.reduce((acc, e) => acc + e.amount, 0),
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "expenses:save") {
+          const inp = payload as IpcChannels["expenses:save"]["in"];
+          const item = {
+            id: 2,
+            expenseDate: inp.expenseDate,
+            category: inp.category,
+            description: inp.description,
+            amount: inp.amount,
+            createdBy: "owner",
+            createdAt: "2026-11-02 10:00",
+          };
+          savedExpenses.push(item);
+          return Promise.resolve(item as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      },
+    );
+
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <ReportsPage />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("NET PROFIT")).toBeInTheDocument();
+      expect(screen.getByText("Operating expense breakdown")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Expenses" }));
+    await waitFor(() => {
+      expect(screen.getByText("Monthly shop rent")).toBeInTheDocument();
+    });
+
+    await user.type(screen.getByPlaceholderText(/Monthly shop rent/i), "Power bill");
+    await user.type(screen.getByPlaceholderText("0.00"), "500");
+    await user.click(screen.getByRole("button", { name: "Save expense" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Power bill")).toBeInTheDocument();
+    });
+  });
 });
+

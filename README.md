@@ -3,24 +3,25 @@
 [![Release](https://github.com/Mainali1/StockBill-Stock-inventory-billing-system/actions/workflows/release.yml/badge.svg)](https://github.com/Mainali1/StockBill-Stock-inventory-billing-system/actions/workflows/release.yml)
 
 StockBill is an offline-first desktop stock-keeping and billing manager for a shop. The owner keeps a product
-list with cost, price, quantity and reorder level; records invoices received from suppliers (which
-add stock and create amounts owed); records sales with customer selection, payment methods, discounts, VAT,
-and printable A4 PDF invoices or 80mm receipts; monitors low inventory using custom minimum thresholds;
-manages Desk Clerk (`cashier`) vs Owner (`owner`) role permissions; configures automated SQLite backups;
-and checks GitHub Releases for application updates.
+list with cost, price, quantity, reorder level, batch/expiry tracking, and printable barcode labels; records invoices
+received from suppliers (with one-click restock orders from the dashboard); records sales with parked/held carts,
+split Cash/QR/Credit tenders, discounts, VAT, sales returns & credit notes, cash shift Z-Reports, and printable A4 PDF
+invoices or 80mm receipts; manages Customer Khata aging and printable account statements; tracks shop operating
+expenses for true Net Profit; manages Desk Clerk (`cashier`) vs Owner (`owner`) role permissions with an immutable
+audit log; configures and restores automated SQLite backups; and checks GitHub Releases for application updates.
 
 ## Features
 
 | Screen | What it provides |
 |---|---|
 | Setup and Login | Create the shop and initial owner account on first launch, then sign in as Owner or Desk Clerk. Five wrong passwords lock the form for 30 seconds. |
-| Dashboard | See sales, profit (Owner), low-stock items and supplier dues (Owner) for any date, this week's sales by day, the **Low inventory alert** widget with user-defined minimum threshold and Restock links, and the latest supplier invoices. |
-| Inventory | Search products by name or code, filter by category or low stock, add and edit products with cost, price, quantity and reorder level, CSV import, and delete or archive them (Desk Clerks see stock/selling price only). |
-| Customers | Track customer contacts and credit receivables (Khata), and record customer payments. |
-| Suppliers | *(Owner only)* Keep supplier contacts, record supplier invoices (which add stock and create an amount owed), and record payments (which settle the oldest unpaid invoices first). |
-| Sales | Scan or pick items, set date-time, customer, payment method, discount, and VAT, print A4 PDF invoices (`PROFORMA INVOICE` / `TAX INVOICE`) or 80mm thermal receipts via `window.print()`, view the day's hourly chart, and edit or delete rows (Owner). |
-| Reports | Sales, Profit (Owner), Stock and Supplier dues (Owner) for today, this week, this month or a custom range, with CSV export and print layout. |
-| Settings | *(Owner only)* Shop profile & tax/receipt defaults, automated SQLite database backup (daily/on-close schedule, directory picker, retention pruning), GitHub Releases auto-updater, and multi-user staff role management. |
+| Dashboard | See sales, profit (Owner), low-stock items and supplier dues (Owner) for any date, this week's sales by day, the **Low inventory alert** widget with user-defined minimum threshold and one-click **Order restock** links into Suppliers, and the latest supplier invoices. |
+| Inventory | Search products by name or code, filter by category, low stock, or expiring/expired batches, add/edit products with batch numbers and expiry dates, record SQLite stock adjustments, CSV import, print A4 SVG barcode sticker sheets, and delete/archive items (Desk Clerks see stock/selling price only). |
+| Customers | Track customer contacts and credit receivables (Khata), overdue aging buckets (`0-15d`, `16-30d`, `30+d`), record customer payments, and print date-range A4 Account Statements. |
+| Suppliers | *(Owner only)* Keep supplier contacts, record supplier invoices (pre-fillable from Dashboard restock links), and record payments settling oldest unpaid invoices first. |
+| Sales | Scan or pick items, park & resume carts locally, split payments across Cash/QR/Credit, apply discount and VAT, process partial/full returns with Credit Notes, manage Cash Shifts & printable Z-Reports, print A4 PDF invoices or 80mm receipts, view the day's hourly chart, and edit/delete rows (Owner). |
+| Reports | Sales, Profit (with Operating Expenses & Net Profit), Stock, Supplier dues, and *(Owner)* Operating Expenses ledger with CSV export and print layout. |
+| Settings | *(Owner only)* Shop profile & tax/receipt defaults, automated SQLite backup & one-click verified live restore, GitHub Releases auto-updater, multi-user staff role management, and Staff Activity Audit Log. |
 
 ## Screenshots
 

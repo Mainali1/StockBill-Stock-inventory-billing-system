@@ -11,15 +11,25 @@ All money columns are INTEGER paisa. All `*_at`/`*_date` text columns follow the
 | `users` | id PK, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'owner' CHECK(role IN ('owner', 'cashier')), active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)), created_at TEXT NOT NULL |
 | `settings` | key TEXT PK, value TEXT NOT NULL. Keys include `shop_name`, `low_stock_threshold`, backup schedule/directory settings, and GitHub Releases updater settings |
 | `suppliers` | id PK, name TEXT UNIQUE NOT NULL, contact_name TEXT, phone TEXT, address TEXT, supplies TEXT, archived INTEGER NOT NULL DEFAULT 0 |
-| `products` | id PK, name TEXT NOT NULL, code TEXT UNIQUE NULL, category TEXT NOT NULL, supplier_id INTEGER NULL FK suppliers, cost INTEGER NOT NULL CHECK(cost>=0), price INTEGER NOT NULL CHECK(price>=0), quantity INTEGER NOT NULL CHECK(quantity>=0), reorder_level INTEGER NOT NULL CHECK(reorder_level>=0), archived INTEGER NOT NULL DEFAULT 0 |
-| `sales` | id PK, product_id FK products NOT NULL, quantity INTEGER NOT NULL CHECK(quantity>0), unit_price INTEGER NOT NULL, unit_cost INTEGER NOT NULL, sold_at TEXT NOT NULL |
+| `products` | id PK, name TEXT NOT NULL, code TEXT UNIQUE NULL, category TEXT NOT NULL, supplier_id INTEGER NULL FK suppliers, cost INTEGER NOT NULL CHECK(cost>=0), price INTEGER NOT NULL CHECK(price>=0), quantity INTEGER NOT NULL CHECK(quantity>=0), reorder_level INTEGER NOT NULL CHECK(reorder_level>=0), batch_no TEXT NULL, expiry_date TEXT NULL, archived INTEGER NOT NULL DEFAULT 0 |
+| `stock_adjustments` | id PK, product_id INTEGER NOT NULL FK products, delta INTEGER NOT NULL CHECK(delta<>0), reason TEXT NOT NULL CHECK(reason IN ('DAMAGED','EXPIRED','RETURN','COUNT_CORRECTION')), note TEXT NULL, actor_username TEXT NULL, created_at TEXT NOT NULL |
+| `customers` | id PK, name TEXT NOT NULL, phone TEXT NULL, address TEXT NULL, notes TEXT NULL, archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL |
+| `customer_payments` | id PK, customer_id INTEGER NOT NULL FK customers, amount INTEGER NOT NULL CHECK(amount>0), note TEXT NULL, paid_at TEXT NOT NULL |
+| `sale_bills` | id PK, bill_no TEXT NOT NULL UNIQUE, sold_at TEXT NOT NULL, customer_id INTEGER NULL FK customers, payment_method TEXT NOT NULL CHECK(payment_method IN ('CASH','QR','CREDIT','SPLIT')), cash_amount INTEGER NOT NULL DEFAULT 0, qr_amount INTEGER NOT NULL DEFAULT 0, credit_amount INTEGER NOT NULL DEFAULT 0, subtotal INTEGER NOT NULL, discount INTEGER NOT NULL DEFAULT 0, tax_rate REAL NOT NULL DEFAULT 0, tax_amount INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL |
+| `sale_bill_items` | id PK, bill_id INTEGER NOT NULL FK sale_bills, product_id INTEGER NOT NULL FK products, quantity INTEGER NOT NULL CHECK(quantity>0), unit_price INTEGER NOT NULL, unit_cost INTEGER NOT NULL |
+| `sale_returns` | id PK, return_no TEXT NOT NULL UNIQUE, bill_id INTEGER NOT NULL FK sale_bills, bill_no TEXT NOT NULL, returned_at TEXT NOT NULL, refund_method TEXT NOT NULL CHECK(refund_method IN ('CASH','QR','CREDIT_NOTE')), total_refund INTEGER NOT NULL, reason TEXT NULL |
+| `sale_return_items` | id PK, return_id INTEGER NOT NULL FK sale_returns, product_id INTEGER NOT NULL FK products, quantity INTEGER NOT NULL CHECK(quantity>0), unit_price INTEGER NOT NULL |
+| `sales` | id PK, product_id FK products NOT NULL, quantity INTEGER NOT NULL CHECK(quantity>0), unit_price INTEGER NOT NULL, unit_cost INTEGER NOT NULL, sold_at TEXT NOT NULL, bill_no TEXT NULL |
 | `supplier_invoices` | id PK, supplier_id FK NOT NULL, invoice_no TEXT NOT NULL, invoice_date TEXT NOT NULL (date only), total INTEGER NOT NULL, paid_amount INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, UNIQUE(supplier_id, invoice_no), CHECK(paid_amount<=total) |
 | `supplier_invoice_items` | id PK, invoice_id FK NOT NULL, product_id FK NOT NULL, quantity INTEGER NOT NULL CHECK(quantity>0), unit_cost INTEGER NOT NULL |
 | `supplier_payments` | id PK, supplier_id FK NOT NULL, amount INTEGER NOT NULL CHECK(amount>0), paid_at TEXT NOT NULL |
+| `expenses` | id PK, expense_date TEXT NOT NULL (YYYY-MM-DD), category TEXT NOT NULL, description TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount>0), created_by TEXT NULL, created_at TEXT NOT NULL |
+| `cash_shifts` | id PK, opened_by TEXT NOT NULL, opened_at TEXT NOT NULL, opening_cash INTEGER NOT NULL, closed_by TEXT NULL, closed_at TEXT NULL, expected_cash INTEGER NULL, counted_cash INTEGER NULL, variance INTEGER NULL, qr_total INTEGER NULL, credit_total INTEGER NULL, cash_refunds INTEGER NULL, notes TEXT NULL, status TEXT NOT NULL DEFAULT 'OPEN' |
+| `audit_logs` | id PK, actor_username TEXT NOT NULL, actor_role TEXT NOT NULL, action TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NULL, summary TEXT NOT NULL, created_at TEXT NOT NULL |
 
-Indexes: `sales(sold_at)`, `sales(product_id)`, `products(name)`, `supplier_invoices(supplier_id, invoice_date)`.
+Indexes: `sales(sold_at)`, `sales(product_id)`, `products(name)`, `supplier_invoices(supplier_id, invoice_date)`, `sale_bills(sold_at)`, `sale_bills(customer_id)`, `sale_returns(bill_id)`, `stock_adjustments(product_id)`, `expenses(expense_date)`, `cash_shifts(status)`, `audit_logs(created_at)`.
 
-Derived values (never stored): product status, supplier due, invoice status (PAID when paid_amount = total, else DUE).
+Derived values (never stored): product status, supplier due, customer Khata due (`credit + split credit - payments - credit note returns`), invoice status (PAID when paid_amount = total, else DUE), live shift drawer balance, and net profit (`gross_profit - operating_expenses`).
 
 ## 2. Requirements
 
@@ -36,6 +46,8 @@ Derived values (never stored): product status, supplier due, invoice status (PAI
 - **INV-3** Status: OUT when quantity = 0; LOW when 0 < quantity <= reorder_level; otherwise IN STOCK.
 - **INV-4** Delete: if the product has any sales or supplier invoice items, it is archived instead and the user is told; otherwise it is removed. Archived products never appear in lists or pickers.
 - **INV-5** Saving a price lower than cost shows a non-blocking warning.
+- **INV-6** Track optional batch numbers and expiry dates (`batch_no`, `expiry_date`), filter expiring/expired stock (`EXPIRED` / `EXPIRING SOON`), and persist SQLite stock adjustments and bulk CSV product imports.
+- **INV-7** Generate and print A4 sticker sheets with SVG barcodes, SKUs, retail prices, and batch/expiry metadata via `window.print()`.
 
 ### Suppliers and supplier invoices
 - **SUP-1** Create and edit suppliers (name required and unique). Archive instead of delete when invoices exist.
@@ -51,6 +63,14 @@ Derived values (never stored): product status, supplier due, invoice status (PAI
 - **SAL-4** Rows in that panel can be edited (quantity, unit price, date-time) or deleted. Delete restores stock; edit applies the stock difference. Both are transactional and refuse results that would make stock negative.
 - **SAL-5** Profit of a row is quantity x (unit_price - unit_cost) from the snapshots; later cost or price changes never change old rows.
 - **SAL-6** Generate and print a professional A4 PDF invoice (and switchable 80mm thermal receipt) via `window.print()` for the current transaction (`PROFORMA INVOICE`) or any saved bill (`TAX INVOICE`), showing shop letterhead, PAN/VAT, customer details, itemized ledger, discount/VAT totals, and signatory lines.
+- **SAL-7** Park and resume incomplete bills locally (`localStorage`) and accept split tender payments (`SPLIT`) combining Cash, QR, and Credit amounts validated against the bill total.
+- **SAL-8** Process partial or full sales returns against saved bills in one SQLite transaction, restocking returned items, guarding against returning more than sold, reducing Khata due for credit notes, and printing Credit Notes.
+
+### Customers (Khata)
+- **CUS-1** Manage customer credit ledgers (`customers`, `customer_payments`), track overdue aging buckets (`0-15d`, `16-30d`, `30+d`) on unpaid bills, and print date-range A4 Khata account statements via `window.print()`.
+
+### Cash Shift & Z-Report
+- **ZREP-1** Open and close cash register shifts (`cash_shifts`) with opening drawer float, live Cash/QR/Credit/cash-refund reconciliation across single and split bills, counted cash over/short variance, shift history, and printable Z-Reports via `window.print()`.
 
 ### Dashboard
 - **DASH-1** A date field (default today, any date allowed) controls the cards and chart. Cards: Sales on that date, Profit on that date, Low-stock items (count of products with quantity <= reorder_level and not archived), Supplier dues.
@@ -59,8 +79,9 @@ Derived values (never stored): product status, supplier due, invoice status (PAI
 - **DASH-4** "Recent supplier invoices": last 4 by creation, with number, supplier, amount, PAID/DUE stamp.
 - **DASH-5** A "New sale" button goes to Sales.
 - **DASH-6** Low inventory alert widget filters active products at or below a user-defined minimum threshold (default 10, quick preset chips, owner-persisted preference), displays shortfall (`Need +N`) and supplier name for owners, and links directly to restock in Inventory.
+- **DASH-7** Provide owner-only "Order restock" deep links from Dashboard low-stock rows directly into Suppliers to open a pre-filled supplier invoice with the low-stock item and shortfall quantity.
 
-### Reports
+### Reports and Operating Expenses
 - **REP-1** Tabs: Sales, Profit, Stock, Supplier dues. Range chips: Today, This week, This month, Custom (from and to dates, inclusive). Ranges are relative to the real current date.
 - **REP-2** Sales tab: total sales, number of sale rows, by-day bar chart and table. When the range is a single day, also an hour-by-hour chart.
 - **REP-3** Profit tab: total sales, cost of goods, gross profit, sale rows; paired sales/profit bars by day; top selling products (sold quantity, sales, profit).
@@ -68,6 +89,7 @@ Derived values (never stored): product status, supplier due, invoice status (PAI
 - **REP-5** Supplier dues tab: due per supplier and the total.
 - **REP-6** Export CSV for the tab and range shown. Escape commas, quotes and newlines properly.
 - **REP-7** Print report uses print CSS: hide nav and controls, black on white.
+- **EXP-1** Record and delete categorized shop operating expenses (`expenses`) for owners and subtract period operating expenses from Gross Profit to report true Net Profit and expense breakdown.
 
 ### Release and versioning
 - **REL-1** Every pull request runs typecheck, lint and tests on Ubuntu and Windows through `.github/workflows/ci.yml`.
@@ -95,6 +117,10 @@ Derived values (never stored): product status, supplier due, invoice status (PAI
 - **BKP-5** Validate and persist automated backup configuration (enabled flag, target directory, daily/on-close/both schedule, retention count) in `settings`.
 - **BKP-6** Execute verified SQLite file backups via `better-sqlite3` online backup API, enforce daily scheduling, and record verified backup history.
 - **BKP-7** Provide Settings UI to browse/choose the backup directory, save the automated schedule, run an immediate backup, and view verified backup history.
+- **BKP-8** Restore the live SQLite database from a verified automated backup snapshot after path-traversal and `PRAGMA integrity_check` validation, saving a pre-restore safety snapshot first and reopening the active connection.
+
+### Staff Activity Audit Log
+- **AUD-1** Persist immutable audit log entries (`audit_logs`) across sales, returns, inventory adjustments, customers, suppliers, expenses, cash shifts, staff, settings, and backup restores, exposed exclusively to owners in Settings.
 
 ### GitHub Releases Auto-Updater
 - **UPD-1** Normalize semantic version strings by trimming whitespace and leading `v` prefixes.

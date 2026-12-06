@@ -7,14 +7,16 @@ import type {
 import {
   buildBackupFilename,
   formatBackupTimestamp,
+  isAutoBackupFilename,
   MAX_RETENTION_COUNT,
   MIN_RETENTION_COUNT,
   shouldRunDailyBackup,
 } from "../../../main/domain/backup";
 import { todayDb } from "../../../main/domain/dates";
 import type { MockModule } from "../mockApi";
-import { getMockSessionUsername, requireOwnerRole } from "./auth";
+import { getMockSessionRole, getMockSessionUsername, requireOwnerRole } from "./auth";
 import {
+  appendAuditLog,
   createDefaultAutoBackupState,
   getStore,
   replaceStore,
@@ -50,9 +52,14 @@ function runMockBackupSnapshot(store: StoreState, now: Date = new Date()): AutoB
 
   const filename = buildBackupFilename(now);
   const timestamp = formatBackupTimestamp(now);
-  const serialized = JSON.stringify(store);
+  const snapshotCopy: StoreState = {
+    ...store,
+    backupSnapshots: {},
+  };
+  const serialized = JSON.stringify(snapshotCopy);
   const sizeBytes = typeof Blob !== "undefined" ? new Blob([serialized]).size : serialized.length;
 
+  store.backupSnapshots[filename] = serialized;
   auto.files = [
     { filename, sizeBytes, createdAt: timestamp },
     ...auto.files.filter((f) => f.filename !== filename),
@@ -348,7 +355,66 @@ const settingsMock: MockModule = {
   "backup:runNow": () => {
     requireOwnerRole();
     const store = getStore();
-    return runMockBackupSnapshot(store);
+    const result = runMockBackupSnapshot(store);
+    appendAuditLog(store, {
+      actorUsername: getMockSessionUsername() ?? "owner",
+      actorRole: getMockSessionRole() ?? "owner",
+      action: "BACKUP_CREATED",
+      entityType: "backup",
+      summary: `Created SQLite backup snapshot ${result.lastBackupFile ?? ""}`,
+    });
+    saveStore();
+    return result;
+  },
+
+  "backup:restoreAuto": (payload: unknown) => {
+    requireOwnerRole();
+    const store = getStore();
+    const { filename } = payload as { filename: string };
+    if (!isAutoBackupFilename(filename)) {
+      throw { code: "VALIDATION", message: "Invalid automated backup filename." };
+    }
+    const rawSnapshot = store.backupSnapshots?.[filename];
+    if (rawSnapshot) {
+      const savedFiles = store.autoBackup.files;
+      const savedConfig = store.autoBackup.config;
+      const savedSnapshots = { ...store.backupSnapshots };
+      const parsed = JSON.parse(rawSnapshot) as StoreState;
+      parsed.backupSnapshots = savedSnapshots;
+      parsed.autoBackup = {
+        ...parsed.autoBackup,
+        config: savedConfig,
+        files: savedFiles,
+      };
+      replaceStore(parsed);
+    }
+    const nextStore = getStore();
+    appendAuditLog(nextStore, {
+      actorUsername: getMockSessionUsername() ?? "owner",
+      actorRole: getMockSessionRole() ?? "owner",
+      action: "BACKUP_RESTORED",
+      entityType: "backup",
+      entityId: filename,
+      summary: `Restored SQLite database from ${filename}`,
+    });
+    saveStore();
+    return cloneAutoBackup(ensureAutoBackup(nextStore));
+  },
+
+  "audit:list": (payload: unknown) => {
+    requireOwnerRole();
+    const store = getStore();
+    const filter = (payload ?? {}) as { limit?: number; entityType?: string; actor?: string };
+    let rows = [...store.auditLogs];
+    if (filter.entityType && filter.entityType.trim()) {
+      rows = rows.filter((r) => r.entityType === filter.entityType!.trim());
+    }
+    if (filter.actor && filter.actor.trim()) {
+      const q = filter.actor.trim().toLowerCase();
+      rows = rows.filter((r) => r.actorUsername.toLowerCase().includes(q));
+    }
+    const limit = Math.max(1, Math.min(500, filter.limit ?? 150));
+    return rows.slice(0, limit);
   },
 };
 

@@ -1,29 +1,154 @@
 import type BetterSqlite3 from "better-sqlite3";
-import { listForPicker, getById } from "./products";
-import { isValidDateTime, addDays, hourOf } from "../../domain/dates";
-import { DomainError } from "../../domain/errors";
 import type {
-  SalePickerProductDto,
-  SaleLineInput,
   DaySalesDto,
+  PaymentMethod,
+  SaleBillDto,
+  SaleBillItemDto,
+  SalePickerProductDto,
+  SaleReturnDto,
+  SaleReturnItemDto,
   SaleRowDto,
+  SalesCreateReturnInput,
+  SalesSaveInput,
 } from "@shared/ipc/sales";
+import { addDays, hourOf, isValidDateTime } from "../../domain/dates";
+import { DomainError } from "../../domain/errors";
+import * as settingsRepo from "./settings";
+import { getById, listForPicker } from "./products";
 
 export function getPickerData(
   db: BetterSqlite3.Database,
-  filter: { search?: string; category?: string | null }
+  filter: { search?: string; category?: string | null },
 ): { products: SalePickerProductDto[]; categories: string[] } {
   const products = listForPicker(db, filter);
-
   const catRows = db
     .prepare<[], { category: string }>(
-      "SELECT DISTINCT category FROM products WHERE archived = 0 ORDER BY category COLLATE NOCASE ASC"
+      "SELECT DISTINCT category FROM products WHERE archived = 0 ORDER BY category COLLATE NOCASE ASC",
     )
     .all();
 
-  const categories = catRows.map((r) => r.category);
+  return { products, categories: catRows.map((r) => r.category) };
+}
 
-  return { products, categories };
+function getReturnsForBillId(db: BetterSqlite3.Database, billId: number): SaleReturnDto[] {
+  const returnRows = db
+    .prepare<
+      [number],
+      {
+        id: number;
+        returnNo: string;
+        billId: number;
+        billNo: string;
+        returnedAt: string;
+        refundMethod: "CASH" | "QR" | "CREDIT_NOTE";
+        totalRefund: number;
+        reason: string | null;
+      }
+    >(
+      `SELECT
+         id,
+         return_no AS returnNo,
+         bill_id AS billId,
+         bill_no AS billNo,
+         returned_at AS returnedAt,
+         refund_method AS refundMethod,
+         total_refund AS totalRefund,
+         reason
+       FROM sale_returns
+       WHERE bill_id = ?
+       ORDER BY id DESC`,
+    )
+    .all(billId);
+
+  const itemStmt = db.prepare<[number], SaleReturnItemDto>(
+    `SELECT
+       ri.product_id AS productId,
+       p.name AS productName,
+       ri.quantity,
+       ri.unit_price AS unitPrice,
+       (ri.quantity * ri.unit_price) AS lineTotal
+     FROM sale_return_items ri
+     JOIN products p ON p.id = ri.product_id
+     WHERE ri.return_id = ?
+     ORDER BY ri.id ASC`,
+  );
+
+  return returnRows.map((r) => ({
+    ...r,
+    items: itemStmt.all(r.id),
+  }));
+}
+
+export function getBillByNo(db: BetterSqlite3.Database, billNo: string): SaleBillDto {
+  const bill = db
+    .prepare<
+      [string],
+      {
+        id: number;
+        billNo: string;
+        soldAt: string;
+        customerId: number | null;
+        customerName: string | null;
+        paymentMethod: PaymentMethod;
+        cashAmount: number;
+        qrAmount: number;
+        creditAmount: number;
+        subtotal: number;
+        discount: number;
+        taxRate: number;
+        taxAmount: number;
+        total: number;
+      }
+    >(
+      `SELECT
+         b.id,
+         b.bill_no AS billNo,
+         b.sold_at AS soldAt,
+         b.customer_id AS customerId,
+         c.name AS customerName,
+         b.payment_method AS paymentMethod,
+         b.cash_amount AS cashAmount,
+         b.qr_amount AS qrAmount,
+         b.credit_amount AS creditAmount,
+         b.subtotal,
+         b.discount,
+         b.tax_rate AS taxRate,
+         b.tax_amount AS taxAmount,
+         b.total
+       FROM sale_bills b
+       LEFT JOIN customers c ON c.id = b.customer_id
+       WHERE b.bill_no = ?`,
+    )
+    .get(billNo);
+
+  if (!bill) {
+    throw new DomainError("NOT_FOUND", "Receipt not found.");
+  }
+
+  const items = db
+    .prepare<[number], SaleBillItemDto>(
+      `SELECT
+         bi.product_id AS productId,
+         p.name AS productName,
+         bi.quantity,
+         bi.unit_price AS unitPrice,
+         (bi.quantity * bi.unit_price) AS lineTotal
+       FROM sale_bill_items bi
+       JOIN products p ON p.id = bi.product_id
+       WHERE bi.bill_id = ?
+       ORDER BY bi.id ASC`,
+    )
+    .all(bill.id);
+
+  const returns = getReturnsForBillId(db, bill.id);
+  const returnedAmount = returns.reduce((acc, r) => acc + r.totalRefund, 0);
+
+  return {
+    ...bill,
+    items,
+    returns,
+    returnedAmount,
+  };
 }
 
 export function getDaySales(db: BetterSqlite3.Database, date: string): DaySalesDto {
@@ -32,22 +157,46 @@ export function getDaySales(db: BetterSqlite3.Database, date: string): DaySalesD
   const end = `${nextDate} 00:00`;
 
   const rows = db
-    .prepare<[string, string], {
-      id: number;
-      product_id: number;
-      product_name: string;
-      quantity: number;
-      unit_price: number;
-      unit_cost: number;
-      sold_at: string;
-    }>(
-      `SELECT s.id, s.product_id, p.name as product_name, s.quantity, s.unit_price, s.unit_cost, s.sold_at
+    .prepare<
+      [string, string],
+      {
+        id: number;
+        product_id: number;
+        product_name: string;
+        quantity: number;
+        unit_price: number;
+        unit_cost: number;
+        sold_at: string;
+        bill_no: string | null;
+      }
+    >(
+      `SELECT s.id, s.product_id, p.name as product_name, s.quantity, s.unit_price, s.unit_cost, s.sold_at, s.bill_no
        FROM sales s
        JOIN products p ON s.product_id = p.id
        WHERE s.sold_at >= ? AND s.sold_at < ?
-       ORDER BY s.sold_at ASC, s.id ASC`
+       ORDER BY s.sold_at ASC, s.id ASC`,
     )
     .all(start, end);
+
+  const billMap = new Map<
+    string,
+    { paymentMethod: PaymentMethod; customerName: string | null }
+  >();
+  const dayBillNos = db
+    .prepare<[string, string], { billNo: string }>(
+      `SELECT bill_no AS billNo FROM sale_bills WHERE sold_at >= ? AND sold_at < ? ORDER BY sold_at DESC, id DESC`,
+    )
+    .all(start, end);
+
+  const bills: SaleBillDto[] = [];
+  for (const row of dayBillNos) {
+    const bill = getBillByNo(db, row.billNo);
+    bills.push(bill);
+    billMap.set(bill.billNo, {
+      paymentMethod: bill.paymentMethod,
+      customerName: bill.customerName,
+    });
+  }
 
   let total = 0;
   let profit = 0;
@@ -67,6 +216,7 @@ export function getDaySales(db: BetterSqlite3.Database, date: string): DaySalesD
       hourly[hr] = (hourly[hr] ?? 0) + lineTotal;
     }
 
+    const billMeta = r.bill_no ? billMap.get(r.bill_no) : undefined;
     saleRows.push({
       id: r.id,
       soldAt: r.sold_at,
@@ -77,7 +227,28 @@ export function getDaySales(db: BetterSqlite3.Database, date: string): DaySalesD
       unitCost: r.unit_cost,
       lineTotal,
       profit: lineProfit,
+      billNo: r.bill_no,
+      paymentMethod: billMeta?.paymentMethod,
+      customerName: billMeta?.customerName,
     });
+  }
+
+  const dayReturnIds = db
+    .prepare<[string, string], { id: number; billId: number }>(
+      `SELECT id, bill_id AS billId FROM sale_returns WHERE returned_at >= ? AND returned_at < ? ORDER BY id DESC`,
+    )
+    .all(start, end);
+
+  const returns: SaleReturnDto[] = [];
+  const seenReturnIds = new Set<number>();
+  for (const dr of dayReturnIds) {
+    const billReturns = getReturnsForBillId(db, dr.billId);
+    for (const br of billReturns) {
+      if (br.returnedAt >= start && br.returnedAt < end && !seenReturnIds.has(br.id)) {
+        seenReturnIds.add(br.id);
+        returns.push(br);
+      }
+    }
   }
 
   return {
@@ -87,13 +258,12 @@ export function getDaySales(db: BetterSqlite3.Database, date: string): DaySalesD
     count: rows.length,
     hourly,
     rows: saleRows,
+    bills,
+    returns,
   };
 }
 
-export function saveSale(
-  db: BetterSqlite3.Database,
-  input: { soldAt: string; lines: SaleLineInput[] }
-): DaySalesDto {
+export function saveSale(db: BetterSqlite3.Database, input: SalesSaveInput): DaySalesDto {
   if (!isValidDateTime(input.soldAt)) {
     throw new DomainError("VALIDATION", "Enter a valid date and time.");
   }
@@ -111,14 +281,25 @@ export function saveSale(
     }
   }
 
-  const requiredStockMap = new Map<number, number>();
-  for (const line of input.lines) {
-    requiredStockMap.set(
-      line.productId,
-      (requiredStockMap.get(line.productId) ?? 0) + line.quantity
-    );
+  const paymentMethod: PaymentMethod = input.paymentMethod ?? "CASH";
+  const customerId = input.customerId ?? null;
+  if (customerId !== null) {
+    const cust = db
+      .prepare<[number], { id: number; archived: number }>(
+        "SELECT id, archived FROM customers WHERE id = ?",
+      )
+      .get(customerId);
+    if (!cust || cust.archived === 1) {
+      throw new DomainError("NOT_FOUND", "Customer not found.");
+    }
   }
 
+  const requiredStockMap = new Map<number, number>();
+  for (const line of input.lines) {
+    requiredStockMap.set(line.productId, (requiredStockMap.get(line.productId) ?? 0) + line.quantity);
+  }
+
+  let subtotal = 0;
   for (const line of input.lines) {
     const product = getById(db, line.productId);
     if (!product || product.archived === 1) {
@@ -129,23 +310,116 @@ export function saveSale(
     if (needed > product.quantity) {
       throw new DomainError("RULE", `Only ${product.quantity} of ${product.name} in stock.`);
     }
+    subtotal += line.quantity * line.unitPrice;
+  }
+
+  const discount = Math.max(0, Math.min(subtotal, Math.round(input.discount ?? 0)));
+  const taxable = Math.max(0, subtotal - discount);
+  const savedRate = Number(settingsRepo.get(db, "default_tax_rate") ?? "13");
+  const defaultTaxRate = Number.isFinite(savedRate) ? savedRate : 13;
+  const taxRate = input.applyTax ? (input.taxRate ?? defaultTaxRate) : 0;
+  const taxAmount = taxRate > 0 ? Math.round((taxable * taxRate) / 100) : 0;
+  const total = taxable + taxAmount;
+
+  let cashAmount = 0;
+  let qrAmount = 0;
+  let creditAmount = 0;
+
+  if (paymentMethod === "CASH") {
+    cashAmount = total;
+  } else if (paymentMethod === "QR") {
+    qrAmount = total;
+  } else if (paymentMethod === "CREDIT") {
+    if (!customerId) {
+      throw new DomainError("VALIDATION", "Select a customer to record a Credit (Khata) sale.");
+    }
+    creditAmount = total;
+  } else {
+    cashAmount = input.cashAmount ?? 0;
+    qrAmount = input.qrAmount ?? 0;
+    creditAmount = input.creditAmount ?? 0;
+    if (
+      !Number.isInteger(cashAmount) ||
+      cashAmount < 0 ||
+      !Number.isInteger(qrAmount) ||
+      qrAmount < 0 ||
+      !Number.isInteger(creditAmount) ||
+      creditAmount < 0
+    ) {
+      throw new DomainError("VALIDATION", "Split payment amounts must be 0 or more.");
+    }
+    if (cashAmount + qrAmount + creditAmount !== total) {
+      throw new DomainError("VALIDATION", "Split payments must equal the bill total.");
+    }
+    if (creditAmount > 0 && !customerId) {
+      throw new DomainError("VALIDATION", "Select a customer when part of the split is on Credit.");
+    }
   }
 
   const datePart = input.soldAt.slice(0, 10);
 
   const runTransaction = db.transaction(() => {
-    const insertStmt = db.prepare<[number, number, number, number, string]>(
-      `INSERT INTO sales (product_id, quantity, unit_price, unit_cost, sold_at)
-       VALUES (?, ?, ?, ?, ?)`
+    const seqRow = db
+      .prepare<[], { nextId: number }>("SELECT COALESCE(MAX(id), 0) + 1 AS nextId FROM sale_bills")
+      .get();
+    const nextSeq = seqRow?.nextId ?? 1;
+    const billNo = `BILL-${String(nextSeq).padStart(4, "0")}`;
+
+    const billInfo = db
+      .prepare<
+        [
+          string,
+          string,
+          number | null,
+          PaymentMethod,
+          number,
+          number,
+          number,
+          number,
+          number,
+          number,
+          number,
+          number,
+        ]
+      >(
+        `INSERT INTO sale_bills
+           (bill_no, sold_at, customer_id, payment_method, cash_amount, qr_amount, credit_amount, subtotal, discount, tax_rate, tax_amount, total)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        billNo,
+        input.soldAt,
+        customerId,
+        paymentMethod,
+        cashAmount,
+        qrAmount,
+        creditAmount,
+        subtotal,
+        discount,
+        taxRate,
+        taxAmount,
+        total,
+      );
+
+    const billId = Number(billInfo.lastInsertRowid);
+    const insertBillItemStmt = db.prepare<[number, number, number, number, number]>(
+      `INSERT INTO sale_bill_items (bill_id, product_id, quantity, unit_price, unit_cost)
+       VALUES (?, ?, ?, ?, ?)`,
+    );
+
+    const insertStmt = db.prepare<[number, number, number, number, string, string]>(
+      `INSERT INTO sales (product_id, quantity, unit_price, unit_cost, sold_at, bill_no)
+       VALUES (?, ?, ?, ?, ?, ?)`,
     );
 
     const updateStockStmt = db.prepare<[number, number]>(
-      "UPDATE products SET quantity = quantity - ? WHERE id = ?"
+      "UPDATE products SET quantity = quantity - ? WHERE id = ?",
     );
 
     for (const line of input.lines) {
       const product = getById(db, line.productId)!;
-      insertStmt.run(line.productId, line.quantity, line.unitPrice, product.cost, input.soldAt);
+      insertBillItemStmt.run(billId, line.productId, line.quantity, line.unitPrice, product.cost);
+      insertStmt.run(line.productId, line.quantity, line.unitPrice, product.cost, input.soldAt, billNo);
     }
 
     for (const [prodId, qty] of requiredStockMap.entries()) {
@@ -158,9 +432,116 @@ export function saveSale(
   return getDaySales(db, datePart);
 }
 
+export function createSaleReturn(
+  db: BetterSqlite3.Database,
+  input: SalesCreateReturnInput,
+): SaleReturnDto {
+  if (!isValidDateTime(input.returnedAt)) {
+    throw new DomainError("VALIDATION", "Enter a valid return date and time.");
+  }
+  if (!input.items || input.items.length === 0) {
+    throw new DomainError("VALIDATION", "Select at least one item to return.");
+  }
+
+  const bill = getBillByNo(db, input.billNo);
+  if (input.refundMethod === "CREDIT_NOTE" && !bill.customerId) {
+    throw new DomainError(
+      "VALIDATION",
+      "Credit note refunds require a customer attached to the original bill.",
+    );
+  }
+
+  const billedQtyByProduct = new Map<number, { quantity: number; unitPrice: number }>();
+  for (const item of bill.items) {
+    const existing = billedQtyByProduct.get(item.productId);
+    if (existing) {
+      existing.quantity += item.quantity;
+    } else {
+      billedQtyByProduct.set(item.productId, {
+        quantity: item.quantity,
+        unitPrice: item.unitPrice,
+      });
+    }
+  }
+
+  const alreadyReturnedMap = new Map<number, number>();
+  for (const ret of bill.returns ?? []) {
+    for (const item of ret.items) {
+      alreadyReturnedMap.set(
+        item.productId,
+        (alreadyReturnedMap.get(item.productId) ?? 0) + item.quantity,
+      );
+    }
+  }
+
+  const consolidatedRequest = new Map<number, number>();
+  for (const req of input.items) {
+    if (!Number.isInteger(req.quantity) || req.quantity < 1) {
+      throw new DomainError("VALIDATION", "Return quantity must be 1 or more.");
+    }
+    consolidatedRequest.set(req.productId, (consolidatedRequest.get(req.productId) ?? 0) + req.quantity);
+  }
+
+  let totalRefund = 0;
+  const returnLines: { productId: number; quantity: number; unitPrice: number }[] = [];
+  for (const [productId, reqQty] of consolidatedRequest.entries()) {
+    const billed = billedQtyByProduct.get(productId);
+    if (!billed) {
+      throw new DomainError("RULE", "Returned item is not present on this bill.");
+    }
+    const maxReturnable = billed.quantity - (alreadyReturnedMap.get(productId) ?? 0);
+    if (reqQty > maxReturnable) {
+      throw new DomainError(
+        "RULE",
+        `Cannot return ${reqQty} unit(s); only ${Math.max(0, maxReturnable)} unit(s) remaining on ${bill.billNo}.`,
+      );
+    }
+    totalRefund += reqQty * billed.unitPrice;
+    returnLines.push({ productId, quantity: reqQty, unitPrice: billed.unitPrice });
+  }
+
+  const reason = input.reason?.trim() || null;
+
+  const returnId = db.transaction(() => {
+    const seqRow = db
+      .prepare<[], { nextId: number }>("SELECT COALESCE(MAX(id), 0) + 1 AS nextId FROM sale_returns")
+      .get();
+    const returnNo = `RET-${String(seqRow?.nextId ?? 1).padStart(4, "0")}`;
+
+    const info = db
+      .prepare<[string, number, string, string, string, number, string | null]>(
+        `INSERT INTO sale_returns (return_no, bill_id, bill_no, returned_at, refund_method, total_refund, reason)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(returnNo, bill.id, bill.billNo, input.returnedAt, input.refundMethod, totalRefund, reason);
+    const id = Number(info.lastInsertRowid);
+
+    const insertReturnItem = db.prepare<[number, number, number, number]>(
+      `INSERT INTO sale_return_items (return_id, product_id, quantity, unit_price)
+       VALUES (?, ?, ?, ?)`,
+    );
+    const restoreStock = db.prepare<[number, number]>(
+      "UPDATE products SET quantity = quantity + ? WHERE id = ?",
+    );
+
+    for (const rl of returnLines) {
+      insertReturnItem.run(id, rl.productId, rl.quantity, rl.unitPrice);
+      restoreStock.run(rl.quantity, rl.productId);
+    }
+
+    return id;
+  })();
+
+  const created = getReturnsForBillId(db, bill.id).find((r) => r.id === returnId);
+  if (!created) {
+    throw new DomainError("INTERNAL", "Failed to save return record.");
+  }
+  return created;
+}
+
 export function updateSale(
   db: BetterSqlite3.Database,
-  input: { id: number; quantity: number; unitPrice: number; soldAt: string }
+  input: { id: number; quantity: number; unitPrice: number; soldAt: string },
 ): void {
   if (!isValidDateTime(input.soldAt)) {
     throw new DomainError("VALIDATION", "Enter a valid date and time.");
@@ -174,7 +555,7 @@ export function updateSale(
 
   const existing = db
     .prepare<[number], { id: number; product_id: number; quantity: number }>(
-      "SELECT id, product_id, quantity FROM sales WHERE id = ?"
+      "SELECT id, product_id, quantity FROM sales WHERE id = ?",
     )
     .get(input.id);
 
@@ -197,11 +578,11 @@ export function updateSale(
   const runTransaction = db.transaction(() => {
     db.prepare<[number, number]>("UPDATE products SET quantity = quantity + ? WHERE id = ?").run(
       delta,
-      product.id
+      product.id,
     );
 
     db.prepare<[number, number, string, number]>(
-      "UPDATE sales SET quantity = ?, unit_price = ?, sold_at = ? WHERE id = ?"
+      "UPDATE sales SET quantity = ?, unit_price = ?, sold_at = ? WHERE id = ?",
     ).run(input.quantity, input.unitPrice, input.soldAt, input.id);
   });
 
@@ -211,7 +592,7 @@ export function updateSale(
 export function deleteSale(db: BetterSqlite3.Database, id: number): void {
   const existing = db
     .prepare<[number], { id: number; product_id: number; quantity: number }>(
-      "SELECT id, product_id, quantity FROM sales WHERE id = ?"
+      "SELECT id, product_id, quantity FROM sales WHERE id = ?",
     )
     .get(id);
 
@@ -222,7 +603,7 @@ export function deleteSale(db: BetterSqlite3.Database, id: number): void {
   const runTransaction = db.transaction(() => {
     db.prepare<[number, number]>("UPDATE products SET quantity = quantity + ? WHERE id = ?").run(
       existing.quantity,
-      existing.product_id
+      existing.product_id,
     );
 
     db.prepare<[number]>("DELETE FROM sales WHERE id = ?").run(id);

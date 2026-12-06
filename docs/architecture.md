@@ -43,12 +43,12 @@ runtime calls.
 
 | Layer | Folder | Responsibility |
 |---|---|---|
-| Renderer | `src/renderer/` | Screens, components and styles (`print.css` handles A4 PDF invoices, 80mm thermal receipts, and printable reports). Calls `window.api` only. It cannot import Node, Electron or database code (enforced by an ESLint rule). |
+| Renderer | `src/renderer/` | Screens, components and styles (`print.css` handles A4 PDF invoices, 80mm thermal receipts, credit notes, Khata statements, Z-Reports, barcode sticker sheets, and printable reports). Calls `window.api` only. It cannot import Node, Electron or database code (enforced by an ESLint rule). |
 | Preload | `src/preload/` | Exposes one function, `invoke`, to the page through `contextBridge`. |
-| IPC handlers | `src/main/ipc/` | One file per feature (including `backup.ts`, `updater.ts`, `settings.ts`). Each handler validates its input with zod, checks the session and role (`owner` vs `cashier`), calls repositories and domain functions, and turns errors into a result object. |
+| IPC handlers | `src/main/ipc/` | One file per feature (`auth`, `inventory`, `suppliers`, `sales`, `customers`, `dashboard`, `reports`, `expenses`, `shifts`, `audit`, `backup`, `updater`, `settings`). Each handler validates input with zod, checks session/role (`owner` vs `cashier`), calls repositories/domain functions, records audit logs, and turns errors into structured results. |
 | Domain | `src/main/domain/` | Pure functions with no Electron or file system imports: money, date helpers, stock status, dashboard/threshold helpers, report aggregation, CSV building, backup filename/retention math, and semver update comparison. |
-| Repositories | `src/main/db/repositories/` | Raw SQL as prepared statements. Multi-table changes run in one transaction. |
-| Database | `src/main/db/` | Connection, numbered SQL migrations bundled into the build, and `stockbill.db` in `app.getPath('userData')`, with online SQLite backup support. |
+| Repositories | `src/main/db/repositories/` | Raw SQL as prepared statements (`inventory`, `suppliersAdmin`, `supplierInvoices`, `sales`, `customers`, `expenses`, `shifts`, `audit`, `dashboard`, `reports`, `users`, `settings`). Multi-table changes run in one SQLite transaction. |
+| Database | `src/main/db/` | Connection, numbered SQL migrations (`001`–`003`) bundled into the build, and `stockbill.db` in `app.getPath('userData')`, with online SQLite backup and live restore support. |
 | Shared | `src/shared/` | The IPC contract: channel names and the input and output type of each channel. |
 
 ## Security
@@ -64,7 +64,7 @@ runtime calls.
   the app is blocked and external links open in the system browser.
 - **Input validation.** Every handler parses its input with a zod schema before doing anything. Invalid
   input returns a `VALIDATION` result with a message per field.
-- **Authentication & Role-Based Access Control (RBAC).** Every handler except the setup check, setup, login and get-app-version rejects calls without an active session. Owner-only operations (supplier management, cost/profit visibility, backups, updates, and staff administration) enforce `roles: ["owner"]` in the main process (`FORBIDDEN` for `cashier` accounts) and scope returned DTO fields by role.
+- **Authentication, RBAC & Audit Trail.** Every handler except setup-check, setup, login and get-app-version rejects calls without an active session. Owner-only operations (supplier management, cost/profit visibility, expenses, audit log inspection, backups & restore, updates, and staff administration) enforce `roles: ["owner"]` in the main process (`FORBIDDEN` for `cashier` accounts), scope returned DTO fields by role, and log sensitive mutations to `audit_logs`.
 - **Injection tests.** Payloads such as `' OR '1'='1` and `'; DROP TABLE users; --` are tested to confirm
   they never log in and never change data (AUTH-5).
 

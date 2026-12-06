@@ -8,6 +8,7 @@ import {
 } from "./backup/service";
 import { openDatabase } from "./db/connection";
 import { registerAllHandlers } from "./ipc";
+import { getDatabase } from "./ipc/handle";
 import { startStartupUpdateCheck } from "./updater/service";
 
 let activeDb: BetterSqlite3.Database | null = null;
@@ -90,11 +91,12 @@ app.whenReady().then(() => {
 });
 
 app.on("before-quit", (event) => {
-  if (quitBackupDone || !activeDb) {
+  const currentDb = getDatabase() ?? activeDb;
+  if (quitBackupDone || !currentDb) {
     return;
   }
 
-  const db = activeDb;
+  const db = currentDb;
   let shouldBackupOnClose = false;
   let backupDirectory = "";
   let retentionCount = 14;

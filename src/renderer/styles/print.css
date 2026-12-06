@@ -19,12 +19,21 @@
   body.printing-receipt .page-frame,
   body.printing-receipt .navbar,
   body.printing-invoice .page-frame,
-  body.printing-invoice .navbar {
+  body.printing-invoice .navbar,
+  body.printing-statement .page-frame,
+  body.printing-statement .navbar,
+  body.printing-labels .page-frame,
+  body.printing-labels .navbar,
+  body.printing-zreport .page-frame,
+  body.printing-zreport .navbar {
     display: none !important;
   }
 
   body.printing-receipt .receipt-modal-backdrop,
-  body.printing-invoice .receipt-modal-backdrop {
+  body.printing-invoice .receipt-modal-backdrop,
+  body.printing-statement .print-modal-backdrop,
+  body.printing-labels .print-modal-backdrop,
+  body.printing-zreport .print-modal-backdrop {
     position: static !important;
     background: transparent !important;
     padding: 0 !important;
@@ -41,7 +50,10 @@
     margin: 0 auto !important;
   }
 
-  body.printing-invoice .receipt-paper--invoice {
+  body.printing-invoice .receipt-paper--invoice,
+  body.printing-statement .print-sheet,
+  body.printing-labels .print-sheet,
+  body.printing-zreport .print-sheet {
     border: none !important;
     box-shadow: none !important;
     width: 100% !important;
@@ -53,7 +65,8 @@
     background: #fff !important;
   }
 
-  body.printing-invoice table thead {
+  body.printing-invoice table thead,
+  body.printing-statement table thead {
     display: table-header-group;
   }
 

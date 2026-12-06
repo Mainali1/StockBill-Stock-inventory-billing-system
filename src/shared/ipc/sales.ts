@@ -1,4 +1,6 @@
-export type PaymentMethod = "CASH" | "QR" | "CREDIT";
+export type PaymentMethod = "CASH" | "QR" | "CREDIT" | "SPLIT";
+
+export type RefundMethod = "CASH" | "QR" | "CREDIT_NOTE";
 
 export interface SalePickerProductDto {
   id: number;
@@ -23,6 +25,26 @@ export interface SaleBillItemDto {
   lineTotal: number;
 }
 
+export interface SaleReturnItemDto {
+  productId: number;
+  productName: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+}
+
+export interface SaleReturnDto {
+  id: number;
+  returnNo: string;
+  billId: number;
+  billNo: string;
+  returnedAt: string;
+  refundMethod: RefundMethod;
+  totalRefund: number;
+  reason: string | null;
+  items: SaleReturnItemDto[];
+}
+
 export interface SaleBillDto {
   id: number;
   billNo: string;
@@ -30,12 +52,17 @@ export interface SaleBillDto {
   customerId: number | null;
   customerName: string | null;
   paymentMethod: PaymentMethod;
+  cashAmount?: number;
+  qrAmount?: number;
+  creditAmount?: number;
   subtotal: number;
   discount: number;
   taxRate: number;
   taxAmount: number;
   total: number;
   items: SaleBillItemDto[];
+  returnedAmount?: number;
+  returns?: SaleReturnDto[];
 }
 
 export interface SaleRowDto {
@@ -62,6 +89,7 @@ export interface DaySalesDto {
   hourly: number[];
   rows: SaleRowDto[];
   bills?: SaleBillDto[];
+  returns?: SaleReturnDto[];
 }
 
 export interface SalesSaveInput {
@@ -69,9 +97,20 @@ export interface SalesSaveInput {
   lines: SaleLineInput[];
   customerId?: number | null;
   paymentMethod?: PaymentMethod;
+  cashAmount?: number;
+  qrAmount?: number;
+  creditAmount?: number;
   discount?: number;
   applyTax?: boolean;
   taxRate?: number;
+}
+
+export interface SalesCreateReturnInput {
+  billNo: string;
+  returnedAt: string;
+  refundMethod: RefundMethod;
+  reason?: string | null;
+  items: { productId: number; quantity: number }[];
 }
 
 export interface SalesChannels {
@@ -84,4 +123,5 @@ export interface SalesChannels {
   "sales:update": { in: { id: number; quantity: number; unitPrice: number; soldAt: string }; out: void };
   "sales:delete": { in: { id: number }; out: void };
   "sales:getBill": { in: { billNo: string }; out: SaleBillDto };
+  "sales:createReturn": { in: SalesCreateReturnInput; out: SaleReturnDto };
 }

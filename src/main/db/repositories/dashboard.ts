@@ -9,6 +9,7 @@ import {
 } from "../../domain/dashboard";
 import { weekRange } from "../../domain/dates";
 import * as settingsRepo from "./settings";
+import { getTotalCustomerDue } from "./customers";
 
 const KEY_LOW_STOCK_THRESHOLD = "low_stock_threshold";
 
@@ -95,6 +96,13 @@ export function getDashboardData(db: BetterSqlite3.Database, date: string): Dash
     LIMIT 4
   `).all();
 
+  let customerDue = 0;
+  try {
+    customerDue = getTotalCustomerDue(db);
+  } catch {
+    customerDue = 0;
+  }
+
   return {
     date,
     isToday: isDateToday(date),
@@ -102,6 +110,7 @@ export function getDashboardData(db: BetterSqlite3.Database, date: string): Dash
     profit: salesRow?.totalProfit ?? 0,
     lowStockCount: lowStockRow?.count ?? 0,
     supplierDue: dueRow?.totalDue ?? 0,
+    customerDue,
     week,
     restock: restockRows,
     recentInvoices: recentInvoicesRows,

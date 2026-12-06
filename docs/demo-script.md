@@ -28,13 +28,12 @@ app runs offline on one computer. Every number on screen is calculated from rows
 1. **Sign in.** Enter a wrong password and show that the message is generic. Then sign in as `admin` with
    password `admin12345`. *Demonstrates AUTH-2, AUTH-4 and AUTH-5.*
 
-2. **Dashboard overview & Low Inventory Alert.** Point to the cards for sales, profit, low-stock items and supplier dues. Change the
-   date and watch the numbers and the week bars follow. Show the restock list, the latest invoices with
-   their PAID or DUE stamps, and the **New sale** button. Then adjust the **Min threshold** input (or click a preset like `≤ 20`) in the **Low inventory alert** panel to list all items below that threshold with shortfalls and **Restock** links. None of these values are stored; they are calculated when the screen opens.
-   *Demonstrates DASH-1 to DASH-6.*
+2. **Dashboard overview, Low Inventory Alert & One-Click Restock.** Point to the cards for sales, profit, low-stock items and supplier dues. Change the
+   date and watch the numbers and the week bars follow. Adjust the **Min threshold** input (or click `≤ 20`) in the **Low inventory alert** panel and click **Order restock** on an item to jump straight into **Suppliers** with a pre-filled **New invoice** ready to order the shortfall.
+   *Demonstrates DASH-1 to DASH-7.*
 
-3. **Inventory.** Search for `tea`. Clear it and turn on **Low stock only**. Open a product, change its price,
-   and save. Try a price below the cost and show the warning. Delete **Soap Bar**, which has sales, and show that it is archived instead of removed. The seed brings it back next time. *Demonstrates INV-1, INV-2, INV-3, INV-4 and INV-5.*
+3. **Inventory, Batch/Expiry & Barcode Labels.** Search for `tea`, toggle **Low stock only** or **Expiring / expired**, and inspect batch numbers and expiry status badges (`EXPIRED` / `EXPIRING SOON`). Edit a price below cost to show the warning, record a stock adjustment or CSV import, and click **Print labels** to preview the A4 SVG barcode sticker sheet. Delete **Soap Bar**, which has sales, and show that it is archived instead of removed.
+   *Demonstrates INV-1 to INV-7.*
 
 4. **Supplier balance and payment.** Open **Himal Traders**. Show its balance due, about Rs. 17,887, and its
    invoice history. Press **Record payment**, try an amount above the balance (it is refused), then press
@@ -45,27 +44,19 @@ app runs offline on one computer. Every number on screen is calculated from rows
    with quantity 40 and a unit cost, and save. Open Inventory and show that Salt 1kg now has 40 in stock.
    The invoice added stock and created an amount owed. *Demonstrates SUP-3 and INV-3.*
 
-6. **Sales at a chosen date and time & PDF invoice printing.** On **Sales**, add two items and set **When** to 10:15 today. Click **Print PDF invoice** to preview the formatted A4 proforma invoice for the current transaction (or switch between A4 PDF Invoice and 80mm Thermal Receipt), then press **Save sales**. Add one item and set **When** to 18:40 yesterday, then save. Point out that the "Sales on" panel, its totals and its by-hour chart change with the **When** date. The time is chosen by the owner, not taken from the clock.
-   *Demonstrates SAL-1, SAL-2, SAL-3 and SAL-6.*
+6. **Sales at a chosen date and time, Park/Split tender & PDF invoice printing.** Click **Shift / Z-Report** to open a cash shift with an opening float (`ZREP-1`). Add two items, click **Park bill** to hold the cart while checking another item, then click **Resume**. Select **Split** payment (`SAL-7`), split the tender across Cash, QR, and Credit, click **Print PDF invoice** (`SAL-6`) to preview the A4 invoice or 80mm receipt, and save. *Demonstrates SAL-1, SAL-2, SAL-3, SAL-6, SAL-7 and ZREP-1.*
 
 7. **Try to oversell.** Add Tea 250g, which has 2 in stock, and try to raise its quantity to 5. The quantity
-   stops at the stock level. The same
-   rule is enforced again in the main process, which answers "Only 2 of Tea 250g in stock." if a request ever
-   asks for more. *Demonstrates SAL-2.*
+   stops at the stock level. The same rule is enforced again in the main process, which answers "Only 2 of Tea 250g in stock." if a request ever asks for more. *Demonstrates SAL-2.*
 
-8. **Edit and delete a sale.** In the day table press **Edit** on a row, change the quantity, and save.
-   Then press **Delete** and confirm. The message says the stock was restored. Open Inventory and show the
-   stock came back. *Demonstrates SAL-4.*
+8. **Edit, delete, return & Credit Note.** Edit or delete a row in the day table (`SAL-4`), then click **Return** on a saved bill (`SAL-8`), return 1 unit, and inspect the generated **Credit Note** and restored inventory. Close the cash shift (`ZREP-1`) to inspect Cash/QR/Credit totals and drawer Over/Short variance on the printable Z-Report.
+   *Demonstrates SAL-4, SAL-8 and ZREP-1.*
 
-9. **Dashboard and reports reflect the new data.** Go back to the Dashboard and show the new sales and the
-   lower supplier dues. Open **Reports**, show the Profit, Sales, Stock and Supplier dues tabs, and switch the
-   range to **This month**. Stock and Supplier dues describe "now", so the range chips are disabled there.
-   *Demonstrates DASH-1, DASH-4 and REP-1 to REP-5.*
+9. **Customer Khata & Printable Statement.** Open **Customers**, select a credit customer, inspect aging badges (`0-15d`, `16-30d`, `30+d`) on unpaid bills, and click **Print statement** to preview a date-range A4 ledger statement. *Demonstrates CUS-1.*
 
-10. **Export and print.** Press **Export CSV** and open the saved file in a spreadsheet. Press **Print report**
-    and show the print preview: navigation and buttons are hidden. *Demonstrates REP-6 and REP-7.*
+10. **Reports, Operating Expenses & Net Profit.** Open **Reports**, switch to the **Expenses** tab to add a rent or utility expense, and return to **Profit** to show Gross Profit minus Operating Expenses yielding true Net Profit (`EXP-1`). Export CSV and test **Print report**. *Demonstrates DASH-1, DASH-4, REP-1 to REP-7 and EXP-1.*
 
-11. **Settings: automated backups, GitHub updates, and Desk Clerk RBAC.** Open **Settings**, configure an automated SQLite backup directory and retention schedule and click **Back up now**, then check GitHub Releases for updates. Create a **Desk Clerk** (`cashier`) staff account, click **Sign out**, and sign in as the Desk Clerk to show that **Suppliers**, **Settings**, profit figures, and product cost prices are hidden and blocked at the IPC layer. *Demonstrates BKP-7, UPD-6, RBAC-1 to RBAC-7 and AUTH-3.*
+11. **Settings: Backup Restore, Audit Log, Updates & Desk Clerk RBAC.** Open **Settings**, configure an automated SQLite backup, inspect verified snapshots and **Restore** (`BKP-8`), review the immutable **Staff Activity Audit Log** (`AUD-1`), check GitHub Releases for updates (`UPD-6`), and sign in as a **Desk Clerk** (`cashier`) to demonstrate RBAC scoping. *Demonstrates BKP-7, BKP-8, AUD-1, UPD-6, RBAC-1 to RBAC-7 and AUTH-3.*
 
 ## Questions to expect
 

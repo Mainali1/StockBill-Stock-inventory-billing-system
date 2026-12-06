@@ -29,6 +29,7 @@ import {
   getSaleFacts,
   getSupplierDues,
 } from "../db/repositories/reports";
+import { sumExpensesByRange } from "../db/repositories/expenses";
 import { DomainError } from "../domain/errors";
 import { getSessionRole } from "../session";
 import { createHandler, handle } from "./handle";
@@ -134,12 +135,25 @@ export const reportsGetHandler = createHandler(
       const grossProfit = sumProfit(rows);
       const byDay = bucketByDay(rows, from, to);
       const top = topProducts(rows, 5);
+      let operatingExpenses = 0;
+      let expenseBreakdown: { category: string; total: number }[] = [];
+      try {
+        const exp = sumExpensesByRange(ctx.db, from, to);
+        operatingExpenses = exp.total;
+        expenseBreakdown = exp.breakdown;
+      } catch {
+        operatingExpenses = 0;
+        expenseBreakdown = [];
+      }
 
       const profitReport: ProfitReportDto = {
         tab: "profit",
         totalSales,
         costOfGoods,
         grossProfit,
+        operatingExpenses,
+        netProfit: grossProfit - operatingExpenses,
+        expenseBreakdown,
         count: rows.length,
         byDay,
         top,

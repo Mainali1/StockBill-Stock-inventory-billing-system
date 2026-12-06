@@ -8,27 +8,33 @@ import type {
   SalesReportDto,
   StockReportDto,
 } from "@shared/ipc/reports";
-import { formatCard, formatTable } from "../../main/domain/money";
+import type { ExpenseDto } from "@shared/ipc/expenses";
+import { formatCard, formatTable, rupeesToPaisa } from "../../main/domain/money";
 import { formatLong, formatShort, todayDb } from "../../main/domain/dates";
 import { resolveRange, type RangePreset } from "../../main/domain/reports";
 import { ApiCallError, call } from "../api";
 import { BarChart, type BarGroup } from "../components/BarChart";
-import { Button, Chip, TextInput } from "../components/Controls";
+import { Button, Chip, Field, Select, TextInput } from "../components/Controls";
 import { DataTable } from "../components/DataTable";
 import { EmptyState, Loading } from "../components/EmptyState";
 import { NavBar } from "../components/NavBar";
 import { PageFrame } from "../components/PageFrame";
 import { PageHeader } from "../components/PageHeader";
+import { Panel } from "../components/Panel";
 import { Stamp } from "../components/Stamp";
 import { StatCard } from "../components/StatCard";
 import { useToast } from "../components/Toast";
 import { useSession } from "../session";
 
+type ReportsViewTab = ReportTab | "expenses";
+
+const EXPENSE_CATEGORIES = ["Rent", "Utilities", "Salaries", "Supplies", "Maintenance", "Other"] as const;
+
 export function ReportsPage(): React.JSX.Element {
   const session = useSession();
   const initialRole: UserRole = session?.role ?? "owner";
   const [role, setRole] = useState<UserRole>(initialRole);
-  const [tab, setTab] = useState<ReportTab>(initialRole === "cashier" ? "sales" : "profit");
+  const [tab, setTab] = useState<ReportsViewTab>(initialRole === "cashier" ? "sales" : "profit");
   const [preset, setPreset] = useState<RangePreset | "custom">("week");
   const today = todayDb(new Date());
   const initialWeekRange = resolveRange("week", today);
@@ -38,6 +44,13 @@ export function ReportsPage(): React.JSX.Element {
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<ReportDto | null>(null);
+  const [expensesList, setExpensesList] = useState<ExpenseDto[]>([]);
+  const [expensesTotal, setExpensesTotal] = useState<number>(0);
+  const [expDate, setExpDate] = useState<string>(today);
+  const [expCategory, setExpCategory] = useState<string>("Rent");
+  const [expDescription, setExpDescription] = useState<string>("");
+  const [expAmountRupees, setExpAmountRupees] = useState<string>("");
+  const [savingExpense, setSavingExpense] = useState<boolean>(false);
   const [shopName, setShopName] = useState<string>("Demo Mart");
 
   const toast = useToast();
@@ -52,7 +65,7 @@ export function ReportsPage(): React.JSX.Element {
         const resolvedRole: UserRole = status?.role ?? session?.role ?? "owner";
         setRole(resolvedRole);
         if (resolvedRole === "cashier") {
-          setTab((prev) => (prev === "profit" || prev === "dues" ? "sales" : prev));
+          setTab((prev) => (prev === "profit" || prev === "dues" || prev === "expenses" ? "sales" : prev));
         }
       })
       .catch(() => {
@@ -62,8 +75,31 @@ export function ReportsPage(): React.JSX.Element {
 
   const isOwner = role === "owner";
 
+  const loadExpenses = useCallback(
+    async (currentFrom: string, currentTo: string) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await call("expenses:list", { from: currentFrom, to: currentTo });
+        setExpensesList(res?.expenses ?? []);
+        setExpensesTotal(res?.total ?? 0);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : "Failed to load expenses.";
+        setError(msg);
+        toastError(msg);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [toastError],
+  );
+
   const loadReport = useCallback(
-    (currentTab: ReportTab, currentFrom: string, currentTo: string) => {
+    (currentTab: ReportsViewTab, currentFrom: string, currentTo: string) => {
+      if (currentTab === "expenses") {
+        void loadExpenses(currentFrom, currentTo);
+        return () => {};
+      }
       setLoading(true);
       setError(null);
       let active = true;
@@ -92,15 +128,58 @@ export function ReportsPage(): React.JSX.Element {
         active = false;
       };
     },
-    [toastError]
+    [toastError, loadExpenses]
   );
 
   useEffect(() => {
     return loadReport(tab, from, to);
   }, [tab, from, to, loadReport]);
 
-  const handleTabChange = (newTab: ReportTab) => {
+  const handleTabChange = (newTab: ReportsViewTab) => {
     setTab(newTab);
+  };
+
+  const handleSaveExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingExpense) return;
+    let amountPaisa = 0;
+    try {
+      amountPaisa = rupeesToPaisa(expAmountRupees.trim());
+    } catch {
+      toast.error("Enter a valid positive amount.");
+      return;
+    }
+    if (amountPaisa <= 0 || !expDescription.trim()) {
+      toast.error("Enter both a description and an amount greater than 0.");
+      return;
+    }
+    setSavingExpense(true);
+    try {
+      await call("expenses:save", {
+        expenseDate: expDate,
+        category: expCategory,
+        description: expDescription.trim(),
+        amount: amountPaisa,
+      });
+      toast.success("Expense recorded.");
+      setExpDescription("");
+      setExpAmountRupees("");
+      await loadExpenses(from, to);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save expense.");
+    } finally {
+      setSavingExpense(false);
+    }
+  };
+
+  const handleDeleteExpense = async (id: number) => {
+    try {
+      await call("expenses:delete", { id });
+      toast.success("Expense deleted.");
+      await loadExpenses(from, to);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to delete expense.");
+    }
   };
 
   const handlePresetChange = (newPreset: RangePreset | "custom") => {
@@ -113,8 +192,9 @@ export function ReportsPage(): React.JSX.Element {
   };
 
   const handleExportCsv = async () => {
+    const exportTab: ReportTab = tab === "expenses" ? "profit" : tab;
     try {
-      const res = await call("reports:exportCsv", { tab, from, to });
+      const res = await call("reports:exportCsv", { tab: exportTab, from, to });
       if (res.saved) {
         if (res.csvContent) {
           const blob = new Blob([res.csvContent], { type: "text/csv;charset=utf-8" });
@@ -273,6 +353,25 @@ export function ReportsPage(): React.JSX.Element {
                 Supplier dues
               </button>
             )}
+            {isOwner && (
+              <button
+                type="button"
+                onClick={() => handleTabChange("expenses")}
+                style={{
+                  minHeight: "40px",
+                  padding: "0 var(--space-4)",
+                  border: "var(--border-thin) solid var(--ink)",
+                  cursor: "pointer",
+                  fontFamily: "var(--font-body)",
+                  fontSize: "var(--text-sm)",
+                  fontWeight: 500,
+                  background: tab === "expenses" ? "var(--ink)" : "transparent",
+                  color: tab === "expenses" ? "var(--paper-hi)" : "var(--ink)",
+                }}
+              >
+                Expenses
+              </button>
+            )}
           </div>
 
           {/* Range Selection */}
@@ -329,6 +428,82 @@ export function ReportsPage(): React.JSX.Element {
           <Loading />
         ) : error ? (
           <EmptyState title="Could not load report" hint={error} />
+        ) : tab === "expenses" && isOwner ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-5)" }}>
+            <div style={{ display: "flex", gap: "var(--space-4)" }}>
+              <div style={{ flex: 1 }}>
+                <StatCard label="OPERATING EXPENSES" value={formatCard(expensesTotal)} tone={expensesTotal > 0 ? "bad" : "default"} />
+              </div>
+              <div style={{ flex: 1 }}>
+                <StatCard label="EXPENSE ENTRIES" value={expensesList.length.toString()} />
+              </div>
+            </div>
+
+            <div style={{ display: "flex", gap: "var(--space-6)", alignItems: "flex-start", flexWrap: "wrap" }}>
+              <div style={{ flex: "1 1 320px" }}>
+                <Panel title="Record operating expense">
+                  <form onSubmit={handleSaveExpense} style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
+                    <Field label="Date">
+                      <TextInput type="date" value={expDate} onChange={(e) => setExpDate(e.target.value)} />
+                    </Field>
+                    <Field label="Category">
+                      <Select value={expCategory} onChange={(e) => setExpCategory(e.target.value)}>
+                        {EXPENSE_CATEGORIES.map((cat) => (
+                          <option key={cat} value={cat}>{cat}</option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <Field label="Description">
+                      <TextInput
+                        value={expDescription}
+                        onChange={(e) => setExpDescription(e.target.value)}
+                        placeholder="e.g. Monthly shop rent"
+                      />
+                    </Field>
+                    <Field label="Amount (Rs.)">
+                      <TextInput
+                        mono
+                        value={expAmountRupees}
+                        onChange={(e) => setExpAmountRupees(e.target.value)}
+                        placeholder="0.00"
+                      />
+                    </Field>
+                    <Button type="submit" variant="primary" disabled={savingExpense}>
+                      Save expense
+                    </Button>
+                  </form>
+                </Panel>
+              </div>
+
+              <div style={{ flex: "2 1 460px" }}>
+                <DataTable
+                  columns={[
+                    { header: "Date", mono: true, render: (e) => e.expenseDate },
+                    { header: "Category", render: (e) => <strong>{e.category}</strong> },
+                    { header: "Description", render: (e) => e.description },
+                    { header: "Amount", align: "right", mono: true, render: (e) => formatTable(e.amount) },
+                    {
+                      header: "",
+                      align: "right",
+                      render: (e) => (
+                        <Button
+                          variant="secondary"
+                          onClick={() => void handleDeleteExpense(e.id)}
+                          style={{ minHeight: "32px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)", color: "var(--red)" }}
+                        >
+                          Delete
+                        </Button>
+                      ),
+                    },
+                  ]}
+                  rows={expensesList}
+                  rowKey={(e) => e.id}
+                  emptyTitle="No expenses recorded in this period"
+                  emptyHint="Record shop rent, electricity, salaries or transport costs on the left."
+                />
+              </div>
+            </div>
+          </div>
         ) : !report ? (
           <EmptyState title="No report data" />
         ) : (
@@ -487,30 +662,35 @@ function renderProfitReport(report: ProfitReportDto): React.JSX.Element {
   });
 
   const hasSales = report.totalSales > 0;
+  const operatingExpenses = report.operatingExpenses ?? 0;
+  const netProfit = report.netProfit ?? (report.grossProfit - operatingExpenses);
+  const expenseBreakdown = report.expenseBreakdown ?? [];
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-5)" }}>
-      {/* 4 Stat Cards */}
-      <div style={{ display: "flex", gap: "var(--space-4)" }}>
-        <div style={{ flex: 1 }}>
-          <StatCard label="TOTAL SALES" value={formatCard(report.totalSales)} />
-        </div>
-        <div style={{ flex: 1 }}>
-          <StatCard label="COST OF GOODS" value={formatCard(report.costOfGoods)} />
-        </div>
-        <div style={{ flex: 1 }}>
-          <StatCard
-            label="GROSS PROFIT"
-            value={formatCard(report.grossProfit)}
-            tone={report.grossProfit < 0 ? "bad" : "good"}
-          />
-        </div>
-        <div style={{ flex: 1 }}>
-          <StatCard label="SALE ROWS" value={report.count.toString()} />
-        </div>
+      {/* Stat Cards */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: "var(--space-4)" }}>
+        <StatCard label="TOTAL SALES" value={formatCard(report.totalSales)} />
+        <StatCard label="COST OF GOODS" value={formatCard(report.costOfGoods)} />
+        <StatCard
+          label="GROSS PROFIT"
+          value={formatCard(report.grossProfit)}
+          tone={report.grossProfit < 0 ? "bad" : "good"}
+        />
+        <StatCard
+          label="OPERATING EXPENSES"
+          value={formatCard(operatingExpenses)}
+          tone={operatingExpenses > 0 ? "bad" : "default"}
+        />
+        <StatCard
+          label="NET PROFIT"
+          value={formatCard(netProfit)}
+          tone={netProfit < 0 ? "bad" : "good"}
+        />
+        <StatCard label="SALE ROWS" value={report.count.toString()} />
       </div>
 
-      {!hasSales ? (
+      {!hasSales && expenseBreakdown.length === 0 ? (
         <EmptyState title="No sales in this period" hint="Try adjusting the selected date range." />
       ) : (
         <div style={{ display: "flex", gap: "var(--space-8)", flexWrap: "wrap" }}>
@@ -561,51 +741,76 @@ function renderProfitReport(report: ProfitReportDto): React.JSX.Element {
             </div>
           </div>
 
-          {/* Right: Top Selling Products */}
-          <div style={{ flex: 2, minWidth: "260px" }}>
-            <div
-              style={{
-                fontFamily: "var(--font-display)",
-                fontSize: "var(--text-lg)",
-                fontWeight: 600,
-                marginBottom: "var(--space-3)",
-              }}
-            >
-              Top selling products
+          {/* Right: Top Selling Products & Expense Breakdown */}
+          <div style={{ flex: 2, minWidth: "260px", display: "flex", flexDirection: "column", gap: "var(--space-5)" }}>
+            <div>
+              <div
+                style={{
+                  fontFamily: "var(--font-display)",
+                  fontSize: "var(--text-lg)",
+                  fontWeight: 600,
+                  marginBottom: "var(--space-3)",
+                }}
+              >
+                Top selling products
+              </div>
+              <DataTable
+                columns={[
+                  {
+                    header: "Product",
+                    render: (row) => row.name,
+                  },
+                  {
+                    header: "Sold",
+                    align: "right",
+                    mono: true,
+                    render: (row) => row.sold.toString(),
+                  },
+                  {
+                    header: "Sales",
+                    align: "right",
+                    mono: true,
+                    render: (row) => formatTable(row.sales),
+                  },
+                  {
+                    header: "Profit",
+                    align: "right",
+                    mono: true,
+                    render: (row) => (
+                      <span style={{ color: row.profit < 0 ? "var(--red)" : "var(--green)", fontWeight: 700 }}>
+                        {formatTable(row.profit)}
+                      </span>
+                    ),
+                  },
+                ]}
+                rows={report.top}
+                rowKey={(r) => r.productId}
+                emptyTitle="No products sold"
+              />
             </div>
-            <DataTable
-              columns={[
-                {
-                  header: "Product",
-                  render: (row) => row.name,
-                },
-                {
-                  header: "Sold",
-                  align: "right",
-                  mono: true,
-                  render: (row) => row.sold.toString(),
-                },
-                {
-                  header: "Sales",
-                  align: "right",
-                  mono: true,
-                  render: (row) => formatTable(row.sales),
-                },
-                {
-                  header: "Profit",
-                  align: "right",
-                  mono: true,
-                  render: (row) => (
-                    <span style={{ color: row.profit < 0 ? "var(--red)" : "var(--green)", fontWeight: 700 }}>
-                      {formatTable(row.profit)}
-                    </span>
-                  ),
-                },
-              ]}
-              rows={report.top}
-              rowKey={(r) => r.productId}
-              emptyTitle="No products sold"
-            />
+
+            {expenseBreakdown.length > 0 && (
+              <div>
+                <div
+                  style={{
+                    fontFamily: "var(--font-display)",
+                    fontSize: "var(--text-lg)",
+                    fontWeight: 600,
+                    marginBottom: "var(--space-3)",
+                  }}
+                >
+                  Operating expense breakdown
+                </div>
+                <DataTable
+                  columns={[
+                    { header: "Category", render: (row) => row.category },
+                    { header: "Total", align: "right", mono: true, render: (row) => formatTable(row.total) },
+                  ]}
+                  rows={expenseBreakdown}
+                  rowKey={(r) => r.category}
+                />
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -112,7 +112,7 @@ export function SetupPage({ version, onSuccess }: SetupPageProps): JSX.Element {
             Setup
           </h1>
           <div style={{ fontSize: "13px", color: "var(--ink-soft)" }}>
-            Set up your shop name and initial administrator account.
+            Set up your shop name and owner administrator account for offline ledger &amp; billing.
           </div>
         </div>
 
@@ -125,7 +125,6 @@ export function SetupPage({ version, onSuccess }: SetupPageProps): JSX.Element {
               border: "var(--border-thin) solid var(--red)",
               color: "var(--red)",
               fontSize: "13px",
-              borderRadius: "2px",
             }}
           >
             {error}
@@ -163,7 +162,6 @@ export function SetupPage({ version, onSuccess }: SetupPageProps): JSX.Element {
                 fontSize: "14px",
                 color: "var(--ink)",
                 boxSizing: "border-box",
-                outline: "none",
               }}
             />
           </div>
@@ -198,7 +196,6 @@ export function SetupPage({ version, onSuccess }: SetupPageProps): JSX.Element {
                 fontSize: "14px",
                 color: "var(--ink)",
                 boxSizing: "border-box",
-                outline: "none",
               }}
             />
           </div>
@@ -287,7 +284,6 @@ export function SetupPage({ version, onSuccess }: SetupPageProps): JSX.Element {
                 fontSize: "14px",
                 color: "var(--ink)",
                 boxSizing: "border-box",
-                outline: "none",
               }}
             />
           </div>

@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { runDailyBackupIfDue, runDatabaseBackup } from "../backup/service";
+import {
+  restoreDatabaseBackup,
+  runDailyBackupIfDue,
+  runDatabaseBackup,
+} from "../backup/service";
+import { openDatabase } from "../db/connection";
 import type { Session } from "../session";
 
 vi.mock("electron", () => ({
@@ -12,7 +17,7 @@ vi.mock("electron", () => ({
   ipcMain: { handle: vi.fn() },
 }));
 
-import { buildBackupHandlers, saveAutoBackupSchema } from "./backup";
+import { buildBackupHandlers, restoreAutoBackupSchema, saveAutoBackupSchema } from "./backup";
 import { createHandler } from "./handle";
 
 function createFakeSettingsDb(store: Map<string, string>): BetterSqlite3.Database {
@@ -39,12 +44,21 @@ function createFakeSettingsDb(store: Map<string, string>): BetterSqlite3.Databas
   } as unknown as BetterSqlite3.Database;
 }
 
-const session: Session = { userId: 1, username: "owner" };
+const session: Session = { userId: 1, username: "owner", role: "owner" };
 
 describe("ipc/backup and service", () => {
   const tempDirs: string[] = [];
+  const openDbs: BetterSqlite3.Database[] = [];
 
   afterEach(() => {
+    while (openDbs.length > 0) {
+      const handle = openDbs.pop();
+      try {
+        if (handle && handle.open) handle.close();
+      } catch {
+        // Ignore close cleanup errors
+      }
+    }
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop();
       if (dir && existsSync(dir)) {
@@ -169,4 +183,86 @@ describe("ipc/backup and service", () => {
       "stockbill-auto-2026-04-06-090000.db",
     ]);
   });
+
+  it("BKP-8: verifies snapshot integrity, blocks path traversal, saves safety snapshot, and restores SQLite file", async () => {
+    const dbDir = makeTempDir();
+    const backupDir = makeTempDir();
+    const dbPath = join(dbDir, "live.db");
+    const db = openDatabase(dbPath);
+    openDbs.push(db);
+
+    db.prepare(
+      "INSERT INTO suppliers (id, name) VALUES (1, 'Restored Supplier')",
+    ).run();
+
+    const snapTime = new Date(2026, 5, 1, 9, 0, 0);
+    const snapState = await runDatabaseBackup(db, {
+      directory: backupDir,
+      retentionCount: 5,
+      now: snapTime,
+    });
+    const backupFile = snapState.lastBackupFile!;
+    expect(backupFile).toBe("stockbill-auto-2026-06-01-090000.db");
+
+    // Mutate live database after snapshot
+    db.prepare("DELETE FROM suppliers WHERE id = 1").run();
+    expect(
+      (db.prepare("SELECT COUNT(*) AS cnt FROM suppliers").get() as { cnt: number }).cnt,
+    ).toBe(0);
+
+    // Reject path traversal
+    await expect(
+      restoreDatabaseBackup(db, {
+        directory: backupDir,
+        filename: "../evil.db",
+      }),
+    ).rejects.toMatchObject({ code: "VALIDATION" });
+
+    // Reject corrupted non-SQLite snapshot
+    const corruptName = "stockbill-auto-2026-06-01-080000.db";
+    writeFileSync(join(backupDir, corruptName), "not a real sqlite file");
+    await expect(
+      restoreDatabaseBackup(db, {
+        directory: backupDir,
+        filename: corruptName,
+      }),
+    ).rejects.toMatchObject({ code: "RULE" });
+
+    // Restore via handler (reopens live DB handle and writes audit log)
+    let reopenedHandle: BetterSqlite3.Database | null = null;
+    const handlers = buildBackupHandlers({
+      getDefaultDir: () => backupDir,
+      onRestoredDb: (next) => {
+        reopenedHandle = next;
+        openDbs.push(next);
+      },
+    });
+    const restoreFn = createHandler(
+      restoreAutoBackupSchema,
+      { auth: true, roles: ["owner"] },
+      handlers.restoreAuto,
+    );
+
+    const res = await restoreFn({ filename: backupFile }, { db, session });
+    expect(res.ok).toBe(true);
+    expect(reopenedHandle).not.toBeNull();
+
+    const restoredSupplier = reopenedHandle!
+      .prepare<[], { name: string }>("SELECT name FROM suppliers WHERE id = 1")
+      .get();
+    expect(restoredSupplier?.name).toBe("Restored Supplier");
+
+    // Audit log recorded BACKUP_RESTORED on the restored database
+    const audit = reopenedHandle!
+      .prepare<[], { action: string }>("SELECT action FROM audit_logs ORDER BY id DESC LIMIT 1")
+      .get();
+    expect(audit?.action).toBe("BACKUP_RESTORED");
+
+    // Pre-restore safety snapshot created in backupDir
+    const backupFiles = readdirSync(backupDir);
+    expect(backupFiles.filter((f) => f.startsWith("stockbill-auto-")).length).toBeGreaterThanOrEqual(
+      3,
+    );
+  });
 });
+

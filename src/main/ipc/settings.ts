@@ -4,6 +4,7 @@ import type { ShopSettingsDto, StaffUserDto } from "@shared/ipc/settings";
 import { hashPassword } from "../auth/password";
 import * as settingsRepo from "../db/repositories/settings";
 import * as usersRepo from "../db/repositories/users";
+import { recordAuditSafe } from "../db/repositories/audit";
 import { nowDbDateTime } from "../domain/dates";
 import { DomainError } from "../domain/errors";
 import { handle, type HandlerContext } from "./handle";
@@ -73,6 +74,11 @@ export function buildSettingsHandlers() {
         settingsRepo.set(ctx.db, "default_tax_rate", String(input.defaultTaxRate));
         settingsRepo.set(ctx.db, "receipt_footer", input.receiptFooter.trim());
       })();
+      recordAuditSafe(ctx.db, ctx.session, {
+        action: "SETTINGS_UPDATED",
+        entityType: "settings",
+        summary: `Updated shop profile (${input.shopName.trim()})`,
+      });
       return readShopSettings(ctx.db);
     },
 
@@ -97,6 +103,12 @@ export function buildSettingsHandlers() {
         role: input.role,
         createdAt: nowDbDateTime(),
       });
+      recordAuditSafe(ctx.db, ctx.session, {
+        action: "STAFF_CREATED",
+        entityType: "staff",
+        entityId: id,
+        summary: `Created staff account '${username}' (${input.role})`,
+      });
       return {
         id,
         username,
@@ -118,6 +130,12 @@ export function buildSettingsHandlers() {
       }
       const nextActive = target.active !== 1;
       usersRepo.setActive(ctx.db, target.id, nextActive);
+      recordAuditSafe(ctx.db, ctx.session, {
+        action: nextActive ? "STAFF_ENABLED" : "STAFF_DISABLED",
+        entityType: "staff",
+        entityId: target.id,
+        summary: `${nextActive ? "Enabled" : "Disabled"} account '${target.username}'`,
+      });
       return {
         id: target.id,
         username: target.username,
@@ -143,6 +161,12 @@ export function buildSettingsHandlers() {
         throw new DomainError("RULE", "At least one active owner account is required.");
       }
       usersRepo.setRole(ctx.db, target.id, input.role);
+      recordAuditSafe(ctx.db, ctx.session, {
+        action: "STAFF_ROLE_UPDATED",
+        entityType: "staff",
+        entityId: target.id,
+        summary: `Changed '${target.username}' role to ${input.role}`,
+      });
       return {
         id: target.id,
         username: target.username,
@@ -161,6 +185,12 @@ export function buildSettingsHandlers() {
       }
       const hash = await hashPassword(input.password);
       usersRepo.setPasswordHash(ctx.db, target.id, hash);
+      recordAuditSafe(ctx.db, ctx.session, {
+        action: "STAFF_PASSWORD_RESET",
+        entityType: "staff",
+        entityId: target.id,
+        summary: `Reset password for '${target.username}'`,
+      });
       return { updated: true };
     },
   };

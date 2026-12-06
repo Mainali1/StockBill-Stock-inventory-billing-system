@@ -665,24 +665,46 @@ export function DashboardPage(): React.JSX.Element {
                                 </td>
                               )}
                               <td style={{ padding: "var(--space-2) var(--space-3)", textAlign: "right" }}>
-                                <Link
-                                  to={isOwner ? `/inventory?product=${item.productId}` : "/inventory"}
-                                  style={{
-                                    display: "inline-flex",
-                                    alignItems: "center",
-                                    justifyContent: "center",
-                                    minHeight: "32px",
-                                    padding: "0 var(--space-3)",
-                                    border: "var(--border-thin) solid var(--ink)",
-                                    background: "var(--paper)",
-                                    color: "var(--ink)",
-                                    fontSize: "var(--text-xs)",
-                                    fontWeight: 600,
-                                    textDecoration: "none",
-                                  }}
-                                >
-                                  Restock
-                                </Link>
+                                <div style={{ display: "inline-flex", gap: "var(--space-2)", alignItems: "center", justifyContent: "flex-end" }}>
+                                  {isOwner && item.supplierId && (
+                                    <Link
+                                      to={`/suppliers?supplier=${item.supplierId}&restockProduct=${item.productId}&qty=${Math.max(1, shortfall || 1)}`}
+                                      style={{
+                                        display: "inline-flex",
+                                        alignItems: "center",
+                                        justifyContent: "center",
+                                        minHeight: "32px",
+                                        padding: "0 var(--space-3)",
+                                        border: "var(--border-thin) solid var(--ink)",
+                                        background: "var(--ink)",
+                                        color: "var(--paper-hi)",
+                                        fontSize: "var(--text-xs)",
+                                        fontWeight: 600,
+                                        textDecoration: "none",
+                                      }}
+                                    >
+                                      Order restock
+                                    </Link>
+                                  )}
+                                  <Link
+                                    to={isOwner ? `/inventory?product=${item.productId}` : "/inventory"}
+                                    style={{
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      justifyContent: "center",
+                                      minHeight: "32px",
+                                      padding: "0 var(--space-3)",
+                                      border: "var(--border-thin) solid var(--ink)",
+                                      background: "var(--paper)",
+                                      color: "var(--ink)",
+                                      fontSize: "var(--text-xs)",
+                                      fontWeight: 600,
+                                      textDecoration: "none",
+                                    }}
+                                  >
+                                    Restock
+                                  </Link>
+                                </div>
                               </td>
                             </tr>
                           );

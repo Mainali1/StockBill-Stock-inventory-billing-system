@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import type { SaleBillDto } from "@shared/ipc/sales";
+import type { SaleBillDto, SaleReturnDto } from "@shared/ipc/sales";
 import type { ShopSettingsDto } from "@shared/ipc/settings";
 import { formatTable } from "../../main/domain/money";
 import { Button } from "./Controls";
@@ -9,6 +9,7 @@ export type PrintBillMode = "receipt" | "invoice";
 
 interface ReceiptModalProps {
   bill: SaleBillDto | null;
+  creditNote?: SaleReturnDto | null;
   settings: ShopSettingsDto;
   initialMode?: PrintBillMode;
   isDraft?: boolean;
@@ -17,6 +18,7 @@ interface ReceiptModalProps {
 
 export function ReceiptModal({
   bill,
+  creditNote = null,
   settings,
   initialMode = "receipt",
   isDraft = false,
@@ -26,10 +28,10 @@ export function ReceiptModal({
 
   useEffect(() => {
     setMode(initialMode);
-  }, [bill, initialMode]);
+  }, [bill, creditNote, initialMode]);
 
   useEffect(() => {
-    if (!bill) return;
+    if (!bill && !creditNote) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -38,18 +40,27 @@ export function ReceiptModal({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [bill, onClose]);
+  }, [bill, creditNote, onClose]);
 
-  if (!bill) return null;
+  if (!bill && !creditNote) return null;
 
-  const isInvoice = mode === "invoice";
-  const taxableAmount = Math.max(0, bill.subtotal - bill.discount);
-  const totalUnits = bill.items.reduce((acc, item) => acc + item.quantity, 0);
+  const isCreditNote = Boolean(creditNote);
+  const isInvoice = mode === "invoice" || isCreditNote;
+  const activeBill = bill;
+  const taxableAmount = activeBill ? Math.max(0, activeBill.subtotal - activeBill.discount) : 0;
+  const totalUnits = creditNote
+    ? creditNote.items.reduce((acc, item) => acc + item.quantity, 0)
+    : (activeBill?.items.reduce((acc, item) => acc + item.quantity, 0) ?? 0);
 
   const handlePrint = () => {
+    const docId = creditNote ? creditNote.returnNo : activeBill!.billNo;
     const bodyClass = isInvoice ? "printing-invoice" : "printing-receipt";
     const prevTitle = document.title;
-    document.title = isInvoice ? `Invoice-${bill.billNo}` : `Receipt-${bill.billNo}`;
+    document.title = creditNote
+      ? `CreditNote-${docId}`
+      : isInvoice
+        ? `Invoice-${docId}`
+        : `Receipt-${docId}`;
     document.body.classList.add(bodyClass);
 
     let cleaned = false;
@@ -65,6 +76,140 @@ export function ReceiptModal({
     window.print();
     setTimeout(cleanup, 400);
   };
+
+  if (creditNote) {
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="receipt-modal-title"
+        className="receipt-modal-backdrop"
+        style={{
+          position: "fixed",
+          inset: 0,
+          background: "rgba(59, 42, 26, 0.45)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          padding: "var(--space-6)",
+          zIndex: 1000,
+        }}
+        onClick={onClose}
+      >
+        <div
+          className="receipt-paper receipt-paper--invoice"
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            width: "760px",
+            maxWidth: "96vw",
+            maxHeight: "92vh",
+            overflowY: "auto",
+            background: "var(--paper-hi)",
+            border: "var(--border-thick) solid var(--ink)",
+            boxShadow: "var(--shadow-frame)",
+            padding: "var(--space-8)",
+            display: "flex",
+            flexDirection: "column",
+            gap: "var(--space-5)",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "flex-start",
+              gap: "var(--space-4)",
+              paddingBottom: "var(--space-4)",
+              borderBottom: "var(--border-thick) solid var(--ink)",
+              flexWrap: "wrap",
+            }}
+          >
+            <div>
+              <h3
+                id="receipt-modal-title"
+                style={{
+                  margin: 0,
+                  fontFamily: "var(--font-display)",
+                  fontSize: "var(--text-2xl)",
+                  fontWeight: 700,
+                }}
+              >
+                {settings.shopName}
+              </h3>
+              {settings.address && (
+                <div style={{ fontSize: "var(--text-sm)", color: "var(--ink-soft)" }}>
+                  {settings.address}
+                </div>
+              )}
+              {settings.panVatNo && (
+                <div style={{ fontSize: "var(--text-xs)", fontFamily: "var(--font-mono)" }}>
+                  PAN / VAT No.: <strong>{settings.panVatNo}</strong>
+                </div>
+              )}
+            </div>
+            <div style={{ textAlign: "right", display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "var(--space-2)" }}>
+              <div style={{ fontFamily: "var(--font-display)", fontSize: "var(--text-xl)", fontWeight: 700 }}>
+                CREDIT NOTE / RETURN
+              </div>
+              <div style={{ fontSize: "var(--text-xs)", fontFamily: "var(--font-mono)" }}>
+                <div>Return No.: <strong>{creditNote.returnNo}</strong></div>
+                <div>Original Bill: <strong>{creditNote.billNo}</strong></div>
+                <div>Returned At: <strong>{creditNote.returnedAt}</strong></div>
+              </div>
+              <Stamp kind="neutral">{creditNote.refundMethod.replace("_", " ")}</Stamp>
+            </div>
+          </div>
+
+          <div style={{ fontSize: "var(--text-sm)" }}>
+            <strong>Total Units Returned:</strong> {totalUnits}
+            {creditNote.reason && (
+              <div style={{ color: "var(--ink-soft)", marginTop: "4px" }}>
+                Reason: {creditNote.reason}
+              </div>
+            )}
+          </div>
+
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-sm)", border: "var(--border-thin) solid var(--ink)" }}>
+            <thead>
+              <tr style={{ background: "var(--paper)", borderBottom: "var(--border-thin) solid var(--ink)" }}>
+                <th style={{ textAlign: "left", padding: "var(--space-2) var(--space-3)" }}>Item</th>
+                <th style={{ textAlign: "right", padding: "var(--space-2) var(--space-3)" }}>Qty</th>
+                <th style={{ textAlign: "right", padding: "var(--space-2) var(--space-3)" }}>Rate (Rs.)</th>
+                <th style={{ textAlign: "right", padding: "var(--space-2) var(--space-3)" }}>Refund (Rs.)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {creditNote.items.map((it, idx) => (
+                <tr key={`${it.productId}-${idx}`} style={{ borderBottom: "var(--border-thin) solid var(--rule)" }}>
+                  <td style={{ padding: "var(--space-2) var(--space-3)" }}>{it.productName}</td>
+                  <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", padding: "var(--space-2) var(--space-3)" }}>{it.quantity}</td>
+                  <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", padding: "var(--space-2) var(--space-3)" }}>{formatTable(it.unitPrice)}</td>
+                  <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", fontWeight: 600, padding: "var(--space-2) var(--space-3)" }}>{formatTable(it.lineTotal)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <div style={{ border: "var(--border-thin) solid var(--ink)", background: "var(--paper)", padding: "var(--space-3) var(--space-5)", fontFamily: "var(--font-mono)", fontWeight: 700, fontSize: "var(--text-lg)" }}>
+              TOTAL REFUND: Rs. {formatTable(creditNote.totalRefund)}
+            </div>
+          </div>
+
+          <div className="no-print" style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-2)" }}>
+            <Button type="button" variant="secondary" onClick={onClose}>
+              Close
+            </Button>
+            <Button type="button" variant="primary" onClick={handlePrint}>
+              Print / Save PDF
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!activeBill) return null;
 
   return (
     <div

@@ -162,4 +162,83 @@ describe("InventoryPage component tests", () => {
     expect(screen.getByText("Delete product")).toBeInTheDocument();
     expect(screen.getByText("Are you sure you want to delete Basmati rice 5kg?")).toBeInTheDocument();
   });
+
+  it("INV-6: filters by Expiring / expired chip and renders expiry badge", async () => {
+    const expiringProduct: ProductDto = {
+      id: 9,
+      name: "Yogurt 200g",
+      code: "YOG9",
+      category: "Dairy",
+      supplierId: 1,
+      supplierName: "Koshi Wholesale",
+      cost: 4000,
+      price: 6000,
+      quantity: 8,
+      reorderLevel: 3,
+      batchNo: "B-42",
+      expiryDate: "2020-01-01",
+      status: "IN_STOCK",
+    };
+
+    const callSpy = vi.spyOn(api, "call").mockImplementation(
+      <C extends ChannelName>(channel: C, payload?: unknown): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "inventory:list") {
+          const f = (payload ?? {}) as { expiringOnly?: boolean };
+          return Promise.resolve(
+            (f.expiringOnly ? [expiringProduct] : [...dummyProducts, expiringProduct]) as unknown as IpcChannels[C]["out"],
+          );
+        }
+        if (channel === "inventory:categories") return Promise.resolve(["Grocery", "Dairy"] as unknown as IpcChannels[C]["out"]);
+        if (channel === "suppliers:listActive") return Promise.resolve([{ id: 1, name: "Koshi Wholesale" }] as unknown as IpcChannels[C]["out"]);
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      },
+    );
+
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <InventoryPage />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/EXPIRED/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Expiring / expired" }));
+
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith("inventory:list", expect.objectContaining({ expiringOnly: true }));
+    });
+  });
+
+  it("INV-7: opens printable A4 barcode and price labels sheet modal and prints SVG barcodes", async () => {
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <InventoryPage />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Basmati rice 5kg")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Print labels" }));
+
+    const dialog = await screen.findByRole("dialog", { name: /Barcode & Price Labels/i });
+    expect(dialog.querySelectorAll("svg").length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Print labels sheet" }));
+    expect(printSpy).toHaveBeenCalledTimes(1);
+    expect(document.body.classList.contains("printing-labels")).toBe(true);
+
+    printSpy.mockRestore();
+    document.body.classList.remove("printing-labels");
+  });
 });
+

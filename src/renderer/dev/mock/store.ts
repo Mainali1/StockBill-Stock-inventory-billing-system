@@ -1,13 +1,15 @@
 import type { UserRole } from "@shared/ipc/auth";
 import type { CustomerPaymentDto } from "@shared/ipc/customers";
+import type { ExpenseDto } from "@shared/ipc/expenses";
 import type { StockAdjustmentDto } from "@shared/ipc/inventory";
-import type { PaymentMethod, SaleBillDto, SaleRowDto } from "@shared/ipc/sales";
-import type { AutoBackupStateDto, ShopSettingsDto } from "@shared/ipc/settings";
+import type { PaymentMethod, SaleBillDto, SaleReturnDto, SaleRowDto } from "@shared/ipc/sales";
+import type { AuditLogDto, AutoBackupStateDto, ShopSettingsDto } from "@shared/ipc/settings";
+import type { CashShiftDto } from "@shared/ipc/shifts";
 import type { InvoiceDto } from "@shared/ipc/suppliers";
 import type { UpdaterConfigDto } from "@shared/ipc/updater";
 import { DEFAULT_RETENTION_COUNT } from "../../../main/domain/backup";
 import { DEFAULT_LOW_STOCK_THRESHOLD } from "../../../main/domain/dashboard";
-import { todayDb } from "../../../main/domain/dates";
+import { nowDbDateTime, todayDb } from "../../../main/domain/dates";
 import { DEFAULT_GITHUB_OWNER, DEFAULT_GITHUB_REPO } from "../../../main/domain/updater";
 
 export interface StoreUser {
@@ -28,6 +30,8 @@ export interface StoreProduct {
   price: number;
   quantity: number;
   reorderLevel: number;
+  batchNo?: string | null;
+  expiryDate?: string | null;
   archived: boolean;
 }
 
@@ -76,7 +80,12 @@ export interface StoreState {
   customerPayments: CustomerPaymentDto[];
   sales: StoreSaleRecord[];
   bills: SaleBillDto[];
+  saleReturns: SaleReturnDto[];
   stockAdjustments: StockAdjustmentDto[];
+  expenses: ExpenseDto[];
+  cashShifts: CashShiftDto[];
+  auditLogs: AuditLogDto[];
+  backupSnapshots: Record<string, string>;
   autoBackup: AutoBackupStateDto;
   updaterConfig: UpdaterConfigDto;
   lowStockThreshold: number;
@@ -89,7 +98,11 @@ export interface StoreState {
     customerPayment: number;
     sale: number;
     bill: number;
+    returnId: number;
     adjustment: number;
+    expense: number;
+    shift: number;
+    audit: number;
   };
 }
 
@@ -137,19 +150,23 @@ export function createSeedState(): StoreState {
   const d4 = shiftDateStr(today, -4);
   const d5 = shiftDateStr(today, -5);
 
+  const expSoon = shiftDateStr(today, 14);
+  const expQuarter = shiftDateStr(today, 120);
+  const expYear = shiftDateStr(today, 300);
+
   const products: StoreProduct[] = [
-    { id: 1, name: "Basmati Rice 5kg", code: "RICE5", category: "Grocery", supplierId: 1, cost: 98000, price: 115000, quantity: 24, reorderLevel: 10, archived: false },
-    { id: 2, name: "Lentils 1kg", code: "LENT1", category: "Grocery", supplierId: 1, cost: 14000, price: 17000, quantity: 35, reorderLevel: 15, archived: false },
-    { id: 3, name: "Wheat Flour 5kg", code: "FLR5", category: "Grocery", supplierId: 1, cost: 52000, price: 60000, quantity: 18, reorderLevel: 8, archived: false },
-    { id: 4, name: "Sunflower Oil 1L", code: "OIL1", category: "Grocery", supplierId: 2, cost: 27000, price: 32000, quantity: 4, reorderLevel: 12, archived: false },
-    { id: 5, name: "Tea 250g", code: "TEA250", category: "Grocery", supplierId: 3, cost: 23500, price: 28000, quantity: 2, reorderLevel: 8, archived: false },
-    { id: 6, name: "Sugar 1kg", code: "SUG1", category: "Grocery", supplierId: 3, cost: 9500, price: 11000, quantity: 60, reorderLevel: 20, archived: false },
-    { id: 7, name: "Salt 1kg", code: "SALT1", category: "Grocery", supplierId: 3, cost: 2200, price: 2800, quantity: 0, reorderLevel: 15, archived: false },
-    { id: 8, name: "Notebook A4", code: "NB04", category: "Stationery", supplierId: 4, cost: 7200, price: 9000, quantity: 5, reorderLevel: 15, archived: false },
-    { id: 9, name: "Ballpoint Pen Pack", code: "PEN10", category: "Stationery", supplierId: 4, cost: 4500, price: 6000, quantity: 40, reorderLevel: 12, archived: false },
-    { id: 10, name: "Marker Set", code: "MRK4", category: "Stationery", supplierId: 4, cost: 12000, price: 16000, quantity: 22, reorderLevel: 6, archived: false },
-    { id: 11, name: "Soap Bar", code: "SOAP1", category: "Household", supplierId: 5, cost: 3600, price: 4500, quantity: 80, reorderLevel: 25, archived: false },
-    { id: 12, name: "Detergent Powder 1kg", code: "DET1", category: "Household", supplierId: 5, cost: 13000, price: 16000, quantity: 14, reorderLevel: 10, archived: false },
+    { id: 1, name: "Basmati Rice 5kg", code: "RICE5", category: "Grocery", supplierId: 1, cost: 98000, price: 115000, quantity: 24, reorderLevel: 10, batchNo: "B-26A", expiryDate: expYear, archived: false },
+    { id: 2, name: "Lentils 1kg", code: "LENT1", category: "Grocery", supplierId: 1, cost: 14000, price: 17000, quantity: 35, reorderLevel: 15, batchNo: "L-09", expiryDate: expQuarter, archived: false },
+    { id: 3, name: "Wheat Flour 5kg", code: "FLR5", category: "Grocery", supplierId: 1, cost: 52000, price: 60000, quantity: 18, reorderLevel: 8, batchNo: "WF-14", expiryDate: expSoon, archived: false },
+    { id: 4, name: "Sunflower Oil 1L", code: "OIL1", category: "Grocery", supplierId: 2, cost: 27000, price: 32000, quantity: 4, reorderLevel: 12, batchNo: "OIL-22", expiryDate: expQuarter, archived: false },
+    { id: 5, name: "Tea 250g", code: "TEA250", category: "Grocery", supplierId: 3, cost: 23500, price: 28000, quantity: 2, reorderLevel: 8, batchNo: "TEA-03", expiryDate: expYear, archived: false },
+    { id: 6, name: "Sugar 1kg", code: "SUG1", category: "Grocery", supplierId: 3, cost: 9500, price: 11000, quantity: 60, reorderLevel: 20, batchNo: null, expiryDate: null, archived: false },
+    { id: 7, name: "Salt 1kg", code: "SALT1", category: "Grocery", supplierId: 3, cost: 2200, price: 2800, quantity: 0, reorderLevel: 15, batchNo: null, expiryDate: null, archived: false },
+    { id: 8, name: "Notebook A4", code: "NB04", category: "Stationery", supplierId: 4, cost: 7200, price: 9000, quantity: 5, reorderLevel: 15, batchNo: null, expiryDate: null, archived: false },
+    { id: 9, name: "Ballpoint Pen Pack", code: "PEN10", category: "Stationery", supplierId: 4, cost: 4500, price: 6000, quantity: 40, reorderLevel: 12, batchNo: null, expiryDate: null, archived: false },
+    { id: 10, name: "Marker Set", code: "MRK4", category: "Stationery", supplierId: 4, cost: 12000, price: 16000, quantity: 22, reorderLevel: 6, batchNo: null, expiryDate: null, archived: false },
+    { id: 11, name: "Soap Bar", code: "SOAP1", category: "Household", supplierId: 5, cost: 3600, price: 4500, quantity: 80, reorderLevel: 25, batchNo: null, expiryDate: null, archived: false },
+    { id: 12, name: "Detergent Powder 1kg", code: "DET1", category: "Household", supplierId: 5, cost: 13000, price: 16000, quantity: 14, reorderLevel: 10, batchNo: null, expiryDate: null, archived: false },
   ];
 
   const suppliers: StoreSupplier[] = [
@@ -431,6 +448,7 @@ export function createSeedState(): StoreState {
     customerPayments,
     sales,
     bills,
+    saleReturns: [],
     stockAdjustments: [
       {
         id: 1,
@@ -442,6 +460,52 @@ export function createSeedState(): StoreState {
         createdAt: `${d2} 09:10`,
       },
     ],
+    expenses: [
+      { id: 1, expenseDate: d2, category: "Utilities", description: "Shop electricity & Wi-Fi", amount: 220000, createdBy: "admin", createdAt: `${d2} 10:00` },
+      { id: 2, expenseDate: d1, category: "Supplies", description: "Carry bags & thermal rolls", amount: 85000, createdBy: "admin", createdAt: `${d1} 12:30` },
+    ],
+    cashShifts: [
+      {
+        id: 1,
+        openedBy: "cashier1",
+        openedAt: `${d1} 08:30`,
+        openingCash: 500000,
+        closedBy: "cashier1",
+        closedAt: `${d1} 20:00`,
+        cashSales: 164000,
+        qrTotal: 193500,
+        creditTotal: 0,
+        cashRefunds: 0,
+        expectedCash: 664000,
+        countedCash: 664000,
+        variance: 0,
+        notes: "Evening register balanced",
+        status: "CLOSED",
+      },
+    ],
+    auditLogs: [
+      {
+        id: 1,
+        actorUsername: "admin",
+        actorRole: "owner",
+        action: "SUPPLIER_INVOICE_CREATED",
+        entityType: "supplier",
+        entityId: "1",
+        summary: "Recorded invoice KW-2026-019 from Koshi Wholesale",
+        createdAt: `${d2} 11:00`,
+      },
+      {
+        id: 2,
+        actorUsername: "cashier1",
+        actorRole: "cashier",
+        action: "SALE_SAVED",
+        entityType: "sale",
+        entityId: "BILL-0005",
+        summary: "Saved bill BILL-0005 (QR) for Madan Karki",
+        createdAt: `${today} 11:15`,
+      },
+    ],
+    backupSnapshots: {},
     autoBackup: createDefaultAutoBackupState(),
     updaterConfig: createDefaultUpdaterConfig(),
     lowStockThreshold: DEFAULT_LOW_STOCK_THRESHOLD,
@@ -454,12 +518,34 @@ export function createSeedState(): StoreState {
       customerPayment: 2,
       sale: 15,
       bill: 6,
+      returnId: 1,
       adjustment: 2,
+      expense: 3,
+      shift: 2,
+      audit: 3,
     },
   };
 }
 
 let cachedState: StoreState | null = null;
+
+function hydrateStoreDefaults(state: StoreState): StoreState {
+  if (!state.autoBackup) state.autoBackup = createDefaultAutoBackupState();
+  if (!state.updaterConfig) state.updaterConfig = createDefaultUpdaterConfig();
+  if (!Array.isArray(state.saleReturns)) state.saleReturns = [];
+  if (!Array.isArray(state.expenses)) state.expenses = [];
+  if (!Array.isArray(state.cashShifts)) state.cashShifts = [];
+  if (!Array.isArray(state.auditLogs)) state.auditLogs = [];
+  if (!state.backupSnapshots || typeof state.backupSnapshots !== "object") state.backupSnapshots = {};
+  if (typeof state.lowStockThreshold !== "number" || !Number.isFinite(state.lowStockThreshold)) {
+    state.lowStockThreshold = DEFAULT_LOW_STOCK_THRESHOLD;
+  }
+  if (!state.nextIds.returnId) state.nextIds.returnId = 1;
+  if (!state.nextIds.expense) state.nextIds.expense = state.expenses.length + 1;
+  if (!state.nextIds.shift) state.nextIds.shift = state.cashShifts.length + 1;
+  if (!state.nextIds.audit) state.nextIds.audit = state.auditLogs.length + 1;
+  return state;
+}
 
 function loadFromStorage(): StoreState | null {
   if (typeof window === "undefined") return null;
@@ -468,16 +554,7 @@ function loadFromStorage(): StoreState | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoreState;
     if (parsed && parsed.version === 1 && Array.isArray(parsed.products)) {
-      if (!parsed.autoBackup) {
-        parsed.autoBackup = createDefaultAutoBackupState();
-      }
-      if (!parsed.updaterConfig) {
-        parsed.updaterConfig = createDefaultUpdaterConfig();
-      }
-      if (typeof parsed.lowStockThreshold !== "number" || !Number.isFinite(parsed.lowStockThreshold)) {
-        parsed.lowStockThreshold = DEFAULT_LOW_STOCK_THRESHOLD;
-      }
-      return parsed;
+      return hydrateStoreDefaults(parsed);
     }
   } catch {
     // Ignore storage read errors
@@ -502,22 +579,39 @@ export function saveStore(): void {
 }
 
 export function replaceStore(next: StoreState): void {
-  if (!next.autoBackup) {
-    next.autoBackup = createDefaultAutoBackupState();
-  }
-  if (!next.updaterConfig) {
-    next.updaterConfig = createDefaultUpdaterConfig();
-  }
-  if (typeof next.lowStockThreshold !== "number" || !Number.isFinite(next.lowStockThreshold)) {
-    next.lowStockThreshold = DEFAULT_LOW_STOCK_THRESHOLD;
-  }
-  cachedState = next;
+  cachedState = hydrateStoreDefaults(next);
   saveStore();
 }
 
 export function resetDemoStore(): void {
   cachedState = createSeedState();
   saveStore();
+}
+
+export function appendAuditLog(
+  state: StoreState,
+  entry: {
+    actorUsername: string;
+    actorRole: string;
+    action: string;
+    entityType: string;
+    entityId?: string | number | null;
+    summary: string;
+  },
+): void {
+  state.auditLogs.unshift({
+    id: state.nextIds.audit++,
+    actorUsername: entry.actorUsername,
+    actorRole: entry.actorRole,
+    action: entry.action,
+    entityType: entry.entityType,
+    entityId: entry.entityId !== undefined && entry.entityId !== null ? String(entry.entityId) : null,
+    summary: entry.summary,
+    createdAt: nowDbDateTime(),
+  });
+  if (state.auditLogs.length > 500) {
+    state.auditLogs.length = 500;
+  }
 }
 
 export function toSaleRowDto(r: StoreSaleRecord): SaleRowDto {
@@ -540,13 +634,23 @@ export function toSaleRowDto(r: StoreSaleRecord): SaleRowDto {
 }
 
 export function getCustomerDue(state: StoreState, customerId: number): number {
+  const customerBillIds = new Set(
+    state.bills.filter((b) => b.customerId === customerId).map((b) => b.id),
+  );
   const creditTotal = state.bills
-    .filter((b) => b.customerId === customerId && b.paymentMethod === "CREDIT")
-    .reduce((acc, b) => acc + b.total, 0);
+    .filter((b) => b.customerId === customerId)
+    .reduce((acc, b) => {
+      if (b.paymentMethod === "CREDIT") return acc + b.total;
+      if (b.paymentMethod === "SPLIT") return acc + (b.creditAmount ?? 0);
+      return acc;
+    }, 0);
   const paidTotal = state.customerPayments
     .filter((p) => p.customerId === customerId)
     .reduce((acc, p) => acc + p.amount, 0);
-  return Math.max(0, creditTotal - paidTotal);
+  const creditNotesTotal = state.saleReturns
+    .filter((r) => customerBillIds.has(r.billId) && r.refundMethod === "CREDIT_NOTE")
+    .reduce((acc, r) => acc + r.totalRefund, 0);
+  return Math.max(0, creditTotal - paidTotal - creditNotesTotal);
 }
 
 export function getTotalCustomerDue(state: StoreState): number {

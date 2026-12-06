@@ -316,4 +316,52 @@ describe("DashboardPage component tests", () => {
       expect(callSpy).toHaveBeenCalledWith("dashboard:getLowStock", { threshold: 25, save: true });
     });
   });
+
+  it("DASH-7: displays Order restock link to Suppliers page pre-filled with supplier and shortfall qty", async () => {
+    vi.spyOn(api, "call").mockImplementation(
+      <C extends ChannelName>(channel: C): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "auth:status") {
+          return Promise.resolve({
+            hasUser: true,
+            signedIn: true,
+            username: "owner",
+            role: "owner",
+            shopName: "Demo Mart",
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "dashboard:get") {
+          return Promise.resolve({
+            ...mockDashboardData,
+            restock: [],
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "dashboard:getLowStock") {
+          return Promise.resolve({
+            threshold: 10,
+            totalCount: 1,
+            outOfStockCount: 0,
+            items: [
+              {
+                productId: 5,
+                name: "Tea 250g",
+                code: "TEA-250",
+                category: "Beverages",
+                quantity: 6,
+                reorderLevel: 5,
+                supplierId: 2,
+                supplierName: "Ilam Tea Co",
+              },
+            ],
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      },
+    );
+
+    renderDashboardPage();
+
+    const orderLink = await screen.findByRole("link", { name: "Order restock" });
+    expect(orderLink).toHaveAttribute("href", "/suppliers?supplier=2&restockProduct=5&qty=4");
+  });
 });
+

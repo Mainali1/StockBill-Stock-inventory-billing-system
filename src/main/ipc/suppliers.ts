@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type BetterSqlite3 from "better-sqlite3";
 import { handle } from "./handle";
+import { recordAuditSafe } from "../db/repositories/audit";
 import * as suppliersRepo from "../db/repositories/suppliers";
 import * as suppliersAdminRepo from "../db/repositories/suppliersAdmin";
 import * as supplierInvoicesRepo from "../db/repositories/supplierInvoices";
@@ -97,7 +98,14 @@ export function register(_db: BetterSqlite3.Database): void {
     }),
     { auth: true, roles: ["owner"] },
     async (input, ctx) => {
-      return supplierInvoicesRepo.createInvoice(ctx.db, input);
+      const invoice = supplierInvoicesRepo.createInvoice(ctx.db, input);
+      recordAuditSafe(ctx.db, ctx.session, {
+        action: "SUPPLIER_INVOICE_CREATED",
+        entityType: "supplier",
+        entityId: invoice.supplierId,
+        summary: `Recorded invoice ${invoice.invoiceNo} from ${invoice.supplierName}`,
+      });
+      return invoice;
     }
   );
 
@@ -109,7 +117,14 @@ export function register(_db: BetterSqlite3.Database): void {
     }),
     { auth: true, roles: ["owner"] },
     async (input, ctx) => {
-      return supplierInvoicesRepo.recordPayment(ctx.db, input);
+      const detail = supplierInvoicesRepo.recordPayment(ctx.db, input);
+      recordAuditSafe(ctx.db, ctx.session, {
+        action: "SUPPLIER_PAYMENT_RECORDED",
+        entityType: "supplier",
+        entityId: detail.id,
+        summary: `Paid Rs. ${(input.amount / 100).toFixed(2)} to ${detail.name}`,
+      });
+      return detail;
     }
   );
 }

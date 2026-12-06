@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import type { UserRole } from "@shared/ipc/auth";
 import type {
+  AuditLogDto,
   AutoBackupSchedule,
   AutoBackupStateDto,
   ShopSettingsDto,
@@ -60,8 +61,14 @@ export function SettingsPage(): React.JSX.Element {
   });
   const [savingAutoBackup, setSavingAutoBackup] = useState(false);
   const [runningBackupNow, setRunningBackupNow] = useState(false);
+  const [restoringBackupFile, setRestoringBackupFile] = useState<string | null>(null);
+  const [restoringInFlight, setRestoringInFlight] = useState(false);
   const [choosingDirectory, setChoosingDirectory] = useState(false);
   const [autoBackupError, setAutoBackupError] = useState<string | null>(null);
+
+  const [auditLogs, setAuditLogs] = useState<AuditLogDto[]>([]);
+  const [auditEntityFilter, setAuditEntityFilter] = useState("");
+  const [auditActorFilter, setAuditActorFilter] = useState("");
 
   const [updateState, setUpdateState] = useState<UpdateStateDto>({
     currentVersion: "0.0.0",
@@ -90,12 +97,13 @@ export function SettingsPage(): React.JSX.Element {
   const loadAll = useCallback(async () => {
     try {
       setLoading(true);
-      const [status, s, users, backupState, updater] = await Promise.all([
+      const [status, s, users, backupState, updater, logs] = await Promise.all([
         call("auth:status", undefined),
         call("settings:get", undefined),
         call("staff:list", undefined),
         call("backup:getAutoConfig", undefined).catch(() => null),
         call("updater:getState", undefined).catch(() => null),
+        call("audit:list", { limit: 150 }).catch(() => []),
       ]);
       if (status?.role) setRole(status.role);
       if (status?.username) setCurrentUsername(status.username);
@@ -106,6 +114,9 @@ export function SettingsPage(): React.JSX.Element {
       }
       if (updater) {
         setUpdateState(updater);
+      }
+      if (Array.isArray(logs)) {
+        setAuditLogs(logs);
       }
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Failed to load settings.");
@@ -308,6 +319,38 @@ export function SettingsPage(): React.JSX.Element {
       toastError(msg);
     } finally {
       setRunningBackupNow(false);
+    }
+  };
+
+  const handleConfirmRestoreAutoBackup = async () => {
+    if (!restoringBackupFile) return;
+    setRestoringInFlight(true);
+    setAutoBackupError(null);
+    try {
+      const updated = await call("backup:restoreAuto", { filename: restoringBackupFile });
+      setAutoBackup(updated);
+      success(`Restored database from ${restoringBackupFile}`);
+      setRestoringBackupFile(null);
+      await loadAll();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not restore backup.";
+      setAutoBackupError(msg);
+      toastError(msg);
+    } finally {
+      setRestoringInFlight(false);
+    }
+  };
+
+  const loadAuditLogsFiltered = async (entityType: string, actor: string) => {
+    try {
+      const rows = await call("audit:list", {
+        limit: 150,
+        entityType: entityType || undefined,
+        actor: actor.trim() || undefined,
+      });
+      setAuditLogs(rows);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Could not load audit log.");
     }
   };
 
@@ -943,6 +986,7 @@ export function SettingsPage(): React.JSX.Element {
                             <th style={{ padding: "var(--space-2)" }}>Filename</th>
                             <th style={{ padding: "var(--space-2)" }}>Created</th>
                             <th style={{ padding: "var(--space-2)", textAlign: "right" }}>Size</th>
+                            <th style={{ padding: "var(--space-2)", textAlign: "right" }}>Action</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -965,6 +1009,17 @@ export function SettingsPage(): React.JSX.Element {
                                 }}
                               >
                                 {formatBytes(file.sizeBytes)}
+                              </td>
+                              <td style={{ padding: "var(--space-2)", textAlign: "right" }}>
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  disabled={restoringInFlight}
+                                  onClick={() => setRestoringBackupFile(file.filename)}
+                                  style={{ minHeight: "32px", padding: "0 10px", fontSize: "var(--text-xs)" }}
+                                >
+                                  Restore
+                                </Button>
                               </td>
                             </tr>
                           ))}
@@ -1237,8 +1292,97 @@ export function SettingsPage(): React.JSX.Element {
               </div>
             </Panel>
           </div>
+          <div style={{ marginTop: "var(--space-6)" }}>
+            <Panel title="Activity & audit log">
+              <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
+                <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap", alignItems: "center" }}>
+                  <Select
+                    aria-label="Filter audit entity"
+                    value={auditEntityFilter}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setAuditEntityFilter(val);
+                      void loadAuditLogsFiltered(val, auditActorFilter);
+                    }}
+                    style={{ width: "180px" }}
+                  >
+                    <option value="">All activity</option>
+                    <option value="sale">Sales</option>
+                    <option value="return">Returns</option>
+                    <option value="product">Inventory</option>
+                    <option value="customer">Customers</option>
+                    <option value="supplier">Suppliers</option>
+                    <option value="expense">Expenses</option>
+                    <option value="shift">Cash Shifts</option>
+                    <option value="staff">Staff &amp; Settings</option>
+                    <option value="backup">Backups</option>
+                  </Select>
+                  <TextInput
+                    placeholder="Filter by username..."
+                    value={auditActorFilter}
+                    onChange={(e) => setAuditActorFilter(e.target.value)}
+                    style={{ width: "220px" }}
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => void loadAuditLogsFiltered(auditEntityFilter, auditActorFilter)}
+                  >
+                    Refresh log
+                  </Button>
+                </div>
+
+                {auditLogs.length === 0 ? (
+                  <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                    No audit activity recorded yet.
+                  </div>
+                ) : (
+                  <div style={{ overflowX: "auto", maxHeight: "320px", overflowY: "auto" }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-xs)" }}>
+                      <thead>
+                        <tr style={{ borderBottom: "var(--border-thin) solid var(--ink)", textAlign: "left" }}>
+                          <th style={{ padding: "var(--space-2)" }}>When</th>
+                          <th style={{ padding: "var(--space-2)" }}>User</th>
+                          <th style={{ padding: "var(--space-2)" }}>Action</th>
+                          <th style={{ padding: "var(--space-2)" }}>Details</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {auditLogs.map((log) => (
+                          <tr key={log.id} style={{ borderBottom: "var(--border-thin) solid var(--rule)" }}>
+                            <td style={{ padding: "var(--space-2)", fontFamily: "var(--font-mono)", whiteSpace: "nowrap" }}>
+                              {log.createdAt}
+                            </td>
+                            <td style={{ padding: "var(--space-2)", fontFamily: "var(--font-mono)" }}>
+                              {log.actorUsername} ({log.actorRole === "cashier" ? "Clerk" : "Owner"})
+                            </td>
+                            <td style={{ padding: "var(--space-2)", fontFamily: "var(--font-mono)", fontWeight: 600 }}>
+                              {log.action}
+                            </td>
+                            <td style={{ padding: "var(--space-2)" }}>{log.summary}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </Panel>
+          </div>
           </>
         )}
+
+        <ConfirmDialog
+          open={restoringBackupFile !== null}
+          title="Restore SQLite snapshot"
+          message={`Restore database from ${restoringBackupFile ?? ""}? A pre-restore safety backup will be created before switching.`}
+          confirmLabel={restoringInFlight ? "Restoring..." : "Restore backup"}
+          destructive
+          onConfirm={() => void handleConfirmRestoreAutoBackup()}
+          onCancel={() => {
+            if (!restoringInFlight) setRestoringBackupFile(null);
+          }}
+        />
 
         <ConfirmDialog
           open={resetConfirmOpen}

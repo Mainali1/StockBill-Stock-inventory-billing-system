@@ -11,6 +11,8 @@ export interface ProductDto {
   price: number;
   quantity: number;
   reorderLevel: number;
+  batchNo?: string | null;
+  expiryDate?: string | null;
   status: ProductStatus;
 }
 
@@ -24,6 +26,8 @@ export interface ProductInput {
   price: number;
   quantity: number;
   reorderLevel: number;
+  batchNo?: string | null;
+  expiryDate?: string | null;
 }
 
 export type StockAdjustmentReason = "DAMAGED" | "EXPIRED" | "RETURN" | "COUNT_CORRECTION";
@@ -50,7 +54,7 @@ export interface InventoryCsvRowInput {
 
 export interface InventoryChannels {
   "inventory:list": {
-    in: { search?: string; category?: string | null; lowOnly?: boolean };
+    in: { search?: string; category?: string | null; lowOnly?: boolean; expiringOnly?: boolean };
     out: ProductDto[];
   };
   "inventory:categories": { in: void; out: string[] };

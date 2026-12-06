@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type BetterSqlite3 from "better-sqlite3";
 import { handle } from "./handle";
+import { recordAuditSafe } from "../db/repositories/audit";
 import * as inventoryRepo from "../db/repositories/inventory";
 import { getSessionRole } from "../session";
 
@@ -8,6 +9,7 @@ const listInputSchema = z.object({
   search: z.string().optional(),
   category: z.string().nullable().optional(),
   lowOnly: z.boolean().optional(),
+  expiringOnly: z.boolean().optional(),
 });
 
 const productInputSchema = z.object({
@@ -20,10 +22,33 @@ const productInputSchema = z.object({
   price: z.number(),
   quantity: z.number(),
   reorderLevel: z.number(),
+  batchNo: z.string().nullable().optional(),
+  expiryDate: z.string().nullable().optional(),
 });
 
 const deleteInputSchema = z.object({
   id: z.number().int().positive(),
+});
+
+const adjustStockSchema = z.object({
+  productId: z.number().int().positive(),
+  delta: z.number().int(),
+  reason: z.enum(["DAMAGED", "EXPIRED", "RETURN", "COUNT_CORRECTION"]),
+  note: z.string().max(200).nullable().optional(),
+});
+
+const importCsvSchema = z.object({
+  rows: z.array(
+    z.object({
+      name: z.string(),
+      code: z.string().nullable(),
+      category: z.string(),
+      cost: z.number().int().nonnegative(),
+      price: z.number().int().nonnegative(),
+      quantity: z.number().int().nonnegative(),
+      reorderLevel: z.number().int().nonnegative(),
+    }),
+  ),
 });
 
 export function register(_db: BetterSqlite3.Database): void {
@@ -44,11 +69,20 @@ export function register(_db: BetterSqlite3.Database): void {
     productInputSchema,
     { auth: true, roles: ["owner"] },
     async (input, ctx) => {
-      return inventoryRepo.saveProduct(ctx.db, {
+      const saved = inventoryRepo.saveProduct(ctx.db, {
         ...input,
         code: input.code ?? null,
         supplierId: input.supplierId ?? null,
+        batchNo: input.batchNo ?? null,
+        expiryDate: input.expiryDate ?? null,
       });
+      recordAuditSafe(ctx.db, ctx.session, {
+        action: input.id ? "PRODUCT_UPDATED" : "PRODUCT_CREATED",
+        entityType: "product",
+        entityId: saved.product.id,
+        summary: `Saved product ${saved.product.name} (qty ${saved.product.quantity})`,
+      });
+      return saved;
     },
   );
 
@@ -57,7 +91,57 @@ export function register(_db: BetterSqlite3.Database): void {
     deleteInputSchema,
     { auth: true, roles: ["owner"] },
     async (input, ctx) => {
-      return inventoryRepo.deleteProduct(ctx.db, input.id);
+      const res = inventoryRepo.deleteProduct(ctx.db, input.id);
+      recordAuditSafe(ctx.db, ctx.session, {
+        action: "PRODUCT_DELETED",
+        entityType: "product",
+        entityId: input.id,
+        summary: `Product #${input.id} ${res.result}`,
+      });
+      return res;
+    },
+  );
+
+  handle(
+    "inventory:adjustStock",
+    adjustStockSchema,
+    { auth: true, roles: ["owner"] },
+    async (input, ctx) => {
+      const result = inventoryRepo.adjustProductStock(ctx.db, {
+        ...input,
+        actorUsername: ctx.session?.username ?? "owner",
+      });
+      recordAuditSafe(ctx.db, ctx.session, {
+        action: "STOCK_ADJUSTED",
+        entityType: "product",
+        entityId: input.productId,
+        summary: `${result.product.name}: ${input.delta > 0 ? "+" : ""}${input.delta} (${input.reason})`,
+      });
+      return result;
+    },
+  );
+
+  handle(
+    "inventory:adjustments",
+    z.object({ productId: z.number().int().positive().optional() }).optional(),
+    { auth: true },
+    async (input, ctx) => {
+      return inventoryRepo.listStockAdjustments(ctx.db, input?.productId);
+    },
+  );
+
+  handle(
+    "inventory:importCsv",
+    importCsvSchema,
+    { auth: true, roles: ["owner"] },
+    async (input, ctx) => {
+      const res = inventoryRepo.importProductsCsv(ctx.db, input.rows);
+      recordAuditSafe(ctx.db, ctx.session, {
+        action: "INVENTORY_CSV_IMPORT",
+        entityType: "product",
+        summary: `Imported CSV: ${res.created} created, ${res.updated} updated`,
+      });
+      return res;
     },
   );
 }

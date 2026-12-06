@@ -26,9 +26,12 @@ import type {
   DaySalesDto,
   SaleRowDto,
   SaleBillDto,
+  SaleReturnDto,
   PaymentMethod,
+  RefundMethod,
 } from "@shared/ipc/sales";
 import type { ShopSettingsDto } from "@shared/ipc/settings";
+import type { CashShiftDto } from "@shared/ipc/shifts";
 
 interface CartLine {
   productId: number;
@@ -39,10 +42,44 @@ interface CartLine {
   unitPriceRupees: string;
 }
 
+interface ParkedBill {
+  id: string;
+  parkedAt: string;
+  customerId: number | null;
+  paymentMethod: PaymentMethod;
+  splitCashRupees: string;
+  splitQrRupees: string;
+  splitCreditRupees: string;
+  discountRupees: string;
+  applyTax: boolean;
+  lines: CartLine[];
+}
+
 interface CustomerOption {
   id: number;
   name: string;
   due: number;
+}
+
+const PARKED_BILLS_STORAGE_KEY = "stockbill_parked_bills_v1";
+
+function loadParkedBills(): ParkedBill[] {
+  try {
+    const raw = window.localStorage.getItem(PARKED_BILLS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ParkedBill[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveParkedBills(bills: ParkedBill[]): void {
+  try {
+    window.localStorage.setItem(PARKED_BILLS_STORAGE_KEY, JSON.stringify(bills));
+  } catch {
+    // Ignore storage quota issues in restricted browser contexts
+  }
 }
 
 const DEFAULT_SETTINGS: ShopSettingsDto = {
@@ -70,8 +107,12 @@ export function SalesPage(): React.JSX.Element {
   const [userRole, setUserRole] = useState<UserRole>("owner");
   const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH");
+  const [splitCashRupees, setSplitCashRupees] = useState<string>("");
+  const [splitQrRupees, setSplitQrRupees] = useState<string>("");
+  const [splitCreditRupees, setSplitCreditRupees] = useState<string>("");
   const [discountRupees, setDiscountRupees] = useState<string>("");
   const [applyTax, setApplyTax] = useState<boolean>(false);
+  const [parkedBills, setParkedBills] = useState<ParkedBill[]>(() => loadParkedBills());
 
   // Cart / Entry state
   const [whenInput, setWhenInput] = useState<string>(() => dbToInput(nowDbDateTime()));
@@ -79,11 +120,31 @@ export function SalesPage(): React.JSX.Element {
   const [ruleError, setRuleError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // Receipt / PDF invoice modal state
+  // Receipt / PDF invoice / Credit note modal state
   const [activeReceipt, setActiveReceipt] = useState<SaleBillDto | null>(null);
+  const [activeCreditNote, setActiveCreditNote] = useState<SaleReturnDto | null>(null);
   const [receiptMode, setReceiptMode] = useState<PrintBillMode>("receipt");
   const [receiptIsDraft, setReceiptIsDraft] = useState(false);
   const [lastSavedBill, setLastSavedBill] = useState<SaleBillDto | null>(null);
+
+  // Return modal state
+  const [returningBill, setReturningBill] = useState<SaleBillDto | null>(null);
+  const [returnQuantities, setReturnQuantities] = useState<Record<number, number>>({});
+  const [refundMethod, setRefundMethod] = useState<RefundMethod>("CASH");
+  const [returnReason, setReturnReason] = useState<string>("");
+  const [returnError, setReturnError] = useState<string | null>(null);
+  const [savingReturn, setSavingReturn] = useState(false);
+
+  // Cash shift / Z-report modal state
+  const [shiftModalOpen, setShiftModalOpen] = useState(false);
+  const [currentShift, setCurrentShift] = useState<CashShiftDto | null>(null);
+  const [shiftHistory, setShiftHistory] = useState<CashShiftDto[]>([]);
+  const [selectedPrintShift, setSelectedPrintShift] = useState<CashShiftDto | null>(null);
+  const [openingCashRupees, setOpeningCashRupees] = useState<string>("0");
+  const [countedCashRupees, setCountedCashRupees] = useState<string>("");
+  const [shiftNotes, setShiftNotes] = useState<string>("");
+  const [shiftBusy, setShiftBusy] = useState(false);
+  const [shiftError, setShiftError] = useState<string | null>(null);
 
   // Day sales state
   const datePart = useMemo(() => {
@@ -107,18 +168,25 @@ export function SalesPage(): React.JSX.Element {
     editOpenerRef.current?.focus();
   }, []);
 
-  // Escape closes the edit dialog and returns focus to the button that opened it.
+  // Escape closes active edit, return, or shift dialogs
   useEffect(() => {
-    if (!editingSale) return;
+    if (!editingSale && !returningBill && !shiftModalOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !savingEdit) {
+      if (e.key !== "Escape") return;
+      if (editingSale && !savingEdit) {
         e.preventDefault();
         closeEditDialog();
+      } else if (returningBill && !savingReturn) {
+        e.preventDefault();
+        setReturningBill(null);
+      } else if (shiftModalOpen && !shiftBusy) {
+        e.preventDefault();
+        setShiftModalOpen(false);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [editingSale, savingEdit, closeEditDialog]);
+  }, [editingSale, savingEdit, closeEditDialog, returningBill, savingReturn, shiftModalOpen, shiftBusy]);
 
   // Delete dialog state
   const [deletingSaleId, setDeletingSaleId] = useState<number | null>(null);
@@ -288,11 +356,205 @@ export function SalesPage(): React.JSX.Element {
 
   const cartTotal = Math.max(0, cartSubtotal - discountPaisa) + taxAmountPaisa;
 
+  const parsePaisaSafe = (val: string): number => {
+    if (!val.trim()) return 0;
+    try {
+      return Math.max(0, rupeesToPaisa(val.trim()));
+    } catch {
+      return -1;
+    }
+  };
+
+  const splitAmounts = useMemo(() => {
+    const cash = parsePaisaSafe(splitCashRupees);
+    const qr = parsePaisaSafe(splitQrRupees);
+    const credit = parsePaisaSafe(splitCreditRupees);
+    const validNumbers = cash >= 0 && qr >= 0 && credit >= 0;
+    const sum = validNumbers ? cash + qr + credit : -1;
+    return {
+      cash: Math.max(0, cash),
+      qr: Math.max(0, qr),
+      credit: Math.max(0, credit),
+      validNumbers,
+      remaining: cartTotal - (validNumbers ? sum : 0),
+    };
+  }, [splitCashRupees, splitQrRupees, splitCreditRupees, cartTotal]);
+
+  const handleFillRemainingSplit = (target: "cash" | "qr" | "credit") => {
+    const curCash = Math.max(0, parsePaisaSafe(splitCashRupees));
+    const curQr = Math.max(0, parsePaisaSafe(splitQrRupees));
+    const curCredit = Math.max(0, parsePaisaSafe(splitCreditRupees));
+    if (target === "cash") {
+      setSplitCashRupees(paisaToRupeesString(Math.max(0, cartTotal - curQr - curCredit)));
+    } else if (target === "qr") {
+      setSplitQrRupees(paisaToRupeesString(Math.max(0, cartTotal - curCash - curCredit)));
+    } else {
+      setSplitCreditRupees(paisaToRupeesString(Math.max(0, cartTotal - curCash - curQr)));
+    }
+  };
+
+  const handleParkBill = () => {
+    if (lines.length === 0) return;
+    const parked: ParkedBill = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      parkedAt: nowDbDateTime(),
+      customerId: selectedCustomerId,
+      paymentMethod,
+      splitCashRupees,
+      splitQrRupees,
+      splitCreditRupees,
+      discountRupees,
+      applyTax,
+      lines,
+    };
+    const next = [parked, ...parkedBills];
+    setParkedBills(next);
+    saveParkedBills(next);
+    setLines([]);
+    setDiscountRupees("");
+    setPaymentMethod("CASH");
+    setSplitCashRupees("");
+    setSplitQrRupees("");
+    setSplitCreditRupees("");
+    setSelectedCustomerId(null);
+    setRuleError(null);
+    toast.success("Bill parked. You can resume it anytime.");
+  };
+
+  const handleResumeParkedBill = (parked: ParkedBill) => {
+    if (lines.length > 0) {
+      setRuleError("Save or park the current items before resuming another parked bill.");
+      return;
+    }
+    setLines(parked.lines);
+    setSelectedCustomerId(parked.customerId);
+    setPaymentMethod(parked.paymentMethod);
+    setSplitCashRupees(parked.splitCashRupees);
+    setSplitQrRupees(parked.splitQrRupees);
+    setSplitCreditRupees(parked.splitCreditRupees);
+    setDiscountRupees(parked.discountRupees);
+    setApplyTax(parked.applyTax);
+    setRuleError(null);
+    const next = parkedBills.filter((b) => b.id !== parked.id);
+    setParkedBills(next);
+    saveParkedBills(next);
+    toast.success("Resumed parked bill.");
+  };
+
+  const handleDiscardParkedBill = (id: string) => {
+    const next = parkedBills.filter((b) => b.id !== id);
+    setParkedBills(next);
+    saveParkedBills(next);
+  };
+
+  const loadShiftData = useCallback(async () => {
+    setShiftError(null);
+    try {
+      const [cur, hist] = await Promise.all([
+        call("shifts:current", undefined),
+        call("shifts:history", { limit: 15 }),
+      ]);
+      const active = cur ?? null;
+      setCurrentShift(active);
+      setShiftHistory(Array.isArray(hist) ? hist : []);
+      setSelectedPrintShift(active ?? (Array.isArray(hist) && hist.length > 0 ? (hist[0] ?? null) : null));
+      if (active) {
+        setCountedCashRupees(paisaToRupeesString(active.expectedCash));
+      }
+    } catch (err) {
+      setShiftError(err instanceof Error ? err.message : "Could not load shift drawer summary.");
+    }
+  }, []);
+
+  const handleOpenShiftModal = () => {
+    setShiftModalOpen(true);
+    void loadShiftData();
+  };
+
+  const handleOpenShift = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (shiftBusy) return;
+    setShiftError(null);
+    let openingPaisa = 0;
+    try {
+      openingPaisa = openingCashRupees.trim() ? rupeesToPaisa(openingCashRupees.trim()) : 0;
+    } catch {
+      setShiftError("Enter a valid opening drawer amount.");
+      return;
+    }
+    setShiftBusy(true);
+    try {
+      await call("shifts:open", { openingCash: openingPaisa });
+      toast.success("Cash shift opened.");
+      setOpeningCashRupees("0");
+      await loadShiftData();
+    } catch (err) {
+      setShiftError(err instanceof Error ? err.message : "Could not open shift.");
+    } finally {
+      setShiftBusy(false);
+    }
+  };
+
+  const handleCloseShift = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (shiftBusy || !currentShift) return;
+    setShiftError(null);
+    let countedPaisa = 0;
+    try {
+      countedPaisa = rupeesToPaisa(countedCashRupees.trim() || "0");
+    } catch {
+      setShiftError("Enter a valid counted cash amount.");
+      return;
+    }
+    setShiftBusy(true);
+    try {
+      const closed = await call("shifts:close", {
+        countedCash: countedPaisa,
+        notes: shiftNotes.trim() || null,
+      });
+      toast.success("Shift closed and reconciled.");
+      setShiftNotes("");
+      await loadShiftData();
+      setSelectedPrintShift(closed);
+    } catch (err) {
+      setShiftError(err instanceof Error ? err.message : "Could not close shift.");
+    } finally {
+      setShiftBusy(false);
+    }
+  };
+
+  const handlePrintZReport = () => {
+    const prevTitle = document.title;
+    document.title = `Z-Report-${selectedPrintShift?.openedAt.slice(0, 10) ?? nowDbDateTime().slice(0, 10)}`;
+    document.body.classList.add("printing-zreport");
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      document.body.classList.remove("printing-zreport");
+      document.title = prevTitle;
+      window.removeEventListener("afterprint", cleanup);
+    };
+    window.addEventListener("afterprint", cleanup);
+    window.print();
+    setTimeout(cleanup, 400);
+  };
+
   const handleSaveSales = async () => {
     if (lines.length === 0 || saving) return;
     if (paymentMethod === "CREDIT" && !selectedCustomerId) {
       setRuleError("Select a customer to record a Credit (Khata) sale.");
       return;
+    }
+    if (paymentMethod === "SPLIT") {
+      if (!splitAmounts.validNumbers || splitAmounts.remaining !== 0) {
+        setRuleError("Split payment Cash + QR + Credit must equal the bill total.");
+        return;
+      }
+      if (splitAmounts.credit > 0 && !selectedCustomerId) {
+        setRuleError("Select a customer when part of a split payment is on Credit.");
+        return;
+      }
     }
 
     setRuleError(null);
@@ -311,6 +573,9 @@ export function SalesPage(): React.JSX.Element {
         lines: payloadLines,
         customerId: selectedCustomerId,
         paymentMethod,
+        cashAmount: paymentMethod === "SPLIT" ? splitAmounts.cash : undefined,
+        qrAmount: paymentMethod === "SPLIT" ? splitAmounts.qr : undefined,
+        creditAmount: paymentMethod === "SPLIT" ? splitAmounts.credit : undefined,
         discount: discountPaisa,
         applyTax,
         taxRate: applyTax ? shopSettings.defaultTaxRate : 0,
@@ -326,6 +591,9 @@ export function SalesPage(): React.JSX.Element {
       setLines([]);
       setDiscountRupees("");
       setPaymentMethod("CASH");
+      setSplitCashRupees("");
+      setSplitQrRupees("");
+      setSplitCreditRupees("");
       setSelectedCustomerId(null);
       await Promise.all([loadProducts(), loadDaySales(datePart)]);
     } catch (err) {
@@ -362,6 +630,9 @@ export function SalesPage(): React.JSX.Element {
       customerId: selectedCustomerId,
       customerName: customer?.name ?? null,
       paymentMethod,
+      cashAmount: paymentMethod === "SPLIT" ? splitAmounts.cash : undefined,
+      qrAmount: paymentMethod === "SPLIT" ? splitAmounts.qr : undefined,
+      creditAmount: paymentMethod === "SPLIT" ? splitAmounts.credit : undefined,
       subtotal: cartSubtotal,
       discount: discountPaisa,
       taxRate: applyTax ? shopSettings.defaultTaxRate : 0,
@@ -376,6 +647,7 @@ export function SalesPage(): React.JSX.Element {
       })),
     };
 
+    setActiveCreditNote(null);
     setReceiptMode("invoice");
     setReceiptIsDraft(true);
     setActiveReceipt(draftBill);
@@ -455,6 +727,62 @@ export function SalesPage(): React.JSX.Element {
       } else {
         toast.error("Something went wrong. Please try again.");
       }
+    }
+  };
+
+  const getReturnedQtyForItem = useCallback((bill: SaleBillDto, productId: number): number => {
+    return (bill.returns ?? []).reduce(
+      (sum, ret) =>
+        sum +
+        ret.items
+          .filter((ri) => ri.productId === productId)
+          .reduce((s, ri) => s + ri.quantity, 0),
+      0,
+    );
+  }, []);
+
+  const handleOpenReturnModal = (bill: SaleBillDto) => {
+    const initial: Record<number, number> = {};
+    for (const item of bill.items) {
+      initial[item.productId] = 0;
+    }
+    setReturningBill(bill);
+    setReturnQuantities(initial);
+    setRefundMethod(bill.paymentMethod === "CREDIT" && bill.customerId ? "CREDIT_NOTE" : bill.paymentMethod === "QR" ? "QR" : "CASH");
+    setReturnReason("");
+    setReturnError(null);
+  };
+
+  const handleSubmitReturn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!returningBill || savingReturn) return;
+    const selectedItems = Object.entries(returnQuantities)
+      .map(([productId, quantity]) => ({ productId: Number(productId), quantity }))
+      .filter((it) => it.quantity > 0);
+    if (selectedItems.length === 0) {
+      setReturnError("Select at least 1 unit to return.");
+      return;
+    }
+
+    setReturnError(null);
+    setSavingReturn(true);
+    try {
+      const createdReturn = await call("sales:createReturn", {
+        billNo: returningBill.billNo,
+        returnedAt: nowDbDateTime(),
+        refundMethod,
+        reason: returnReason.trim() || null,
+        items: selectedItems,
+      });
+      toast.success(`Return ${createdReturn.returnNo} recorded. Stock restored.`);
+      setReturningBill(null);
+      await Promise.all([loadProducts(), loadDaySales(datePart)]);
+      setActiveReceipt(null);
+      setActiveCreditNote(createdReturn);
+    } catch (err) {
+      setReturnError(err instanceof Error ? err.message : "Could not process return.");
+    } finally {
+      setSavingReturn(false);
     }
   };
 
@@ -633,11 +961,12 @@ export function SalesPage(): React.JSX.Element {
           title="Sales"
           subtitle="Scan barcode or pick items, apply discount/VAT, and print PDF invoices"
           right={
-            lastSavedBill ? (
-              <div style={{ display: "flex", gap: "var(--space-2)" }}>
+            <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
+              {lastSavedBill && (
                 <Button
                   variant="secondary"
                   onClick={() => {
+                    setActiveCreditNote(null);
                     setReceiptMode("invoice");
                     setReceiptIsDraft(false);
                     setActiveReceipt(lastSavedBill);
@@ -645,8 +974,11 @@ export function SalesPage(): React.JSX.Element {
                 >
                   Last invoice ({lastSavedBill.billNo})
                 </Button>
-              </div>
-            ) : undefined
+              )}
+              <Button variant="secondary" onClick={handleOpenShiftModal}>
+                Shift / Z-Report
+              </Button>
+            </div>
           }
         />
 
@@ -792,8 +1124,8 @@ export function SalesPage(): React.JSX.Element {
                   >
                     Payment
                   </span>
-                  <div style={{ display: "flex", gap: "var(--space-1)" }}>
-                    {(["CASH", "QR", "CREDIT"] as const).map((method) => (
+                  <div style={{ display: "flex", gap: "var(--space-1)", flexWrap: "wrap" }}>
+                    {(["CASH", "QR", "CREDIT", "SPLIT"] as const).map((method) => (
                       <Chip
                         key={method}
                         selected={paymentMethod === method}
@@ -802,12 +1134,157 @@ export function SalesPage(): React.JSX.Element {
                           setPaymentMethod(method);
                         }}
                       >
-                        {method === "QR" ? "QR" : method === "CREDIT" ? "Credit" : "Cash"}
+                        {method === "QR"
+                          ? "QR"
+                          : method === "CREDIT"
+                            ? "Credit"
+                            : method === "SPLIT"
+                              ? "Split"
+                              : "Cash"}
                       </Chip>
                     ))}
                   </div>
                 </div>
               </div>
+
+              {paymentMethod === "SPLIT" && (
+                <div
+                  style={{
+                    border: "var(--border-thin) solid var(--ink)",
+                    background: "var(--paper)",
+                    padding: "var(--space-3)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "var(--space-2)",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "var(--text-xs)" }}>
+                    <strong style={{ textTransform: "uppercase", letterSpacing: "0.05em" }}>
+                      Split tender breakdown
+                    </strong>
+                    <span
+                      style={{
+                        fontFamily: "var(--font-mono)",
+                        fontWeight: 700,
+                        color: splitAmounts.remaining === 0 ? "var(--green)" : "var(--red)",
+                      }}
+                    >
+                      {splitAmounts.remaining === 0
+                        ? "Matched"
+                        : `Remaining: Rs. ${formatTable(splitAmounts.remaining)}`}
+                    </span>
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "var(--space-2)" }}>
+                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                      <label htmlFor="split-cash-input" style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                        Cash (Rs.)
+                      </label>
+                      <div style={{ display: "flex", gap: "4px" }}>
+                        <TextInput
+                          id="split-cash-input"
+                          value={splitCashRupees}
+                          onChange={(e) => setSplitCashRupees(e.target.value)}
+                          placeholder="0.00"
+                        />
+                        <Button type="button" variant="secondary" onClick={() => handleFillRemainingSplit("cash")} style={{ padding: "0 6px", fontSize: "var(--text-xs)" }}>
+                          Rem
+                        </Button>
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                      <label htmlFor="split-qr-input" style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                        QR (Rs.)
+                      </label>
+                      <div style={{ display: "flex", gap: "4px" }}>
+                        <TextInput
+                          id="split-qr-input"
+                          value={splitQrRupees}
+                          onChange={(e) => setSplitQrRupees(e.target.value)}
+                          placeholder="0.00"
+                        />
+                        <Button type="button" variant="secondary" onClick={() => handleFillRemainingSplit("qr")} style={{ padding: "0 6px", fontSize: "var(--text-xs)" }}>
+                          Rem
+                        </Button>
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                      <label htmlFor="split-credit-input" style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                        Credit (Rs.)
+                      </label>
+                      <div style={{ display: "flex", gap: "4px" }}>
+                        <TextInput
+                          id="split-credit-input"
+                          value={splitCreditRupees}
+                          onChange={(e) => setSplitCreditRupees(e.target.value)}
+                          placeholder="0.00"
+                        />
+                        <Button type="button" variant="secondary" onClick={() => handleFillRemainingSplit("credit")} style={{ padding: "0 6px", fontSize: "var(--text-xs)" }}>
+                          Rem
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {parkedBills.length > 0 && (
+                <div
+                  style={{
+                    border: "var(--border-thin) solid var(--ink)",
+                    background: "var(--paper)",
+                    padding: "var(--space-2) var(--space-3)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "var(--space-2)",
+                  }}
+                >
+                  <div style={{ fontSize: "var(--text-xs)", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em" }}>
+                    Parked bills ({parkedBills.length})
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
+                    {parkedBills.map((pb, idx) => {
+                      const pbTotal = pb.lines.reduce((s, l) => s + l.quantity * l.unitPricePaisa, 0);
+                      const pbUnits = pb.lines.reduce((s, l) => s + l.quantity, 0);
+                      return (
+                        <div
+                          key={pb.id}
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: "var(--space-2)",
+                            fontSize: "var(--text-xs)",
+                            borderTop: idx > 0 ? "var(--border-thin) solid var(--rule)" : "none",
+                            paddingTop: idx > 0 ? "var(--space-1)" : 0,
+                          }}
+                        >
+                          <span style={{ fontFamily: "var(--font-mono)" }}>
+                            Parked #{idx + 1} · {pbUnits} units · Rs. {formatTable(pbTotal)}
+                          </span>
+                          <div style={{ display: "flex", gap: "var(--space-1)" }}>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              onClick={() => handleResumeParkedBill(pb)}
+                              style={{ minHeight: "32px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
+                            >
+                              Resume
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              onClick={() => handleDiscardParkedBill(pb.id)}
+                              style={{ minHeight: "32px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)", color: "var(--red)" }}
+                            >
+                              Discard
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Line items */}
               <div
@@ -1078,6 +1555,14 @@ export function SalesPage(): React.JSX.Element {
                     type="button"
                     variant="secondary"
                     disabled={lines.length === 0 || saving}
+                    onClick={handleParkBill}
+                  >
+                    Park bill
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={lines.length === 0 || saving}
                     onClick={handleOpenCurrentInvoice}
                   >
                     Print PDF invoice
@@ -1213,14 +1698,20 @@ export function SalesPage(): React.JSX.Element {
                       </div>
                       <div style={{ fontFamily: "var(--font-mono)", fontWeight: 600, fontSize: "var(--text-sm)" }}>
                         Rs. {formatTable(b.total)}
+                        {(b.returnedAmount ?? 0) > 0 && (
+                          <span style={{ marginLeft: "var(--space-2)", fontSize: "var(--text-xs)", color: "var(--red)" }}>
+                            (Ret: Rs. {formatTable(b.returnedAmount ?? 0)})
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "var(--space-2)" }}>
                       <Stamp kind={b.paymentMethod === "CREDIT" ? "due" : "paid"} />
-                      <div style={{ display: "flex", gap: "var(--space-1)" }}>
+                      <div style={{ display: "flex", gap: "var(--space-1)", flexWrap: "wrap", justifyContent: "flex-end" }}>
                         <Button
                           variant="secondary"
                           onClick={() => {
+                            setActiveCreditNote(null);
                             setReceiptMode("invoice");
                             setReceiptIsDraft(false);
                             setActiveReceipt(b);
@@ -1232,6 +1723,7 @@ export function SalesPage(): React.JSX.Element {
                         <Button
                           variant="secondary"
                           onClick={() => {
+                            setActiveCreditNote(null);
                             setReceiptMode("receipt");
                             setReceiptIsDraft(false);
                             setActiveReceipt(b);
@@ -1239,6 +1731,13 @@ export function SalesPage(): React.JSX.Element {
                           style={{ padding: "2px var(--space-2)", fontSize: "var(--text-xs)" }}
                         >
                           Print
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          onClick={() => handleOpenReturnModal(b)}
+                          style={{ padding: "2px var(--space-2)", fontSize: "var(--text-xs)" }}
+                        >
+                          Return
                         </Button>
                       </div>
                     </div>
@@ -1261,14 +1760,423 @@ export function SalesPage(): React.JSX.Element {
           </div>
         </div>
 
-        {/* Receipt & PDF Invoice Modal */}
+        {/* Receipt, PDF Invoice & Credit Note Modal */}
         <ReceiptModal
           bill={activeReceipt}
+          creditNote={activeCreditNote}
           settings={shopSettings}
           initialMode={receiptMode}
           isDraft={receiptIsDraft}
-          onClose={() => setActiveReceipt(null)}
+          onClose={() => {
+            setActiveReceipt(null);
+            setActiveCreditNote(null);
+          }}
         />
+
+        {/* Sales Return / Credit Note Dialog */}
+        {returningBill && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="return-dialog-title"
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(59, 42, 26, 0.45)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "var(--space-6)",
+              zIndex: 1000,
+            }}
+          >
+            <form
+              onSubmit={(e) => {
+                void handleSubmitReturn(e);
+              }}
+              style={{
+                background: "var(--paper-hi)",
+                border: "var(--border-thick) solid var(--ink)",
+                boxShadow: "var(--shadow-frame)",
+                padding: "var(--space-6)",
+                width: "600px",
+                maxWidth: "95vw",
+                maxHeight: "90vh",
+                overflowY: "auto",
+                display: "flex",
+                flexDirection: "column",
+                gap: "var(--space-4)",
+              }}
+            >
+              <h3
+                id="return-dialog-title"
+                style={{
+                  margin: 0,
+                  fontSize: "var(--text-lg)",
+                  borderBottom: "var(--border-thin) solid var(--rule)",
+                  paddingBottom: "var(--space-2)",
+                }}
+              >
+                Return items from {returningBill.billNo}
+              </h3>
+
+              {returnError && (
+                <div
+                  role="alert"
+                  style={{
+                    color: "var(--red)",
+                    fontSize: "var(--text-sm)",
+                    fontWeight: 600,
+                    padding: "var(--space-2)",
+                    background: "var(--paper)",
+                    border: "var(--border-thin) solid var(--red)",
+                  }}
+                >
+                  {returnError}
+                </div>
+              )}
+
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-sm)" }}>
+                <thead>
+                  <tr style={{ borderBottom: "var(--border-thin) solid var(--ink)" }}>
+                    <th style={{ textAlign: "left", padding: "6px 0" }}>Item</th>
+                    <th style={{ textAlign: "right", padding: "6px" }}>Avail. to return</th>
+                    <th style={{ textAlign: "right", padding: "6px" }}>Return Qty</th>
+                    <th style={{ textAlign: "right", padding: "6px 0" }}>Refund (Rs.)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {returningBill.items.map((item) => {
+                    const alreadyReturned = getReturnedQtyForItem(returningBill, item.productId);
+                    const remainingQty = Math.max(0, item.quantity - alreadyReturned);
+                    const chosen = returnQuantities[item.productId] ?? 0;
+                    return (
+                      <tr key={item.productId} style={{ borderBottom: "var(--border-thin) solid var(--rule)" }}>
+                        <td style={{ padding: "8px 0", fontWeight: 600 }}>{item.productName}</td>
+                        <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", padding: "8px 6px" }}>
+                          {remainingQty} / {item.quantity}
+                        </td>
+                        <td style={{ textAlign: "right", padding: "8px 6px" }}>
+                          <input
+                            type="number"
+                            min={0}
+                            max={remainingQty}
+                            disabled={remainingQty <= 0}
+                            value={chosen}
+                            onChange={(e) => {
+                              const parsed = Math.max(0, Math.min(remainingQty, parseInt(e.target.value, 10) || 0));
+                              setReturnQuantities((prev) => ({ ...prev, [item.productId]: parsed }));
+                            }}
+                            style={{
+                              width: "64px",
+                              height: "32px",
+                              textAlign: "right",
+                              padding: "0 6px",
+                              border: "var(--border-thin) solid var(--ink)",
+                              background: "var(--paper-hi)",
+                              fontFamily: "var(--font-mono)",
+                            }}
+                          />
+                        </td>
+                        <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", padding: "8px 0" }}>
+                          {formatTable(chosen * item.unitPrice)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "var(--space-3)" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                  <label htmlFor="return-refund-method" style={{ fontSize: "var(--text-xs)", textTransform: "uppercase", fontWeight: 600, color: "var(--ink-soft)" }}>
+                    Refund method
+                  </label>
+                  <Select
+                    id="return-refund-method"
+                    value={refundMethod}
+                    onChange={(e) => setRefundMethod(e.target.value as RefundMethod)}
+                  >
+                    <option value="CASH">Cash refund</option>
+                    <option value="QR">QR / Bank transfer</option>
+                    <option value="CREDIT_NOTE" disabled={!returningBill.customerId}>
+                      Credit Note (Reduce Khata due)
+                    </option>
+                  </Select>
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                  <label htmlFor="return-reason-input" style={{ fontSize: "var(--text-xs)", textTransform: "uppercase", fontWeight: 600, color: "var(--ink-soft)" }}>
+                    Reason (optional)
+                  </label>
+                  <TextInput
+                    id="return-reason-input"
+                    value={returnReason}
+                    onChange={(e) => setReturnReason(e.target.value)}
+                    placeholder="Damaged / exchanged"
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderTop: "var(--border-thin) solid var(--ink)", paddingTop: "var(--space-3)" }}>
+                <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>
+                  Total Refund: Rs.{" "}
+                  {formatTable(
+                    returningBill.items.reduce(
+                      (acc, item) => acc + (returnQuantities[item.productId] ?? 0) * item.unitPrice,
+                      0,
+                    ),
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                  <Button type="button" variant="secondary" onClick={() => setReturningBill(null)}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" variant="primary" disabled={savingReturn}>
+                    Confirm return
+                  </Button>
+                </div>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Cash Shift / Z-Report Modal */}
+        {shiftModalOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="shift-modal-title"
+            className="print-modal-backdrop"
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(59, 42, 26, 0.45)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "var(--space-6)",
+              zIndex: 1000,
+            }}
+            onClick={() => !shiftBusy && setShiftModalOpen(false)}
+          >
+            <div
+              className="print-sheet"
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: "760px",
+                maxWidth: "96vw",
+                maxHeight: "92vh",
+                overflowY: "auto",
+                background: "var(--paper-hi)",
+                border: "var(--border-thick) solid var(--ink)",
+                boxShadow: "var(--shadow-frame)",
+                padding: "var(--space-6)",
+                display: "flex",
+                flexDirection: "column",
+                gap: "var(--space-4)",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "var(--border-thick) solid var(--ink)", paddingBottom: "var(--space-3)" }}>
+                <div>
+                  <h3 id="shift-modal-title" style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "var(--text-xl)" }}>
+                    Cash Shift &amp; End-of-Day Z-Report
+                  </h3>
+                  <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                    {shopSettings.shopName} · Counter Drawer Reconciliation
+                  </div>
+                </div>
+                <div className="no-print" style={{ display: "flex", gap: "var(--space-2)" }}>
+                  {selectedPrintShift && (
+                    <Button type="button" variant="secondary" onClick={handlePrintZReport}>
+                      Print Z-Report
+                    </Button>
+                  )}
+                  <Button type="button" variant="secondary" onClick={() => setShiftModalOpen(false)}>
+                    Close
+                  </Button>
+                </div>
+              </div>
+
+              {shiftError && (
+                <div
+                  role="alert"
+                  style={{
+                    color: "var(--red)",
+                    fontSize: "var(--text-sm)",
+                    fontWeight: 600,
+                    padding: "var(--space-2)",
+                    border: "var(--border-thin) solid var(--red)",
+                    background: "var(--paper)",
+                  }}
+                >
+                  {shiftError}
+                </div>
+              )}
+
+              {selectedPrintShift && (
+                <div
+                  style={{
+                    border: "var(--border-thin) solid var(--ink)",
+                    background: "var(--paper)",
+                    padding: "var(--space-4)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "var(--space-3)",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <div style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)" }}>
+                      <strong>Shift #{selectedPrintShift.id}</strong> · Opened {selectedPrintShift.openedAt} by {selectedPrintShift.openedBy}
+                      {selectedPrintShift.closedAt && ` · Closed ${selectedPrintShift.closedAt}`}
+                    </div>
+                    <Stamp kind={selectedPrintShift.status === "OPEN" ? "paid" : "neutral"}>
+                      {selectedPrintShift.status}
+                    </Stamp>
+                  </div>
+
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "var(--space-3)" }}>
+                    <div>
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>Opening Float</div>
+                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>Rs. {formatTable(selectedPrintShift.openingCash)}</div>
+                    </div>
+                    <div>
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>Cash Sales</div>
+                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>Rs. {formatTable(selectedPrintShift.cashSales)}</div>
+                    </div>
+                    <div>
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>Cash Refunds</div>
+                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700, color: "var(--red)" }}>
+                        -Rs. {formatTable(selectedPrintShift.cashRefunds)}
+                      </div>
+                    </div>
+                    <div>
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>Expected Drawer Cash</div>
+                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>Rs. {formatTable(selectedPrintShift.expectedCash)}</div>
+                    </div>
+                    <div>
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>QR / Digital Total</div>
+                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>Rs. {formatTable(selectedPrintShift.qrTotal)}</div>
+                    </div>
+                    <div>
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>Credit Issued</div>
+                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>Rs. {formatTable(selectedPrintShift.creditTotal)}</div>
+                    </div>
+                  </div>
+
+                  {selectedPrintShift.status === "CLOSED" && selectedPrintShift.countedCash !== null && (
+                    <div style={{ borderTop: "var(--border-thin) solid var(--rule)", paddingTop: "var(--space-2)", display: "flex", gap: "var(--space-6)", fontFamily: "var(--font-mono)", fontSize: "var(--text-sm)" }}>
+                      <span>Counted Cash: <strong>Rs. {formatTable(selectedPrintShift.countedCash)}</strong></span>
+                      <span style={{ color: (selectedPrintShift.variance ?? 0) === 0 ? "var(--green)" : "var(--red)" }}>
+                        Variance: <strong>{(selectedPrintShift.variance ?? 0) >= 0 ? "+" : ""}Rs. {formatTable(selectedPrintShift.variance ?? 0)}</strong>
+                        {(selectedPrintShift.variance ?? 0) > 0 ? " (Over)" : (selectedPrintShift.variance ?? 0) < 0 ? " (Short)" : " (Balanced)"}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {!currentShift ? (
+                <form
+                  className="no-print"
+                  onSubmit={(e) => {
+                    void handleOpenShift(e);
+                  }}
+                  style={{ display: "flex", gap: "var(--space-3)", alignItems: "flex-end", borderTop: "var(--border-thin) solid var(--rule)", paddingTop: "var(--space-3)" }}
+                >
+                  <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "4px" }}>
+                    <label htmlFor="shift-opening-cash" style={{ fontSize: "var(--text-xs)", textTransform: "uppercase", fontWeight: 600, color: "var(--ink-soft)" }}>
+                      Opening Drawer Float (Rs.)
+                    </label>
+                    <TextInput
+                      id="shift-opening-cash"
+                      value={openingCashRupees}
+                      onChange={(e) => setOpeningCashRupees(e.target.value)}
+                      placeholder="0.00"
+                    />
+                  </div>
+                  <Button type="submit" variant="primary" disabled={shiftBusy}>
+                    Open shift
+                  </Button>
+                </form>
+              ) : (
+                <form
+                  className="no-print"
+                  onSubmit={(e) => {
+                    void handleCloseShift(e);
+                  }}
+                  style={{ display: "grid", gridTemplateColumns: "1fr 1.4fr auto", gap: "var(--space-3)", alignItems: "flex-end", borderTop: "var(--border-thin) solid var(--rule)", paddingTop: "var(--space-3)" }}
+                >
+                  <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                    <label htmlFor="shift-counted-cash" style={{ fontSize: "var(--text-xs)", textTransform: "uppercase", fontWeight: 600, color: "var(--ink-soft)" }}>
+                      Counted Cash in Drawer (Rs.)
+                    </label>
+                    <TextInput
+                      id="shift-counted-cash"
+                      value={countedCashRupees}
+                      onChange={(e) => setCountedCashRupees(e.target.value)}
+                      placeholder="0.00"
+                    />
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                    <label htmlFor="shift-notes-input" style={{ fontSize: "var(--text-xs)", textTransform: "uppercase", fontWeight: 600, color: "var(--ink-soft)" }}>
+                      Closing Notes (optional)
+                    </label>
+                    <TextInput
+                      id="shift-notes-input"
+                      value={shiftNotes}
+                      onChange={(e) => setShiftNotes(e.target.value)}
+                      placeholder="Notes on cash over/short"
+                    />
+                  </div>
+                  <Button type="submit" variant="primary" disabled={shiftBusy}>
+                    Close shift
+                  </Button>
+                </form>
+              )}
+
+              {shiftHistory.length > 0 && (
+                <div className="no-print" style={{ borderTop: "var(--border-thin) solid var(--rule)", paddingTop: "var(--space-3)" }}>
+                  <div style={{ fontSize: "var(--text-xs)", fontWeight: 700, textTransform: "uppercase", marginBottom: "var(--space-2)", color: "var(--ink-soft)" }}>
+                    Recent Shifts (click to inspect / print Z-Report)
+                  </div>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-xs)" }}>
+                    <thead>
+                      <tr style={{ borderBottom: "var(--border-thin) solid var(--ink)" }}>
+                        <th style={{ textAlign: "left", padding: "6px 0" }}>Opened</th>
+                        <th style={{ textAlign: "left", padding: "6px" }}>Status</th>
+                        <th style={{ textAlign: "right", padding: "6px" }}>Expected Cash</th>
+                        <th style={{ textAlign: "right", padding: "6px" }}>Variance</th>
+                        <th style={{ textAlign: "right", padding: "6px 0" }}></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {shiftHistory.map((sh) => (
+                        <tr key={sh.id} style={{ borderBottom: "var(--border-thin) solid var(--rule)" }}>
+                          <td style={{ padding: "6px 0", fontFamily: "var(--font-mono)" }}>{sh.openedAt}</td>
+                          <td style={{ padding: "6px" }}>{sh.status}</td>
+                          <td style={{ padding: "6px", textAlign: "right", fontFamily: "var(--font-mono)" }}>Rs. {formatTable(sh.expectedCash)}</td>
+                          <td style={{ padding: "6px", textAlign: "right", fontFamily: "var(--font-mono)" }}>
+                            {sh.variance === null ? "-" : `Rs. ${formatTable(sh.variance)}`}
+                          </td>
+                          <td style={{ padding: "6px 0", textAlign: "right" }}>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              onClick={() => setSelectedPrintShift(sh)}
+                              style={{ minHeight: "32px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
+                            >
+                              View
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Edit Sale Dialog */}
         {editingSale && (

@@ -16,6 +16,7 @@ Agents: work only on the phase you are assigned. Tick tasks when their tests pas
 | P6 | Documentation, polish, demo readiness | P5 | done |
 | P7 | Release pipeline | P0, P1 | done |
 | P8 | Commercial extensions, PDF invoices, low-stock monitor | P6, P7 | done |
+| P9 | Full commercial suite (restore, audit, returns, Z-report, labels, expenses) | P8 | done |
 
 P7 is independent of P2 to P6 and may run at any time after P1. It touches only `.github/`, `electron-builder.yml`, `tests/`, `docs/release-process.md` and the README Download section.
 
@@ -88,6 +89,18 @@ The workflow files and `electron-builder.yml` already exist. This phase proves t
 - [x] SalesPage professional A4 PDF invoice & 80mm thermal receipt preview/print for current and saved bills (`SAL-6`)
 - [x] Dashboard Low Inventory Alert widget with user-defined minimum threshold, quick presets, shortfall indicators, and Restock links (`DASH-6`)
 - [x] Documentation and `requirements-trace.md` synchronized with `tests/docs.test.ts`
+
+## P9 Full commercial suite (BKP-8, AUD-1, SAL-7, SAL-8, CUS-1, DASH-7, INV-6, INV-7, EXP-1, ZREP-1)
+- [x] One-click SQLite auto-backup restore with integrity verification & safety snapshot (`BKP-8`)
+- [x] Staff activity audit log across mutations and owner-only Settings audit viewer (`AUD-1`)
+- [x] Local cart parking and Cash+QR+Credit split tender checkout (`SAL-7`)
+- [x] Transactional sales returns, stock restoration, Khata credit notes, and printable Credit Note (`SAL-8`)
+- [x] Customer Khata aging buckets (`0-15d`, `16-30d`, `30+d`) and printable date-range A4 Account Statements (`CUS-1`)
+- [x] One-click "Order restock" deep-link from Dashboard into Suppliers pre-filled invoice form (`DASH-7`)
+- [x] Inventory batch/expiry tracking, expiring filter, SQLite stock adjustments/CSV import (`INV-6`) and printable SVG barcode sticker sheet (`INV-7`)
+- [x] Operating expenses ledger & Net Profit computation (`Gross Profit - Operating Expenses`) (`EXP-1`)
+- [x] Cash shift opening/closing, live drawer reconciliation, variance tracking & printable Z-Report (`ZREP-1`)
+- [x] Custom desktop icons (`/build/icon.png`, `/build/icon.ico`, `/public/favicon.svg`), tests, and documentation sync
 
 ## Agent log
 - 2026-11-05, phase S (skeleton). Built the application frame only: repo hygiene files, `package.json`
@@ -188,3 +201,8 @@ The workflow files and `electron-builder.yml` already exist. This phase proves t
   - Added `SAL-6` on `SalesPage` & `ReceiptModal` (`src/renderer/styles/print.css`): generates and prints a professional A4 PDF invoice (`PROFORMA INVOICE` for the current unsaved transaction or `TAX INVOICE` for saved bills) with mode toggle to 80mm thermal receipt via `window.print()`.
   - Added `DASH-6` on `DashboardPage`, `src/main/ipc/dashboard.ts`, `src/main/db/repositories/dashboard.ts`, and `src/renderer/dev/mock/dashboard.ts`: `dashboard:getLowStock` filters active products at or below a user-defined minimum threshold (with quick presets, owner-persisted setting, shortfall calculation, cashier supplier redaction, and Restock links).
   - Updated `docs/SPEC.md`, `docs/use-case.md`, `docs/architecture.md`, `docs/er-diagram.md`, `docs/demo-script.md`, `docs/requirements-trace.md` (via `npm run trace`), and `README.md`.
+- 2026-12-05, phase P9 (full commercial suite & desktop polish):
+  - Added `003_commercial_suite.sql` migration covering `customers`, `customer_payments`, `sale_bills`, `sale_bill_items`, `sale_returns`, `sale_return_items`, `stock_adjustments`, `expenses`, `cash_shifts`, `audit_logs`, and `products.batch_no` / `products.expiry_date` / `sales.bill_no`.
+  - Implemented SQLite repositories & IPC handlers (`audit`, `expenses`, `shifts`, `customers`, plus restore in `backup`, returns & split pay in `sales`, adjustments/CSV/batch-expiry in `inventory`, and Net Profit in `reports`) with synchronized browser mocks.
+  - Built SalesPage parked carts & Split tender (`SAL-7`), transactional returns & Credit Notes (`SAL-8`), Cash Shift / Z-Report modal (`ZREP-1`), CustomersPage aging badges & printable Khata Account Statement (`CUS-1`), Dashboard -> Suppliers one-click restock deep-link (`DASH-7`), InventoryPage batch/expiry badges + A4 SVG barcode label printing (`INV-6`, `INV-7`), ReportsPage Operating Expenses & Net Profit (`EXP-1`), and SettingsPage backup restore (`BKP-8`) + Staff Audit Log (`AUD-1`).
+  - Added custom desktop app icons (`build/icon.png`, `build/icon.ico`, `public/favicon.svg`), polished `SetupPage.tsx`, added main & renderer test coverage across all 10 new IDs, regenerated `docs/schema.sql` and `docs/requirements-trace.md`, and verified `npm run verify`.

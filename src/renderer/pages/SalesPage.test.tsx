@@ -420,4 +420,238 @@ describe("SalesPage component tests", () => {
     printSpy.mockRestore();
     document.body.classList.remove("printing-invoice");
   });
+
+  it("SAL-7: parks a bill to localStorage, resumes it, and submits a Split tender payment", async () => {
+    window.localStorage.removeItem("stockbill_parked_bills_v1");
+    const user = userEvent.setup();
+    const savePayloads: unknown[] = [];
+
+    vi.spyOn(api, "call").mockImplementation(
+      <C extends ChannelName>(channel: C, payload?: unknown): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "sales:picker") {
+          return Promise.resolve(mockPickerData as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "customers:list") {
+          return Promise.resolve({
+            customers: [
+              { id: 5, name: "Sita Traders", phone: "9841000000", address: "Patan", due: 0, lastPurchaseDate: null },
+            ],
+            totalDue: 0,
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "sales:save") {
+          savePayloads.push(payload);
+          return Promise.resolve({
+            date: "2026-11-03",
+            total: 115000,
+            profit: 17000,
+            count: 1,
+            hourly: new Array(24).fill(0),
+            rows: [],
+            bills: [],
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      },
+    );
+
+    renderSalesPage();
+    await waitFor(() => {
+      expect(screen.getByText("Basmati Rice 5kg")).toBeInTheDocument();
+    });
+
+    const basmatiRow = screen.getByText("Basmati Rice 5kg").closest("tr");
+    await user.click(basmatiRow!.querySelector("button")!);
+
+    // Park the active bill
+    await user.click(screen.getByRole("button", { name: "Park bill" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Parked bills \(1\)/i)).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: "Save sales" })).toBeDisabled();
+
+    // Resume the parked bill
+    await user.click(screen.getByRole("button", { name: "Resume" }));
+    expect(screen.getByRole("button", { name: "Save sales" })).toBeEnabled();
+
+    // Choose Split payment and enter cash + QR = 1150.00
+    await user.click(screen.getByRole("button", { name: "Split" }));
+    const cashInput = screen.getByLabelText("Cash (Rs.)");
+    const qrInput = screen.getByLabelText("QR (Rs.)");
+    await user.type(cashInput, "650");
+    await user.type(qrInput, "500");
+
+    expect(screen.getByText("Matched")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save sales" }));
+    await waitFor(() => {
+      expect(savePayloads.length).toBe(1);
+    });
+    expect(savePayloads[0]).toMatchObject({
+      paymentMethod: "SPLIT",
+      cashAmount: 65000,
+      qrAmount: 50000,
+      creditAmount: 0,
+    });
+    window.localStorage.removeItem("stockbill_parked_bills_v1");
+  });
+
+  it("SAL-8: processes a sales return against a saved bill and opens the Credit Note", async () => {
+    const user = userEvent.setup();
+    const dayWithBill: IpcChannels["sales:day"]["out"] = {
+      date: "2026-11-03",
+      total: 115000,
+      profit: 17000,
+      count: 1,
+      hourly: new Array(24).fill(0),
+      rows: [
+        {
+          id: 1,
+          soldAt: "2026-11-03 10:00",
+          productId: 1,
+          productName: "Basmati Rice 5kg",
+          quantity: 1,
+          unitPrice: 115000,
+          unitCost: 98000,
+          lineTotal: 115000,
+          profit: 17000,
+          billNo: "BILL-0001",
+        },
+      ],
+      bills: [
+        {
+          id: 1,
+          billNo: "BILL-0001",
+          soldAt: "2026-11-03 10:00",
+          customerId: null,
+          customerName: null,
+          paymentMethod: "CASH",
+          cashAmount: 115000,
+          qrAmount: 0,
+          creditAmount: 0,
+          subtotal: 115000,
+          discount: 0,
+          taxRate: 0,
+          taxAmount: 0,
+          total: 115000,
+          items: [
+            {
+              productId: 1,
+              productName: "Basmati Rice 5kg",
+              quantity: 1,
+              unitPrice: 115000,
+              lineTotal: 115000,
+            },
+          ],
+          returns: [],
+          returnedAmount: 0,
+        },
+      ],
+      returns: [],
+    };
+
+    vi.spyOn(api, "call").mockImplementation(
+      <C extends ChannelName>(channel: C): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "sales:picker") {
+          return Promise.resolve(mockPickerData as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "sales:day") {
+          return Promise.resolve(dayWithBill as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "sales:createReturn") {
+          return Promise.resolve({
+            id: 10,
+            returnNo: "RET-0001",
+            billId: 1,
+            billNo: "BILL-0001",
+            returnedAt: "2026-11-03 11:00",
+            refundMethod: "CASH",
+            totalRefund: 115000,
+            reason: "Returned",
+            items: [
+              {
+                productId: 1,
+                productName: "Basmati Rice 5kg",
+                quantity: 1,
+                unitPrice: 115000,
+                lineTotal: 115000,
+              },
+            ],
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      },
+    );
+
+    renderSalesPage();
+    const returnBtn = await screen.findByRole("button", { name: "Return" });
+    await user.click(returnBtn);
+
+    const dialog = screen.getByRole("dialog", { name: /Return items from BILL-0001/i });
+    const qtyInput = dialog.querySelector('input[type="number"]') as HTMLInputElement;
+    await user.clear(qtyInput);
+    await user.type(qtyInput, "1");
+
+    await user.click(screen.getByRole("button", { name: "Confirm return" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/CREDIT NOTE \/ RETURN/i)).toBeInTheDocument();
+      expect(screen.getByText("RET-0001")).toBeInTheDocument();
+    });
+  });
+
+  it("ZREP-1: opens Shift / Z-Report modal, opens a cash shift, and displays drawer reconciliation", async () => {
+    const user = userEvent.setup();
+    let currentShift: IpcChannels["shifts:current"]["out"] = null;
+
+    vi.spyOn(api, "call").mockImplementation(
+      <C extends ChannelName>(channel: C): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "sales:picker") {
+          return Promise.resolve(mockPickerData as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "shifts:current") {
+          return Promise.resolve(currentShift as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "shifts:history") {
+          return Promise.resolve([] as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "shifts:open") {
+          currentShift = {
+            id: 1,
+            openedBy: "owner",
+            openedAt: "2026-11-03 08:00",
+            openingCash: 100000,
+            closedBy: null,
+            closedAt: null,
+            cashSales: 0,
+            qrTotal: 0,
+            creditTotal: 0,
+            cashRefunds: 0,
+            expectedCash: 100000,
+            countedCash: null,
+            variance: null,
+            notes: null,
+            status: "OPEN",
+          };
+          return Promise.resolve(currentShift as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      },
+    );
+
+    renderSalesPage();
+    await user.click(await screen.findByRole("button", { name: "Shift / Z-Report" }));
+
+    expect(await screen.findByRole("dialog", { name: /Cash Shift & End-of-Day Z-Report/i })).toBeInTheDocument();
+    const floatInput = screen.getByLabelText(/Opening Drawer Float/i);
+    await user.clear(floatInput);
+    await user.type(floatInput, "1000");
+    await user.click(screen.getByRole("button", { name: "Open shift" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Expected Drawer Cash/i)).toBeInTheDocument();
+      expect(screen.getByLabelText(/Counted Cash in Drawer/i)).toBeInTheDocument();
+    });
+  });
 });
+

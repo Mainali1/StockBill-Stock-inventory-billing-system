@@ -5,10 +5,10 @@ import type {
   ProductInput,
   StockAdjustmentReason,
 } from "@shared/ipc/inventory";
-import { nowDbDateTime } from "../../../main/domain/dates";
+import { addDays, nowDbDateTime, todayDb } from "../../../main/domain/dates";
 import type { MockModule } from "../mockApi";
-import { getMockSessionRole, requireOwnerRole } from "./auth";
-import { getStore, saveStore, type StoreProduct } from "./store";
+import { getMockSessionRole, getMockSessionUsername, requireOwnerRole } from "./auth";
+import { appendAuditLog, getStore, saveStore, type StoreProduct } from "./store";
 
 function productStatus(quantity: number, reorderLevel: number): ProductStatus {
   if (quantity === 0) return "OUT";
@@ -30,6 +30,8 @@ function toDto(p: StoreProduct): ProductDto {
     price: p.price,
     quantity: p.quantity,
     reorderLevel: p.reorderLevel,
+    batchNo: p.batchNo ?? null,
+    expiryDate: p.expiryDate ?? null,
     status: productStatus(p.quantity, p.reorderLevel),
   };
 }
@@ -47,7 +49,12 @@ class MockError extends Error {
 const inventoryMock: MockModule = {
   "inventory:list": (payload: unknown) => {
     const store = getStore();
-    const filter = (payload ?? {}) as { search?: string; category?: string | null; lowOnly?: boolean };
+    const filter = (payload ?? {}) as {
+      search?: string;
+      category?: string | null;
+      lowOnly?: boolean;
+      expiringOnly?: boolean;
+    };
     let list = store.products.filter((p) => !p.archived);
 
     if (filter.search && filter.search.trim().length > 0) {
@@ -64,6 +71,11 @@ const inventoryMock: MockModule = {
 
     if (filter.lowOnly) {
       list = list.filter((p) => p.quantity <= p.reorderLevel);
+    }
+
+    if (filter.expiringOnly) {
+      const horizon = addDays(todayDb(), 30);
+      list = list.filter((p) => Boolean(p.expiryDate && p.expiryDate <= horizon));
     }
 
     list.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
@@ -92,6 +104,8 @@ const inventoryMock: MockModule = {
     const name = input.name?.trim() ?? "";
     const category = input.category?.trim() ?? "";
     const code = input.code?.trim() || null;
+    const batchNo = input.batchNo?.trim() || null;
+    const expiryDate = input.expiryDate?.trim() || null;
 
     if (!name) {
       throw new MockError("Name is required.", "VALIDATION", { name: "Name is required." });
@@ -134,8 +148,18 @@ const inventoryMock: MockModule = {
         price: input.price,
         quantity: input.quantity,
         reorderLevel: input.reorderLevel,
+        batchNo,
+        expiryDate,
       };
       store.products[idx] = updated;
+      appendAuditLog(store, {
+        actorUsername: getMockSessionUsername() ?? "owner",
+        actorRole: getMockSessionRole() ?? "owner",
+        action: "PRODUCT_UPDATED",
+        entityType: "product",
+        entityId: updated.id,
+        summary: `Updated product ${updated.name} (qty ${updated.quantity})`,
+      });
       saveStore();
       return { product: toDto(updated), warnings };
     } else {
@@ -149,9 +173,19 @@ const inventoryMock: MockModule = {
         price: input.price,
         quantity: input.quantity,
         reorderLevel: input.reorderLevel,
+        batchNo,
+        expiryDate,
         archived: false,
       };
       store.products.push(newRec);
+      appendAuditLog(store, {
+        actorUsername: getMockSessionUsername() ?? "owner",
+        actorRole: getMockSessionRole() ?? "owner",
+        action: "PRODUCT_CREATED",
+        entityType: "product",
+        entityId: newRec.id,
+        summary: `Created product ${newRec.name} (qty ${newRec.quantity})`,
+      });
       saveStore();
       return { product: toDto(newRec), warnings };
     }

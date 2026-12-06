@@ -1,5 +1,6 @@
+import Database from "better-sqlite3";
 import type BetterSqlite3 from "better-sqlite3";
-import { mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import type {
   AutoBackupConfigDto,
@@ -7,6 +8,7 @@ import type {
   AutoBackupSchedule,
   AutoBackupStateDto,
 } from "@shared/ipc/settings";
+import { openDatabase } from "../db/connection";
 import { get as getSetting, set as setSetting } from "../db/repositories/settings";
 import {
   buildBackupFilename,
@@ -230,5 +232,103 @@ export function startDailyBackupScheduler(
   return () => {
     clearTimeout(initialTimer);
     clearInterval(interval);
+  };
+}
+
+export async function restoreDatabaseBackup(
+  db: BetterSqlite3.Database,
+  options: {
+    directory?: string;
+    filename: string;
+    now?: Date;
+    onRestoredDb?: (newDb: BetterSqlite3.Database) => void;
+  },
+): Promise<{ state: AutoBackupStateDto; activeDb: BetterSqlite3.Database }> {
+  const currentConfig = getAutoBackupConfig(db);
+  const directory = (options.directory ?? currentConfig.directory).trim();
+  const filename = options.filename.trim();
+  const now = options.now ?? new Date();
+
+  if (!isAutoBackupFilename(filename)) {
+    throw new DomainError("VALIDATION", "Invalid automated backup filename.");
+  }
+  if (!directory) {
+    throw new DomainError("RULE", "Choose a backup directory before restoring a backup.");
+  }
+
+  const sourcePath = join(directory, filename);
+  if (!existsSync(sourcePath)) {
+    throw new DomainError("NOT_FOUND", "Backup file was not found in the backup directory.");
+  }
+
+  // Verify snapshot integrity and ensure core tables exist before altering active DB
+  let probe: BetterSqlite3.Database | null = null;
+  try {
+    probe = new Database(sourcePath, { readonly: true });
+    const integrity = probe.pragma("integrity_check", { simple: true }) as string;
+    if (integrity !== "ok") {
+      throw new DomainError("RULE", "Backup integrity check failed. Restore aborted.");
+    }
+    const usersTable = probe
+      .prepare<[], { name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users'",
+      )
+      .get();
+    if (!usersTable) {
+      throw new DomainError("RULE", "Selected file is not a valid StockBill database.");
+    }
+  } catch (err) {
+    if (err instanceof DomainError) throw err;
+    throw new DomainError("RULE", "Selected backup file could not be verified.");
+  } finally {
+    try {
+      probe?.close();
+    } catch {
+      // Ignore probe close failure
+    }
+  }
+
+  const dbPath = db.name;
+  if (!dbPath || dbPath === ":memory:") {
+    throw new DomainError("RULE", "Live restore requires a file-backed SQLite database.");
+  }
+
+  // Save a pre-restore safety snapshot before overwriting the active database
+  const safetyDate = new Date(now.getTime() + 1000);
+  try {
+    const safetyFilename = buildBackupFilename(safetyDate);
+    if (safetyFilename !== filename) {
+      mkdirSync(directory, { recursive: true });
+      await db.backup(join(directory, safetyFilename));
+    }
+  } catch {
+    // Proceed even if pre-restore safety snapshot cannot be created
+  }
+
+  try {
+    db.pragma("wal_checkpoint(TRUNCATE)");
+  } catch {
+    // Ignore if WAL is not enabled
+  }
+  db.close();
+
+  copyFileSync(sourcePath, dbPath);
+  for (const suffix of ["-wal", "-shm"]) {
+    const sidecar = `${dbPath}${suffix}`;
+    if (existsSync(sidecar)) {
+      try {
+        unlinkSync(sidecar);
+      } catch {
+        // Ignore stale WAL sidecar cleanup error
+      }
+    }
+  }
+
+  const reopened = openDatabase(dbPath);
+  options.onRestoredDb?.(reopened);
+
+  return {
+    state: getAutoBackupState(reopened, directory),
+    activeDb: reopened,
   };
 }

@@ -40,6 +40,17 @@ export interface AutoBackupStateDto {
   files: AutoBackupFileDto[];
 }
 
+export interface AuditLogDto {
+  id: number;
+  actorUsername: string;
+  actorRole: string;
+  action: string;
+  entityType: string;
+  entityId: string | null;
+  summary: string;
+  createdAt: string;
+}
+
 export interface SettingsChannels {
   "settings:get": { in: void; out: ShopSettingsDto };
   "settings:save": { in: ShopSettingsDto; out: ShopSettingsDto };
@@ -58,4 +69,9 @@ export interface SettingsChannels {
   "backup:saveAutoConfig": { in: AutoBackupConfigDto; out: AutoBackupStateDto };
   "backup:chooseDirectory": { in: void; out: { canceled: boolean; directory: string | null } };
   "backup:runNow": { in: void; out: AutoBackupStateDto };
+  "backup:restoreAuto": { in: { filename: string }; out: AutoBackupStateDto };
+  "audit:list": {
+    in: { limit?: number; entityType?: string; actor?: string } | void;
+    out: AuditLogDto[];
+  };
 }

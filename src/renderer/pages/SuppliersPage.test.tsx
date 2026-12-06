@@ -269,4 +269,24 @@ describe("SuppliersPage component tests", () => {
       expect(screen.getByText("Invoice history")).toBeInTheDocument();
     });
   });
+
+  it("DASH-7: opens pre-filled New invoice form when navigated with restockProduct and qty params", async () => {
+    render(
+      <MemoryRouter initialEntries={["/suppliers?supplier=1&restockProduct=1&qty=6"]}>
+        <ToastProvider>
+          <Routes>
+            <Route path="/suppliers" element={<SuppliersPage />} />
+          </Routes>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "New invoice" })).toBeInTheDocument();
+    });
+
+    expect(screen.getByDisplayValue("6")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("980.00")).toBeInTheDocument();
+  });
 });
+

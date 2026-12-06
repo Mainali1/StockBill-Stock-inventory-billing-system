@@ -69,11 +69,27 @@ function buildReport(tab: ReportTab, from: string, to: string): ReportDto {
       .sort((a, b) => b.profit - a.profit || b.sales - a.sales)
       .slice(0, 10);
 
+    const rangeExpenses = store.expenses.filter(
+      (e) => e.expenseDate >= from && e.expenseDate <= to,
+    );
+    const expenseByCategory = new Map<string, number>();
+    let operatingExpenses = 0;
+    for (const e of rangeExpenses) {
+      operatingExpenses += e.amount;
+      expenseByCategory.set(e.category, (expenseByCategory.get(e.category) ?? 0) + e.amount);
+    }
+    const expenseBreakdown = Array.from(expenseByCategory.entries())
+      .map(([category, total]) => ({ category, total }))
+      .sort((a, b) => b.total - a.total);
+
     const profitReport: ProfitReportDto = {
       tab: "profit",
       totalSales,
       costOfGoods,
       grossProfit,
+      operatingExpenses,
+      netProfit: grossProfit - operatingExpenses,
+      expenseBreakdown,
       count: rangeSales.length,
       byDay,
       top,

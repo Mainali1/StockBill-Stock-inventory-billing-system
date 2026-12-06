@@ -21,6 +21,7 @@ import { PageFrame } from "../components/PageFrame";
 import { NavBar } from "../components/NavBar";
 import { useSession } from "../session";
 import { paisaToRupeesString, rupeesToPaisa, formatTable } from "../money";
+import { todayDb } from "../dates";
 
 interface SupplierOption {
   id: number;
@@ -37,6 +38,8 @@ interface ProductFormData {
   priceRupees: string;
   quantity: string;
   reorderLevel: string;
+  batchNo: string;
+  expiryDate: string;
 }
 
 const emptyFormData: ProductFormData = {
@@ -48,7 +51,52 @@ const emptyFormData: ProductFormData = {
   priceRupees: "",
   quantity: "0",
   reorderLevel: "0",
+  batchNo: "",
+  expiryDate: "",
 };
+
+function getExpiryState(expiryDate: string | null | undefined, today: string): "EXPIRED" | "EXPIRING_SOON" | null {
+  if (!expiryDate) return null;
+  if (expiryDate <= today) return "EXPIRED";
+  const dt = new Date(`${today}T00:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() + 30);
+  const cutoff = dt.toISOString().slice(0, 10);
+  return expiryDate <= cutoff ? "EXPIRING_SOON" : null;
+}
+
+function encodeBarcodeBars(text: string): number[] {
+  const input = text || "000000";
+  const widths: number[] = [2, 1, 2];
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    for (let b = 0; b < 5; b++) {
+      widths.push(((code >> b) & 1) === 1 ? 2.5 : 1.2);
+    }
+  }
+  widths.push(2, 1, 2);
+  return widths;
+}
+
+function BarcodeSvg({ value }: { value: string }): React.JSX.Element {
+  const bars = encodeBarcodeBars(value);
+  let x = 2;
+  const rects: React.JSX.Element[] = [];
+  bars.forEach((w, idx) => {
+    if (idx % 2 === 0) {
+      rects.push(<rect key={idx} x={x} y={2} width={w} height={32} fill="#111" />);
+    }
+    x += w + 1;
+  });
+  return (
+    <svg
+      viewBox={`0 0 ${Math.max(80, x + 2)} 36`}
+      style={{ width: "100%", height: "34px", display: "block" }}
+      aria-label={`Barcode ${value}`}
+    >
+      {rects}
+    </svg>
+  );
+}
 
 export function InventoryPage(): React.JSX.Element {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -68,6 +116,7 @@ export function InventoryPage(): React.JSX.Element {
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [lowOnly, setLowOnly] = useState(false);
+  const [expiringOnly, setExpiringOnly] = useState(false);
 
   const [selectedProduct, setSelectedProduct] = useState<ProductDto | null>(null);
   const [isNew, setIsNew] = useState(false);
@@ -94,6 +143,10 @@ export function InventoryPage(): React.JSX.Element {
   const [csvOpen, setCsvOpen] = useState(false);
   const [csvText, setCsvText] = useState("");
   const [csvError, setCsvError] = useState<string | null>(null);
+
+  // Printable barcode label modal
+  const [labelsOpen, setLabelsOpen] = useState(false);
+  const [labelCounts, setLabelCounts] = useState<Record<number, number>>({});
 
   // Debounce search 200ms
   const searchTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -134,6 +187,7 @@ export function InventoryPage(): React.JSX.Element {
         search: debouncedSearch,
         category: selectedCategory,
         lowOnly,
+        ...(expiringOnly ? { expiringOnly: true } : {}),
       });
       setProducts(list);
     } catch (err: unknown) {
@@ -142,7 +196,7 @@ export function InventoryPage(): React.JSX.Element {
     } finally {
       setLoading(false);
     }
-  }, [debouncedSearch, selectedCategory, lowOnly]);
+  }, [debouncedSearch, selectedCategory, lowOnly, expiringOnly]);
 
   useEffect(() => {
     loadCategories();
@@ -208,11 +262,26 @@ export function InventoryPage(): React.JSX.Element {
           priceRupees: paisaToRupeesString(prod.price),
           quantity: String(prod.quantity),
           reorderLevel: String(prod.reorderLevel),
+          batchNo: prod.batchNo ?? "",
+          expiryDate: prod.expiryDate ?? "",
         });
       }
     },
     [categories, selectedCategory]
   );
+
+  useEffect(() => {
+    if (!adjustOpen && !csvOpen && !labelsOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      if (adjustOpen) setAdjustOpen(false);
+      if (csvOpen) setCsvOpen(false);
+      if (labelsOpen) setLabelsOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [adjustOpen, csvOpen, labelsOpen]);
 
   // Handle URL query parameter ?product=<id>
   useEffect(() => {
@@ -324,6 +393,8 @@ export function InventoryPage(): React.JSX.Element {
       price: pricePaisa,
       quantity: qty,
       reorderLevel: reorder,
+      batchNo: formData.batchNo.trim() ? formData.batchNo.trim() : null,
+      expiryDate: formData.expiryDate.trim() ? formData.expiryDate.trim() : null,
     };
 
     try {
@@ -446,26 +517,70 @@ export function InventoryPage(): React.JSX.Element {
     }
   };
 
+  const handleOpenLabels = () => {
+    const initial: Record<number, number> = {};
+    if (selectedProduct) {
+      initial[selectedProduct.id] = 4;
+    } else {
+      for (const p of products.slice(0, 6)) {
+        initial[p.id] = 2;
+      }
+    }
+    setLabelCounts(initial);
+    setLabelsOpen(true);
+  };
+
+  const handlePrintLabels = () => {
+    const prevTitle = document.title;
+    document.title = "StockBill-Labels";
+    document.body.classList.add("printing-labels");
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      document.body.classList.remove("printing-labels");
+      document.title = prevTitle;
+      window.removeEventListener("afterprint", cleanup);
+    };
+    window.addEventListener("afterprint", cleanup);
+    window.print();
+    setTimeout(cleanup, 400);
+  };
+
+  const today = todayDb();
+
   const columns: Column<ProductDto>[] = [
     {
       header: "Product",
-      render: (p) => (
-        <div>
-          <span style={{ fontWeight: 600 }}>{p.name}</span>
-          {p.code && (
-            <span
-              style={{
-                marginLeft: "var(--space-2)",
-                fontFamily: "var(--font-mono)",
-                color: "var(--ink-soft)",
-                fontSize: "var(--text-xs)",
-              }}
-            >
-              [{p.code}]
-            </span>
-          )}
-        </div>
-      ),
+      render: (p) => {
+        const expState = getExpiryState(p.expiryDate, today);
+        return (
+          <div>
+            <span style={{ fontWeight: 600 }}>{p.name}</span>
+            {p.code && (
+              <span
+                style={{
+                  marginLeft: "var(--space-2)",
+                  fontFamily: "var(--font-mono)",
+                  color: "var(--ink-soft)",
+                  fontSize: "var(--text-xs)",
+                }}
+              >
+                [{p.code}]
+              </span>
+            )}
+            {(p.batchNo || p.expiryDate) && (
+              <div style={{ fontSize: "var(--text-xs)", color: expState === "EXPIRED" ? "var(--red)" : "var(--ink-soft)", fontFamily: "var(--font-mono)" }}>
+                {p.batchNo ? `Batch ${p.batchNo}` : ""}
+                {p.batchNo && p.expiryDate ? " · " : ""}
+                {p.expiryDate ? `Exp ${p.expiryDate}` : ""}
+                {expState === "EXPIRED" && " · EXPIRED"}
+                {expState === "EXPIRING_SOON" && " · EXPIRING SOON"}
+              </div>
+            )}
+          </div>
+        );
+      },
     },
     {
       header: "Category",
@@ -548,27 +663,37 @@ export function InventoryPage(): React.JSX.Element {
               : "Stock availability and selling prices (read-only)"
           }
           right={
-            isOwner ? (
-              <div style={{ display: "flex", gap: "var(--space-2)" }}>
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    setCsvError(null);
-                    setCsvOpen(true);
-                  }}
-                  style={{ minHeight: "40px" }}
-                >
-                  Import CSV
-                </Button>
-                <Button
-                  variant="primary"
-                  onClick={() => requestSelectProduct(null, true)}
-                  style={{ minHeight: "40px" }}
-                >
-                  Add product
-                </Button>
-              </div>
-            ) : undefined
+            <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
+              <Button
+                variant="secondary"
+                onClick={handleOpenLabels}
+                disabled={products.length === 0}
+                style={{ minHeight: "40px" }}
+              >
+                Print labels
+              </Button>
+              {isOwner && (
+                <>
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      setCsvError(null);
+                      setCsvOpen(true);
+                    }}
+                    style={{ minHeight: "40px" }}
+                  >
+                    Import CSV
+                  </Button>
+                  <Button
+                    variant="primary"
+                    onClick={() => requestSelectProduct(null, true)}
+                    style={{ minHeight: "40px" }}
+                  >
+                    Add product
+                  </Button>
+                </>
+              )}
+            </div>
           }
         />
 
@@ -602,10 +727,11 @@ export function InventoryPage(): React.JSX.Element {
 
               <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
                 <Chip
-                  selected={selectedCategory === null && !lowOnly}
+                  selected={selectedCategory === null && !lowOnly && !expiringOnly}
                   onClick={() => {
                     setSelectedCategory(null);
                     setLowOnly(false);
+                    setExpiringOnly(false);
                   }}
                 >
                   All
@@ -628,6 +754,14 @@ export function InventoryPage(): React.JSX.Element {
                   }}
                 >
                   Low stock only
+                </Chip>
+                <Chip
+                  selected={expiringOnly}
+                  onClick={() => {
+                    setExpiringOnly((prev) => !prev);
+                  }}
+                >
+                  Expiring / expired
                 </Chip>
               </div>
             </div>
@@ -782,6 +916,29 @@ export function InventoryPage(): React.JSX.Element {
                           step="1"
                           value={formData.reorderLevel}
                           onChange={(e) => handleFieldChange("reorderLevel", e.target.value)}
+                        />
+                      </Field>
+                    </div>
+                  </div>
+
+                  <div style={{ display: "flex", gap: "var(--space-3)" }}>
+                    <div style={{ flex: 1 }}>
+                      <Field label="Batch no. (optional)" error={fieldErrors["batchNo"]}>
+                        <TextInput
+                          mono
+                          value={formData.batchNo}
+                          onChange={(e) => handleFieldChange("batchNo", e.target.value)}
+                          placeholder="e.g. B-2611"
+                        />
+                      </Field>
+                    </div>
+                    <div style={{ flex: 1 }}>
+                      <Field label="Expiry date (optional)" error={fieldErrors["expiryDate"]}>
+                        <TextInput
+                          mono
+                          type="date"
+                          value={formData.expiryDate}
+                          onChange={(e) => handleFieldChange("expiryDate", e.target.value)}
                         />
                       </Field>
                     </div>
@@ -1101,6 +1258,164 @@ export function InventoryPage(): React.JSX.Element {
             </form>
           </div>
         )}
+        {/* Printable Barcode & Price Labels Sheet Modal */}
+        {labelsOpen && (() => {
+          const labelsToPrint: ProductDto[] = [];
+          for (const p of products) {
+            const count = labelCounts[p.id] ?? 0;
+            for (let i = 0; i < count; i++) {
+              labelsToPrint.push(p);
+            }
+          }
+
+          return (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="barcode-labels-title"
+              className="print-modal-backdrop"
+              style={{
+                position: "fixed",
+                inset: 0,
+                background: "rgba(59, 42, 26, 0.45)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: "var(--space-6)",
+                zIndex: 1000,
+              }}
+              onClick={() => setLabelsOpen(false)}
+            >
+              <div
+                className="print-sheet"
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  width: "800px",
+                  maxWidth: "96vw",
+                  maxHeight: "92vh",
+                  overflowY: "auto",
+                  background: "var(--paper-hi)",
+                  border: "var(--border-thick) solid var(--ink)",
+                  boxShadow: "var(--shadow-frame)",
+                  padding: "var(--space-6)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "var(--space-4)",
+                }}
+              >
+                <div className="no-print" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "var(--border-thin) solid var(--ink)", paddingBottom: "var(--space-3)" }}>
+                  <div>
+                    <h3 id="barcode-labels-title" style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "var(--text-xl)" }}>
+                      Barcode &amp; Price Labels (A4 Sheet)
+                    </h3>
+                    <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                      Choose label copies per product and print onto sticker sheets ({labelsToPrint.length} labels queued)
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                    <Button type="button" variant="secondary" onClick={() => setLabelsOpen(false)}>
+                      Close
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      disabled={labelsToPrint.length === 0}
+                      onClick={handlePrintLabels}
+                    >
+                      Print labels sheet
+                    </Button>
+                  </div>
+                </div>
+
+                <div
+                  className="no-print"
+                  style={{
+                    maxHeight: "180px",
+                    overflowY: "auto",
+                    border: "var(--border-thin) solid var(--rule)",
+                    background: "var(--paper)",
+                    padding: "var(--space-2)",
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))",
+                    gap: "var(--space-2)",
+                  }}
+                >
+                  {products.map((p) => (
+                    <div key={p.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", fontSize: "var(--text-xs)" }}>
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {p.name}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={40}
+                        aria-label={`Label copies for ${p.name}`}
+                        value={labelCounts[p.id] ?? 0}
+                        onChange={(e) => {
+                          const qty = Math.max(0, Math.min(40, parseInt(e.target.value, 10) || 0));
+                          setLabelCounts((prev) => ({ ...prev, [p.id]: qty }));
+                        }}
+                        style={{
+                          width: "52px",
+                          height: "28px",
+                          textAlign: "right",
+                          border: "var(--border-thin) solid var(--ink)",
+                          background: "var(--paper-hi)",
+                          fontFamily: "var(--font-mono)",
+                        }}
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                {labelsToPrint.length === 0 ? (
+                  <div style={{ textAlign: "center", padding: "var(--space-6)", color: "var(--ink-soft)", fontSize: "var(--text-sm)" }}>
+                    Set label count &gt; 0 on any product above to preview and print.
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(3, 1fr)",
+                      gap: "10px",
+                    }}
+                  >
+                    {labelsToPrint.map((p, idx) => {
+                      const barcodeVal = p.code || `SB-${String(p.id).padStart(4, "0")}`;
+                      return (
+                        <div
+                          key={`${p.id}-${idx}`}
+                          style={{
+                            border: "1px solid #000",
+                            padding: "8px 10px",
+                            background: "#fff",
+                            color: "#000",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: "4px",
+                            breakInside: "avoid",
+                          }}
+                        >
+                          <div style={{ fontWeight: 700, fontSize: "12px", lineHeight: 1.2 }}>{p.name}</div>
+                          <BarcodeSvg value={barcodeVal} />
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", fontFamily: "var(--font-mono)", fontSize: "11px" }}>
+                            <span>{barcodeVal}</span>
+                            <strong style={{ fontSize: "13px" }}>Rs. {formatTable(p.price)}</strong>
+                          </div>
+                          {(p.batchNo || p.expiryDate) && (
+                            <div style={{ fontSize: "10px", fontFamily: "var(--font-mono)", color: "#444" }}>
+                              {p.batchNo ? `B:${p.batchNo}` : ""} {p.expiryDate ? `Exp:${p.expiryDate}` : ""}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </PageFrame>
     </>
   );

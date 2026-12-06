@@ -14,9 +14,13 @@ export interface HandlerContext {
 
 let database: BetterSqlite3.Database | null = null;
 
-/** The registered database, set once by `registerAllHandlers`. */
+/** The registered database, set once by `registerAllHandlers` or updated on restore. */
 export function setDatabase(db: BetterSqlite3.Database): void {
   database = db;
+}
+
+export function getDatabase(): BetterSqlite3.Database | null {
+  return database;
 }
 
 const registeredChannels = new Set<string>();

@@ -16,6 +16,20 @@ import { Panel } from "../components/Panel";
 import { Stamp } from "../components/Stamp";
 import { useToast } from "../components/Toast";
 import { formatCard, formatTable, rupeesToPaisa } from "../money";
+import { todayDb } from "../dates";
+
+function getDaysBetween(fromDate: string, toDate: string): number {
+  const start = new Date(`${fromDate.slice(0, 10)}T00:00:00Z`).getTime();
+  const end = new Date(`${toDate.slice(0, 10)}T00:00:00Z`).getTime();
+  if (Number.isNaN(start) || Number.isNaN(end)) return 0;
+  return Math.max(0, Math.floor((end - start) / 86_400_000));
+}
+
+function getAgingBucket(days: number): { label: string; color: string } {
+  if (days > 30) return { label: `Overdue ${days}d (30+d)`, color: "var(--red)" };
+  if (days >= 16) return { label: `Overdue ${days}d (16-30d)`, color: "var(--red)" };
+  return { label: `${days}d (0-15d)`, color: "var(--ink-soft)" };
+}
 
 interface CustomerFormState {
   id?: number;
@@ -54,6 +68,11 @@ export function CustomersPage(): React.JSX.Element {
   const [payError, setPayError] = useState<string | null>(null);
 
   const [deleteOpen, setDeleteOpen] = useState(false);
+
+  // Account Statement Modal
+  const [statementOpen, setStatementOpen] = useState(false);
+  const [statementFrom, setStatementFrom] = useState(() => `${todayDb().slice(0, 7)}-01`);
+  const [statementTo, setStatementTo] = useState(() => todayDb());
 
   const searchTimerRef = useRef<NodeJS.Timeout | null>(null);
   const handleSearchChange = (val: string) => {
@@ -184,16 +203,34 @@ export function CustomersPage(): React.JSX.Element {
   };
 
   useEffect(() => {
-    if (!paymentOpen) return;
+    if (!paymentOpen && !statementOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        setPaymentOpen(false);
+        if (paymentOpen) setPaymentOpen(false);
+        if (statementOpen) setStatementOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [paymentOpen]);
+  }, [paymentOpen, statementOpen]);
+
+  const handlePrintStatement = () => {
+    const prevTitle = document.title;
+    document.title = `Statement-${detail?.name.replaceAll(/\s+/g, "_") ?? "Customer"}`;
+    document.body.classList.add("printing-statement");
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      document.body.classList.remove("printing-statement");
+      document.title = prevTitle;
+      window.removeEventListener("afterprint", cleanup);
+    };
+    window.addEventListener("afterprint", cleanup);
+    window.print();
+    setTimeout(cleanup, 400);
+  };
 
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -459,6 +496,20 @@ export function CustomersPage(): React.JSX.Element {
                         Receive payment
                       </Button>
                     )}
+                    <Button
+                      variant="secondary"
+                      onClick={() => {
+                        const firstBillDate =
+                          detail.bills.length > 0
+                            ? detail.bills[detail.bills.length - 1]!.soldAt.slice(0, 10)
+                            : `${todayDb().slice(0, 7)}-01`;
+                        setStatementFrom(firstBillDate);
+                        setStatementTo(todayDb());
+                        setStatementOpen(true);
+                      }}
+                    >
+                      Print statement
+                    </Button>
                     <Button variant="secondary" onClick={startEdit}>
                       Edit
                     </Button>
@@ -484,30 +535,51 @@ export function CustomersPage(): React.JSX.Element {
                       <EmptyState title="No bills yet" />
                     ) : (
                       <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                        {detail.bills.map((b) => (
-                          <div
-                            key={b.id}
-                            style={{
-                              display: "flex",
-                              justifyContent: "space-between",
-                              alignItems: "center",
-                              padding: "var(--space-2)",
-                              border: "var(--border-thin) solid var(--rule)",
-                              background: "var(--paper)",
-                              fontSize: "var(--text-xs)",
-                            }}
-                          >
-                            <div>
-                              <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>
-                                {b.billNo} · {b.paymentMethod}
+                        {detail.bills.map((b) => {
+                          const isCreditExposure =
+                            b.paymentMethod === "CREDIT" ||
+                            (b.paymentMethod === "SPLIT" && (b.creditAmount ?? 0) > 0);
+                          const aging =
+                            detail.due > 0 && isCreditExposure
+                              ? getAgingBucket(getDaysBetween(b.soldAt, todayDb()))
+                              : null;
+                          return (
+                            <div
+                              key={b.id}
+                              style={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                padding: "var(--space-2)",
+                                border: "var(--border-thin) solid var(--rule)",
+                                background: "var(--paper)",
+                                fontSize: "var(--text-xs)",
+                              }}
+                            >
+                              <div>
+                                <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>
+                                  {b.billNo} · {b.paymentMethod}
+                                </div>
+                                <div style={{ color: "var(--ink-soft)" }}>{b.soldAt}</div>
+                                {aging && (
+                                  <div style={{ color: aging.color, fontWeight: 700, marginTop: "2px" }}>
+                                    Aging: {aging.label}
+                                  </div>
+                                )}
                               </div>
-                              <div style={{ color: "var(--ink-soft)" }}>{b.soldAt}</div>
+                              <div style={{ textAlign: "right" }}>
+                                <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>
+                                  Rs. {formatTable(b.total)}
+                                </div>
+                                {(b.returnedAmount ?? 0) > 0 && (
+                                  <div style={{ color: "var(--green)", fontFamily: "var(--font-mono)" }}>
+                                    Ret: -Rs. {formatTable(b.returnedAmount ?? 0)}
+                                  </div>
+                                )}
+                              </div>
                             </div>
-                            <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>
-                              Rs. {formatTable(b.total)}
-                            </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -671,6 +743,178 @@ export function CustomersPage(): React.JSX.Element {
           onConfirm={handleDeleteCustomer}
           onCancel={() => setDeleteOpen(false)}
         />
+
+        {/* Printable Customer Account Statement Modal */}
+        {statementOpen && detail && (() => {
+          type LedgerEntry = { date: string; ref: string; kind: string; debit: number; credit: number };
+          const entries: LedgerEntry[] = [];
+          for (const b of detail.bills) {
+            const creditCharge =
+              b.paymentMethod === "CREDIT"
+                ? b.total
+                : b.paymentMethod === "SPLIT"
+                  ? (b.creditAmount ?? 0)
+                  : 0;
+            entries.push({
+              date: b.soldAt.slice(0, 10),
+              ref: b.billNo,
+              kind: `Sale (${b.paymentMethod})`,
+              debit: creditCharge,
+              credit: 0,
+            });
+            for (const ret of b.returns ?? []) {
+              if (ret.refundMethod === "CREDIT_NOTE") {
+                entries.push({
+                  date: ret.returnedAt.slice(0, 10),
+                  ref: ret.returnNo,
+                  kind: `Credit Note (${b.billNo})`,
+                  debit: 0,
+                  credit: ret.totalRefund,
+                });
+              }
+            }
+          }
+          for (const p of detail.payments) {
+            entries.push({
+              date: p.paidAt.slice(0, 10),
+              ref: `PAY-${p.id}`,
+              kind: p.note ? `Payment — ${p.note}` : "Payment received",
+              debit: 0,
+              credit: p.amount,
+            });
+          }
+          entries.sort((a, b) => a.date.localeCompare(b.date));
+
+          const openingBalance = entries
+            .filter((e) => e.date < statementFrom)
+            .reduce((sum, e) => sum + e.debit - e.credit, 0);
+          const periodEntries = entries.filter(
+            (e) => e.date >= statementFrom && e.date <= statementTo,
+          );
+          let running = openingBalance;
+          const periodRows = periodEntries.map((e) => {
+            running += e.debit - e.credit;
+            return { ...e, balance: running };
+          });
+
+          return (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="statement-modal-title"
+              className="print-modal-backdrop"
+              style={{
+                position: "fixed",
+                inset: 0,
+                background: "rgba(59, 42, 26, 0.45)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: "var(--space-6)",
+                zIndex: 1000,
+              }}
+              onClick={() => setStatementOpen(false)}
+            >
+              <div
+                className="print-sheet"
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  width: "760px",
+                  maxWidth: "96vw",
+                  maxHeight: "92vh",
+                  overflowY: "auto",
+                  background: "var(--paper-hi)",
+                  border: "var(--border-thick) solid var(--ink)",
+                  boxShadow: "var(--shadow-frame)",
+                  padding: "var(--space-6)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "var(--space-4)",
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", borderBottom: "var(--border-thick) solid var(--ink)", paddingBottom: "var(--space-3)" }}>
+                  <div>
+                    <h3 id="statement-modal-title" style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "var(--text-xl)" }}>
+                      Customer Khata Account Statement
+                    </h3>
+                    <div style={{ fontSize: "var(--text-sm)", fontWeight: 600 }}>{detail.name}</div>
+                    <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                      {detail.phone ? `Tel: ${detail.phone}` : ""} {detail.address ? `· ${detail.address}` : ""}
+                    </div>
+                  </div>
+                  <div style={{ textAlign: "right", fontSize: "var(--text-xs)", fontFamily: "var(--font-mono)" }}>
+                    <div>Period: {statementFrom} to {statementTo}</div>
+                    <div style={{ marginTop: "4px" }}>Current Balance Due: <strong>{formatCard(detail.due)}</strong></div>
+                  </div>
+                </div>
+
+                <div className="no-print" style={{ display: "flex", gap: "var(--space-3)", alignItems: "flex-end", flexWrap: "wrap" }}>
+                  <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "var(--text-xs)" }}>
+                    <span>From date</span>
+                    <TextInput type="date" value={statementFrom} onChange={(e) => setStatementFrom(e.target.value)} />
+                  </label>
+                  <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "var(--text-xs)" }}>
+                    <span>To date</span>
+                    <TextInput type="date" value={statementTo} onChange={(e) => setStatementTo(e.target.value)} />
+                  </label>
+                  <div style={{ marginLeft: "auto", display: "flex", gap: "var(--space-2)" }}>
+                    <Button type="button" variant="secondary" onClick={() => setStatementOpen(false)}>
+                      Close
+                    </Button>
+                    <Button type="button" variant="primary" onClick={handlePrintStatement}>
+                      Print / Save PDF
+                    </Button>
+                  </div>
+                </div>
+
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-xs)", border: "var(--border-thin) solid var(--ink)" }}>
+                  <thead>
+                    <tr style={{ background: "var(--paper)", borderBottom: "var(--border-thin) solid var(--ink)" }}>
+                      <th style={{ textAlign: "left", padding: "8px" }}>Date</th>
+                      <th style={{ textAlign: "left", padding: "8px" }}>Ref</th>
+                      <th style={{ textAlign: "left", padding: "8px" }}>Particulars</th>
+                      <th style={{ textAlign: "right", padding: "8px" }}>Debit (Rs.)</th>
+                      <th style={{ textAlign: "right", padding: "8px" }}>Credit (Rs.)</th>
+                      <th style={{ textAlign: "right", padding: "8px" }}>Balance (Rs.)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr style={{ borderBottom: "var(--border-thin) solid var(--rule)", fontStyle: "italic" }}>
+                      <td style={{ padding: "6px 8px", fontFamily: "var(--font-mono)" }}>{statementFrom}</td>
+                      <td style={{ padding: "6px 8px" }}>—</td>
+                      <td style={{ padding: "6px 8px" }}>Opening Balance</td>
+                      <td style={{ padding: "6px 8px", textAlign: "right" }}>—</td>
+                      <td style={{ padding: "6px 8px", textAlign: "right" }}>—</td>
+                      <td style={{ padding: "6px 8px", textAlign: "right", fontFamily: "var(--font-mono)", fontWeight: 700 }}>
+                        {formatTable(openingBalance)}
+                      </td>
+                    </tr>
+                    {periodRows.map((row, idx) => (
+                      <tr key={`${row.ref}-${idx}`} style={{ borderBottom: "var(--border-thin) solid var(--rule)" }}>
+                        <td style={{ padding: "6px 8px", fontFamily: "var(--font-mono)" }}>{row.date}</td>
+                        <td style={{ padding: "6px 8px", fontFamily: "var(--font-mono)" }}>{row.ref}</td>
+                        <td style={{ padding: "6px 8px" }}>{row.kind}</td>
+                        <td style={{ padding: "6px 8px", textAlign: "right", fontFamily: "var(--font-mono)" }}>
+                          {row.debit > 0 ? formatTable(row.debit) : "—"}
+                        </td>
+                        <td style={{ padding: "6px 8px", textAlign: "right", fontFamily: "var(--font-mono)", color: "var(--green)" }}>
+                          {row.credit > 0 ? formatTable(row.credit) : "—"}
+                        </td>
+                        <td style={{ padding: "6px 8px", textAlign: "right", fontFamily: "var(--font-mono)", fontWeight: 600 }}>
+                          {formatTable(row.balance)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+
+                <div style={{ display: "flex", justifyContent: "flex-end", fontFamily: "var(--font-mono)", fontWeight: 700, fontSize: "var(--text-base)" }}>
+                  Closing Statement Balance: {formatCard(running)}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </PageFrame>
     </>
   );

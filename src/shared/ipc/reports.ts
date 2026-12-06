@@ -35,6 +35,9 @@ export interface ProfitReportDto {
   totalSales: number;
   costOfGoods: number;
   grossProfit: number;
+  operatingExpenses?: number;
+  netProfit?: number;
+  expenseBreakdown?: { category: string; total: number }[];
   count: number;
   byDay: DayBucketDto[];
   top: { productId: number; name: string; sold: number; sales: number; profit: number }[];
