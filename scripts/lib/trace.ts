@@ -45,6 +45,7 @@ const SCREEN_BY_PREFIX: Record<string, string> = {
   AUD: "Settings",
   UPD: "Settings",
   WIN: "NavBar, Settings",
+  LANG: "Setup, Login, Settings, All screens",
   REL: "None (release pipeline)",
 };
 
@@ -69,6 +70,7 @@ const SCREEN_BY_ID: Record<string, string> = {
   "RBAC-6": "Inventory",
   "RBAC-7": "Reports",
   "WIN-1": "NavBar, Settings",
+  "LANG-1": "Setup, Login, Settings, All screens",
   "REL-4": "Setup, Login",
   "REL-6": "None (repository test)",
 };

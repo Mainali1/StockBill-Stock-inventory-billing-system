@@ -55,6 +55,11 @@ export function App() {
       .then((result) => {
         if (!cancelled) {
           setStatus(result);
+          if (result.language === "en" || result.language === "ne") {
+            window.dispatchEvent(
+              new CustomEvent("stockbill:language-changed", { detail: result.language }),
+            );
+          }
         }
       })
       .catch(() => {

@@ -6,6 +6,7 @@ import { setSession, clearSession, getSessionRole } from "../session";
 import * as settingsRepo from "../db/repositories/settings";
 import * as usersRepo from "../db/repositories/users";
 import { nowDbDateTime } from "../domain/dates";
+import { getSavedLanguage, saveLanguage } from "../domain/language";
 
 const setupInputSchema = z
   .object({
@@ -13,6 +14,7 @@ const setupInputSchema = z
     username: z.string().trim().min(1, "Username is required."),
     password: z.string().min(8, "Password must be at least 8 characters."),
     confirmPassword: z.string().min(1, "Confirm password is required."),
+    language: z.enum(["en", "ne"]).optional(),
   })
   .refine((data) => data.password === data.confirmPassword, {
     message: "Passwords do not match.",
@@ -43,12 +45,14 @@ export function register(): void {
     const hasUser = usersRepo.count(ctx.db) > 0;
     const shopName = settingsRepo.get(ctx.db, "shop_name");
     const signedIn = ctx.session !== null;
+    const language = getSavedLanguage(ctx.db);
     return {
       hasUser,
       signedIn,
       username: ctx.session?.username ?? null,
       shopName: shopName ?? null,
       role: ctx.session ? getSessionRole(ctx.session) : undefined,
+      language,
     };
   });
 
@@ -63,6 +67,9 @@ export function register(): void {
     let userId = 0;
     ctx.db.transaction(() => {
       settingsRepo.set(ctx.db, "shop_name", input.shopName);
+      if (input.language) {
+        saveLanguage(ctx.db, input.language);
+      }
       userId = usersRepo.insert(ctx.db, {
         username: input.username,
         passwordHash,

@@ -9,7 +9,7 @@ All money columns are INTEGER paisa. All `*_at`/`*_date` text columns follow the
 | Table | Columns and constraints |
 |---|---|
 | `users` | id PK, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'owner' CHECK(role IN ('owner', 'cashier')), active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)), created_at TEXT NOT NULL |
-| `settings` | key TEXT PK, value TEXT NOT NULL. Keys include `shop_name`, `low_stock_threshold`, `window_mode`, backup schedule/directory settings, and GitHub Releases updater settings |
+| `settings` | key TEXT PK, value TEXT NOT NULL. Keys include `shop_name`, `low_stock_threshold`, `window_mode`, `app_language`, backup schedule/directory settings, and GitHub Releases updater settings |
 | `suppliers` | id PK, name TEXT UNIQUE NOT NULL, contact_name TEXT, phone TEXT, address TEXT, supplies TEXT, archived INTEGER NOT NULL DEFAULT 0 |
 | `products` | id PK, name TEXT NOT NULL, code TEXT UNIQUE NULL, category TEXT NOT NULL, supplier_id INTEGER NULL FK suppliers, cost INTEGER NOT NULL CHECK(cost>=0), price INTEGER NOT NULL CHECK(price>=0), quantity INTEGER NOT NULL CHECK(quantity>=0), reorder_level INTEGER NOT NULL CHECK(reorder_level>=0), batch_no TEXT NULL, expiry_date TEXT NULL, unit TEXT NOT NULL DEFAULT 'pcs', archived INTEGER NOT NULL DEFAULT 0 |
 | `supplier_products` | supplier_id INTEGER NOT NULL FK suppliers ON DELETE CASCADE, product_id INTEGER NOT NULL FK products ON DELETE CASCADE, PRIMARY KEY (supplier_id, product_id) |
@@ -138,6 +138,9 @@ Derived values (never stored): product status, supplier due, customer Khata due 
 
 ### Window & Display Mode
 - **WIN-1** Support switching between Windowed, Bordered maximized, and Borderless fullscreen (`F11`) display modes via `NavBar`, `Settings`, and authenticated main-process IPC (`window:getMode`, `window:setMode`), persisting the selection in `settings`.
+
+### Language & Localization
+- **LANG-1** Support switching the interface language between English (`en`) and Nepali (`ne`) on the startup Setup and Login cards and in Settings, translating all screen labels, navigation, dialogs, and validation messages contextually while persisting `app_language` in `settings` via `language:get` and `language:set`.
 
 ## 3. Screens and visual language
 

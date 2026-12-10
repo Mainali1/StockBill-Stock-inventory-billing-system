@@ -4,36 +4,38 @@ import type { UserRole } from "@shared/ipc/auth";
 import type { WindowMode } from "@shared/ipc/settings";
 import type { UpdateStateDto } from "@shared/ipc/updater";
 import { call } from "../api";
+import { useTranslation, type TranslationKey } from "../i18n";
 import { useSession } from "../session";
 
-const DESK_CLERK_LINKS = [
-  { to: "/", label: "Dashboard", end: true },
-  { to: "/sales", label: "Sales", end: false },
-  { to: "/inventory", label: "Inventory", end: false },
-  { to: "/customers", label: "Customers", end: false },
-  { to: "/reports", label: "Reports", end: false },
+const DESK_CLERK_LINKS: { to: string; key: TranslationKey; end: boolean }[] = [
+  { to: "/", key: "nav.dashboard", end: true },
+  { to: "/sales", key: "nav.sales", end: false },
+  { to: "/inventory", key: "nav.inventory", end: false },
+  { to: "/customers", key: "nav.customers", end: false },
+  { to: "/reports", key: "nav.reports", end: false },
 ];
 
-const OWNER_LINKS = [
-  { to: "/", label: "Dashboard", end: true },
-  { to: "/sales", label: "Sales", end: false },
-  { to: "/inventory", label: "Inventory", end: false },
-  { to: "/customers", label: "Customers", end: false },
-  { to: "/suppliers", label: "Suppliers", end: false },
-  { to: "/reports", label: "Reports", end: false },
-  { to: "/settings", label: "Settings", end: false },
+const OWNER_LINKS: { to: string; key: TranslationKey; end: boolean }[] = [
+  { to: "/", key: "nav.dashboard", end: true },
+  { to: "/sales", key: "nav.sales", end: false },
+  { to: "/inventory", key: "nav.inventory", end: false },
+  { to: "/customers", key: "nav.customers", end: false },
+  { to: "/suppliers", key: "nav.suppliers", end: false },
+  { to: "/reports", key: "nav.reports", end: false },
+  { to: "/settings", key: "nav.settings", end: false },
 ];
 
-const WINDOW_MODES: { mode: WindowMode; label: string; title: string }[] = [
-  { mode: "windowed", label: "Windowed", title: "Standard resizable window" },
-  { mode: "bordered", label: "Bordered", title: "Maximized window with title bar and borders" },
-  { mode: "borderless", label: "Borderless", title: "Borderless fullscreen (F11)" },
+const WINDOW_MODES: { mode: WindowMode; labelKey: TranslationKey; titleKey: TranslationKey }[] = [
+  { mode: "windowed", labelKey: "nav.windowed", titleKey: "nav.windowedTitle" },
+  { mode: "bordered", labelKey: "nav.bordered", titleKey: "nav.borderedTitle" },
+  { mode: "borderless", labelKey: "nav.borderless", titleKey: "nav.borderlessTitle" },
 ];
 
 /** Top navigation bar: wordmark, role-scoped section links, alert badge, screen mode, username, and Sign out. */
 export function NavBar() {
   const navigate = useNavigate();
   const session = useSession();
+  const { t } = useTranslation();
   const [username, setUsername] = useState<string | null>(session?.username ?? null);
   const [role, setRole] = useState<UserRole>(session?.role ?? "owner");
   const [updateNotice, setUpdateNotice] = useState<UpdateStateDto | null>(null);
@@ -173,12 +175,12 @@ export function NavBar() {
   }
 
   const links = role === "cashier" ? DESK_CLERK_LINKS : OWNER_LINKS;
-  const roleLabel = role === "cashier" ? "Desk Clerk" : "Owner";
+  const roleLabel = role === "cashier" ? t("nav.deskClerk") : t("nav.owner");
 
   return (
     <>
       <nav className="navbar no-print">
-        <span className="navbar__wordmark">StockBill</span>
+        <span className="navbar__wordmark">{t("app.name")}</span>
         <ul className="navbar__links">
           {links.map((link) => (
             <li key={link.to} className="navbar__item">
@@ -189,14 +191,14 @@ export function NavBar() {
                   isActive ? "navbar__link navbar__link--active" : "navbar__link"
                 }
               >
-                {link.label}
+                {t(link.key)}
               </NavLink>
               {link.to === "/inventory" && stockAlertCount > 0 && (
                 <Link
                   to="/inventory?filter=alerts"
                   className="navbar__badge"
-                  aria-label={`${stockAlertCount} inventory stock alerts`}
-                  title={`${stockAlertCount} items need attention or restocking`}
+                  aria-label={t("nav.alertsLabel", { count: stockAlertCount })}
+                  title={t("nav.alertsTitle", { count: stockAlertCount })}
                 >
                   {stockAlertCount}
                 </Link>
@@ -205,12 +207,12 @@ export function NavBar() {
           ))}
         </ul>
         <div className="navbar__account">
-          <div className="navbar__window-modes" role="group" aria-label="Window display mode">
+          <div className="navbar__window-modes" role="group" aria-label={t("nav.windowGroup")}>
             {WINDOW_MODES.map((opt) => (
               <button
                 key={opt.mode}
                 type="button"
-                title={opt.title}
+                title={t(opt.titleKey)}
                 aria-pressed={windowMode === opt.mode}
                 className={
                   windowMode === opt.mode
@@ -219,7 +221,7 @@ export function NavBar() {
                 }
                 onClick={() => void handleChangeWindowMode(opt.mode)}
               >
-                {opt.label}
+                {t(opt.labelKey)}
               </button>
             ))}
           </div>
@@ -227,7 +229,7 @@ export function NavBar() {
             {username ? `${username} · ${roleLabel}` : ""}
           </span>
           <button type="button" className="navbar__signout" onClick={handleSignOut}>
-            Sign out
+            {t("nav.signOut")}
           </button>
         </div>
       </nav>
@@ -249,8 +251,8 @@ export function NavBar() {
           <span>
             <strong>
               {updateNotice.status === "DOWNLOADED"
-                ? `Update v${updateNotice.latestVersion} is downloaded and ready to install.`
-                : `New StockBill update v${updateNotice.latestVersion} is available on GitHub.`}
+                ? t("nav.updateReady", { version: updateNotice.latestVersion ?? "" })
+                : t("nav.updateAvailable", { version: updateNotice.latestVersion ?? "" })}
             </strong>
           </span>
           <Link
@@ -264,7 +266,7 @@ export function NavBar() {
               alignItems: "center",
             }}
           >
-            Open update settings
+            {t("nav.openUpdates")}
           </Link>
         </div>
       )}

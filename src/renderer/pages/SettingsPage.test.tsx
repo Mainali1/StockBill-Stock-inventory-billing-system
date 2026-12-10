@@ -5,6 +5,7 @@ import type { ChannelName, IpcChannels } from "@shared/ipc";
 import type { AutoBackupStateDto } from "@shared/ipc/settings";
 import * as api from "../api";
 import { ToastProvider } from "../components/Toast";
+import { LanguageProvider } from "../i18n";
 import { SettingsPage } from "./SettingsPage";
 
 describe("SettingsPage automated SQLite backup UI", () => {
@@ -144,6 +145,13 @@ describe("SettingsPage automated SQLite backup UI", () => {
         }
         if (channel === "staff:resetPassword") {
           return Promise.resolve({ updated: true } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "language:get") {
+          return Promise.resolve({ language: "en" } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "language:set") {
+          const input = payload as { language: "en" | "ne" };
+          return Promise.resolve({ language: input.language } as unknown as IpcChannels[C]["out"]);
         }
         return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
       }) as typeof api.call,
@@ -317,6 +325,35 @@ describe("SettingsPage automated SQLite backup UI", () => {
         "aria-pressed",
         "true",
       );
+    });
+  });
+
+  it("LANG-1: switches interface language between English and Nepali in Settings", async () => {
+    render(
+      <LanguageProvider initialLanguage="en">
+        <MemoryRouter>
+          <ToastProvider>
+            <SettingsPage />
+          </ToastProvider>
+        </MemoryRouter>
+      </LanguageProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Language & region")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { level: 1, name: "Settings & Backup" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /नेपाली \(Nepali\)/i }));
+    await waitFor(() => {
+      expect(api.call).toHaveBeenCalledWith("language:set", { language: "ne" });
+      expect(screen.getByRole("heading", { level: 1, name: "सेटिङ तथा जगेडा" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^English/i }));
+    await waitFor(() => {
+      expect(api.call).toHaveBeenCalledWith("language:set", { language: "en" });
+      expect(screen.getByRole("heading", { level: 1, name: "Settings & Backup" })).toBeInTheDocument();
     });
   });
 });

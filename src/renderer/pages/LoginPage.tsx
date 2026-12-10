@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from "react";
 import type { UserRole } from "@shared/ipc/auth";
 import { call, ApiCallError } from "../api";
+import { LanguagePicker } from "../components/LanguagePicker";
+import { useTranslation } from "../i18n";
 
 interface LoginPageProps {
   version: string;
@@ -9,6 +11,7 @@ interface LoginPageProps {
 }
 
 export function LoginPage({ version, shopName, onSuccess }: LoginPageProps): JSX.Element {
+  const { t } = useTranslation();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -50,8 +53,8 @@ export function LoginPage({ version, shopName, onSuccess }: LoginPageProps): JSX
       onSuccess(data);
     } catch (err) {
       setIsSubmitting(false);
-      const msg = err instanceof ApiCallError ? err.message : "Invalid username or password.";
-      setError(msg);
+      const msg = err instanceof ApiCallError ? err.message : t("login.invalidError");
+      setError(msg === "Invalid username or password." ? t("login.invalidError") : msg);
 
       const match = msg.match(/Locked out for (\d+) seconds/i);
       if (match && match[1]) {
@@ -85,27 +88,41 @@ export function LoginPage({ version, shopName, onSuccess }: LoginPageProps): JSX
           boxSizing: "border-box",
         }}
       >
-        <div style={{ borderBottom: "var(--border-thin) solid var(--ink)", paddingBottom: "14px" }}>
-          <div
-            style={{
-              fontFamily: "var(--font-display)",
-              fontSize: "32px",
-              fontWeight: 700,
-              color: "var(--ink)",
-              lineHeight: 1.1,
-            }}
-          >
-            StockBill
+        <div
+          style={{
+            borderBottom: "var(--border-thin) solid var(--ink)",
+            paddingBottom: "14px",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "flex-start",
+            gap: "12px",
+          }}
+        >
+          <div>
+            <div
+              style={{
+                fontFamily: "var(--font-display)",
+                fontSize: "32px",
+                fontWeight: 700,
+                color: "var(--ink)",
+                lineHeight: 1.1,
+              }}
+            >
+              {t("app.name")}
+            </div>
+            <div
+              style={{
+                fontSize: "13px",
+                color: "var(--ink-soft)",
+                marginTop: "4px",
+              }}
+            >
+              {shopName
+                ? t("login.subtitleShop", { shopName })
+                : t("login.subtitleFallback")}
+            </div>
           </div>
-          <div
-            style={{
-              fontSize: "13px",
-              color: "var(--ink-soft)",
-              marginTop: "4px",
-            }}
-          >
-            {shopName ? `${shopName} · Stock keeping` : "Stock keeping"}
-          </div>
+          <LanguagePicker />
         </div>
 
         <div>
@@ -119,10 +136,10 @@ export function LoginPage({ version, shopName, onSuccess }: LoginPageProps): JSX
               marginTop: 0,
             }}
           >
-            Login
+            {t("login.heading")}
           </h1>
           <div style={{ fontSize: "13px", color: "var(--ink-soft)" }}>
-            Open the books with your login.
+            {t("login.subtitle")}
           </div>
         </div>
 
@@ -139,7 +156,7 @@ export function LoginPage({ version, shopName, onSuccess }: LoginPageProps): JSX
             }}
           >
             {lockoutRemaining && lockoutRemaining > 0
-              ? `Too many failed attempts. Locked out for ${lockoutRemaining} seconds.`
+              ? t("login.lockoutError", { seconds: lockoutRemaining })
               : error}
           </div>
         )}
@@ -158,7 +175,7 @@ export function LoginPage({ version, shopName, onSuccess }: LoginPageProps): JSX
                 marginBottom: "6px",
               }}
             >
-              Username
+              {t("login.username")}
             </label>
             <input
               id="username"
@@ -194,7 +211,7 @@ export function LoginPage({ version, shopName, onSuccess }: LoginPageProps): JSX
                 marginBottom: "6px",
               }}
             >
-              Password
+              {t("login.password")}
             </label>
             <div style={{ display: "flex", width: "100%" }}>
               <input
@@ -232,7 +249,7 @@ export function LoginPage({ version, shopName, onSuccess }: LoginPageProps): JSX
                   cursor: "pointer",
                 }}
               >
-                {showPassword ? "Hide" : "Show"}
+                {showPassword ? t("common.hide") : t("common.show")}
               </button>
             </div>
           </div>
@@ -256,10 +273,10 @@ export function LoginPage({ version, shopName, onSuccess }: LoginPageProps): JSX
             }}
           >
             {isSubmitting
-              ? "Signing in..."
+              ? t("login.submitting")
               : lockoutRemaining !== null && lockoutRemaining > 0
-                ? `Locked (${lockoutRemaining}s)`
-                : "Sign in"}
+                ? t("login.locked", { seconds: lockoutRemaining })
+                : t("login.submit")}
           </button>
         </form>
 
@@ -272,7 +289,7 @@ export function LoginPage({ version, shopName, onSuccess }: LoginPageProps): JSX
             marginTop: "10px",
           }}
         >
-          Version {version}
+          {t("common.version", { version })}
         </div>
       </div>
     </div>

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import type { UserRole } from "@shared/ipc/auth";
 import type {
+  AppLanguage,
   AuditLogDto,
   AutoBackupSchedule,
   AutoBackupStateDto,
@@ -19,9 +20,11 @@ import { PageHeader } from "../components/PageHeader";
 import { Panel } from "../components/Panel";
 import { Stamp } from "../components/Stamp";
 import { useToast } from "../components/Toast";
+import { useTranslation } from "../i18n";
 
 export function SettingsPage(): React.JSX.Element {
   const { success, error: toastError } = useToast();
+  const { language, setLanguage, t } = useTranslation();
 
   const [role, setRole] = useState<UserRole>("owner");
   const [currentUsername, setCurrentUsername] = useState<string | null>(null);
@@ -474,10 +477,10 @@ export function SettingsPage(): React.JSX.Element {
       window.dispatchEvent(new CustomEvent("stockbill:window-mode", { detail: applied }));
       const label =
         applied === "borderless"
-          ? "Borderless screen"
+          ? t("set.winBorderlessTitle")
           : applied === "bordered"
-            ? "Bordered maximized window"
-            : "Windowed screen";
+            ? t("set.winBorderedTitle")
+            : t("set.winWindowedTitle");
       success(`Display mode set to ${label}.`);
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Could not change window mode.");
@@ -486,25 +489,114 @@ export function SettingsPage(): React.JSX.Element {
     }
   };
 
+  const [savingLanguage, setSavingLanguage] = useState(false);
+
+  const handleSelectLanguage = async (nextLang: AppLanguage) => {
+    setSavingLanguage(true);
+    try {
+      const applied = await setLanguage(nextLang);
+      const label = applied === "ne" ? t("common.nepali") : t("common.english");
+      success(t("set.languageSaved", { lang: label }));
+    } finally {
+      setSavingLanguage(false);
+    }
+  };
+
   return (
     <>
       <NavBar />
       <PageFrame>
         <PageHeader
-          title="Settings & Backup"
-          subtitle="Shop profile, tax configuration, staff roles, and data backup"
+          title={t("set.title")}
+          subtitle={t("set.subtitle")}
         />
 
         {loading ? (
           <Loading />
         ) : role === "cashier" ? (
-          <Panel title="Restricted">
+          <Panel title={t("set.restricted")}>
             <p style={{ margin: 0, color: "var(--ink-soft)" }}>
-              Owner permission is required to edit shop tax settings, manage staff accounts, or restore backups.
+              {t("set.restrictedDesc")}
             </p>
           </Panel>
         ) : (
           <>
+          <div style={{ marginBottom: "var(--space-6)" }}>
+            <Panel title={t("set.languagePanel")}>
+              <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
+                <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                  {t("set.languageHint")}
+                </div>
+                <div
+                  role="group"
+                  aria-label={t("common.chooseLanguage")}
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                    gap: "var(--space-3)",
+                  }}
+                >
+                  {(
+                    [
+                      {
+                        lang: "en" as const,
+                        title: t("set.langEnTitle"),
+                        desc: t("set.langEnDesc"),
+                      },
+                      {
+                        lang: "ne" as const,
+                        title: t("set.langNeTitle"),
+                        desc: t("set.langNeDesc"),
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const active = language === opt.lang;
+                    return (
+                      <button
+                        key={opt.lang}
+                        type="button"
+                        disabled={savingLanguage}
+                        aria-pressed={active}
+                        onClick={() => void handleSelectLanguage(opt.lang)}
+                        style={{
+                          textAlign: "left",
+                          padding: "var(--space-3)",
+                          border: active
+                            ? "var(--border-thick) solid var(--ink)"
+                            : "var(--border-thin) solid var(--rule)",
+                          background: active ? "var(--paper-hi)" : "var(--paper)",
+                          color: "var(--ink)",
+                          cursor: savingLanguage ? "wait" : "pointer",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "var(--space-1)",
+                          minHeight: "72px",
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: "var(--space-2)",
+                          }}
+                        >
+                          <span style={{ fontWeight: 700, fontSize: "var(--text-sm)" }}>
+                            {opt.title}
+                          </span>
+                          {active && <Stamp kind="paid">{t("common.active")}</Stamp>}
+                        </div>
+                        <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                          {opt.desc}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </Panel>
+          </div>
+
           <div
             style={{
               display: "grid",
@@ -514,26 +606,26 @@ export function SettingsPage(): React.JSX.Element {
             }}
           >
             {/* Shop Profile & Tax */}
-            <Panel title="Shop profile, PAN/VAT & receipt">
+            <Panel title={t("set.shopProfilePanel")}>
               <form
                 onSubmit={handleSaveSettings}
                 style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}
               >
-                <Field label="Shop name">
+                <Field label={t("set.shopName")}>
                   <TextInput
                     value={settings.shopName}
                     onChange={(e) => setSettings((s) => ({ ...s, shopName: e.target.value }))}
                     required
                   />
                 </Field>
-                <Field label="Address">
+                <Field label={t("common.address")}>
                   <TextInput
                     value={settings.address}
                     onChange={(e) => setSettings((s) => ({ ...s, address: e.target.value }))}
                   />
                 </Field>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "var(--space-3)" }}>
-                  <Field label="Phone">
+                  <Field label={t("common.phone")}>
                     <TextInput
                       mono
                       value={settings.phone}
@@ -548,7 +640,7 @@ export function SettingsPage(): React.JSX.Element {
                     />
                   </Field>
                 </div>
-                <Field label="Default VAT rate (%)">
+                <Field label={t("set.defaultVat")}>
                   <TextInput
                     mono
                     type="number"
@@ -561,7 +653,7 @@ export function SettingsPage(): React.JSX.Element {
                     }
                   />
                 </Field>
-                <Field label="Receipt footer note">
+                <Field label={t("set.receiptFooter")}>
                   <TextInput
                     value={settings.receiptFooter}
                     onChange={(e) => setSettings((s) => ({ ...s, receiptFooter: e.target.value }))}
@@ -569,7 +661,7 @@ export function SettingsPage(): React.JSX.Element {
                 </Field>
                 <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "var(--space-2)" }}>
                   <Button type="submit" variant="primary" disabled={savingSettings}>
-                    Save settings
+                    {t("set.saveSettings")}
                   </Button>
                 </div>
               </form>
@@ -577,7 +669,7 @@ export function SettingsPage(): React.JSX.Element {
 
             {/* Staff Roles & Backup */}
             <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-6)" }}>
-              <Panel title="Staff accounts & roles">
+              <Panel title={t("set.staffPanel")}>
                 <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-4)" }}>
                   <div
                     style={{
@@ -592,18 +684,18 @@ export function SettingsPage(): React.JSX.Element {
                   >
                     <div>
                       <div style={{ fontWeight: 700, textTransform: "uppercase", marginBottom: "2px" }}>
-                        Owner
+                        {t("set.roleOwner")}
                       </div>
                       <div style={{ color: "var(--ink-soft)" }}>
-                        Full access: profit margins, supplier ledger, inventory edits, staff accounts, backups &amp; updates.
+                        {t("set.roleOwnerDesc")}
                       </div>
                     </div>
                     <div>
                       <div style={{ fontWeight: 700, textTransform: "uppercase", marginBottom: "2px" }}>
-                        Desk Clerk (Cashier)
+                        {t("set.roleClerk")}
                       </div>
                       <div style={{ color: "var(--ink-soft)" }}>
-                        Counter billing, receipts, customer Khata, read-only stock lookup &amp; sales-only reports. Cost/profit &amp; suppliers hidden.
+                        {t("set.roleClerkDesc")}
                       </div>
                     </div>
                   </div>
@@ -639,11 +731,11 @@ export function SettingsPage(): React.JSX.Element {
                               </span>
                               {isSelf && (
                                 <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                                  (Current)
+                                  {t("set.currentUser")}
                                 </span>
                               )}
                               <Stamp kind={u.active ? "paid" : "due"}>
-                                {u.active ? "ACTIVE" : "DISABLED"}
+                                {u.active ? t("common.active") : t("common.disabled")}
                               </Stamp>
                             </div>
                             <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", flexWrap: "wrap" }}>
@@ -655,8 +747,8 @@ export function SettingsPage(): React.JSX.Element {
                                 }
                                 style={{ minHeight: "32px", fontSize: "var(--text-xs)" }}
                               >
-                                <option value="owner">Owner</option>
-                                <option value="cashier">Desk Clerk</option>
+                                <option value="owner">{t("nav.owner")}</option>
+                                <option value="cashier">{t("nav.deskClerk")}</option>
                               </Select>
                               <Button
                                 type="button"
@@ -667,7 +759,7 @@ export function SettingsPage(): React.JSX.Element {
                                 }}
                                 style={{ minHeight: "32px", padding: "0 10px", fontSize: "var(--text-xs)" }}
                               >
-                                {isResetting ? "Cancel" : "Reset password"}
+                                {isResetting ? t("common.cancel") : t("set.resetPassword")}
                               </Button>
                               <Button
                                 type="button"
@@ -675,7 +767,7 @@ export function SettingsPage(): React.JSX.Element {
                                 onClick={() => void handleToggleStaff(u.id)}
                                 style={{ minHeight: "32px", padding: "0 10px", fontSize: "var(--text-xs)" }}
                               >
-                                {u.active ? "Disable" : "Enable"}
+                                {u.active ? t("common.disable") : t("common.enable")}
                               </Button>
                             </div>
                           </div>
@@ -694,7 +786,7 @@ export function SettingsPage(): React.JSX.Element {
                               <TextInput
                                 type="password"
                                 aria-label={`New password for ${u.username}`}
-                                placeholder="New password (min 8 chars)"
+                                placeholder={t("set.newPassPlaceholder")}
                                 value={resetPasswordValue}
                                 onChange={(e) => setResetPasswordValue(e.target.value)}
                                 style={{ flex: 1, minHeight: "32px" }}
@@ -705,7 +797,7 @@ export function SettingsPage(): React.JSX.Element {
                                 disabled={savingPasswordReset}
                                 style={{ minHeight: "32px", padding: "0 12px", fontSize: "var(--text-xs)" }}
                               >
-                                {savingPasswordReset ? "Saving..." : "Save password"}
+                                {savingPasswordReset ? t("set.saving") : t("set.savePassword")}
                               </Button>
                             </form>
                           )}
@@ -732,7 +824,7 @@ export function SettingsPage(): React.JSX.Element {
                         color: "var(--ink-soft)",
                       }}
                     >
-                      Add staff account
+                      {t("set.addStaff")}
                     </div>
                     {staffError && (
                       <div
@@ -749,13 +841,13 @@ export function SettingsPage(): React.JSX.Element {
                     )}
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 140px", gap: "var(--space-2)" }}>
                       <TextInput
-                        placeholder="Username"
+                        placeholder={t("set.usernamePlaceholder")}
                         value={newUsername}
                         onChange={(e) => setNewUsername(e.target.value)}
                       />
                       <TextInput
                         type="password"
-                        placeholder="Password (min 8)"
+                        placeholder={t("set.passwordPlaceholder")}
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
                       />
@@ -764,28 +856,28 @@ export function SettingsPage(): React.JSX.Element {
                         value={newRole}
                         onChange={(e) => setNewRole(e.target.value as UserRole)}
                       >
-                        <option value="cashier">Desk Clerk</option>
-                        <option value="owner">Owner</option>
+                        <option value="cashier">{t("nav.deskClerk")}</option>
+                        <option value="owner">{t("nav.owner")}</option>
                       </Select>
                     </div>
                     <div style={{ display: "flex", justifyContent: "flex-end" }}>
                       <Button type="submit" variant="secondary">
-                        Create account
+                        {t("set.createAccount")}
                       </Button>
                     </div>
                   </form>
                 </div>
               </Panel>
 
-              <Panel title="Backup & recovery">
+              <Panel title={t("set.backupPanel")}>
                 <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
                   <div style={{ fontSize: "var(--text-sm)", color: "var(--ink-soft)" }}>
-                    Export your complete ledger (products, bills, suppliers, customers, and settings) as a JSON backup or restore from a saved file.
+                    {t("set.backupDesc")}
                   </div>
 
                   <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap", alignItems: "center" }}>
                     <Button type="button" variant="primary" onClick={() => void handleDownloadBackup()}>
-                      Download backup (.json)
+                      {t("set.downloadBackup")}
                     </Button>
                     <label
                       style={{
@@ -800,7 +892,7 @@ export function SettingsPage(): React.JSX.Element {
                         fontWeight: 500,
                       }}
                     >
-                      Restore from file
+                      {t("set.restoreFile")}
                       <input
                         type="file"
                         accept=".json,application/json"
@@ -817,7 +909,7 @@ export function SettingsPage(): React.JSX.Element {
                       variant="danger"
                       onClick={() => setResetConfirmOpen(true)}
                     >
-                      Reset demo data
+                      {t("set.resetDemo")}
                     </Button>
                   </div>
                 </div>
@@ -826,7 +918,7 @@ export function SettingsPage(): React.JSX.Element {
           </div>
 
           <div style={{ marginTop: "var(--space-6)" }}>
-            <Panel title="Automated SQLite database backup">
+            <Panel title={t("set.autoBackupPanel")}>
               <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-4)" }}>
                 <div
                   style={{
@@ -842,19 +934,18 @@ export function SettingsPage(): React.JSX.Element {
                 >
                   <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                     <div style={{ fontSize: "var(--text-sm)", fontWeight: 600 }}>
-                      Durable SQLite snapshots
+                      {t("set.autoBackupTitle")}
                     </div>
                     <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                      Automatically copies <span style={{ fontFamily: "var(--font-mono)" }}>stockbill.db</span>{" "}
-                      into your chosen directory daily and/or when closing the app, pruning older copies automatically.
+                      {t("set.autoBackupDesc")}
                     </div>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
                     <div style={{ textAlign: "right", fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
                       <div>
-                        Last run:{" "}
+                        {t("set.lastRun")}{" "}
                         <span style={{ fontFamily: "var(--font-mono)", color: "var(--ink)" }}>
-                          {autoBackup.lastBackupAt ?? "Never"}
+                          {autoBackup.lastBackupAt ?? t("set.never")}
                         </span>
                       </div>
                       {autoBackup.lastBackupFile && (
@@ -871,10 +962,10 @@ export function SettingsPage(): React.JSX.Element {
                       }
                     >
                       {autoBackup.lastStatus === "OK"
-                        ? "VERIFIED"
+                        ? t("set.verified")
                         : autoBackup.lastStatus === "ERROR"
-                          ? "ERROR"
-                          : "NOT RUN"}
+                          ? t("set.error")
+                          : t("set.notRun")}
                     </Stamp>
                   </div>
                 </div>
@@ -919,12 +1010,12 @@ export function SettingsPage(): React.JSX.Element {
                       }
                       style={{ width: "16px", height: "16px", accentColor: "var(--red)" }}
                     />
-                    Enable automated SQLite backups
+                    {t("set.enableAutoBackup")}
                   </label>
 
                   <Field
-                    label="Backup destination directory"
-                    hint="Use a dedicated local folder, external drive, or synced cloud folder (e.g. OneDrive/Dropbox)."
+                    label={t("set.backupDirectory")}
+                    hint={t("set.backupDirectoryHint")}
                   >
                     <div style={{ display: "flex", gap: "var(--space-2)", alignItems: "stretch" }}>
                       <TextInput
@@ -945,7 +1036,7 @@ export function SettingsPage(): React.JSX.Element {
                         disabled={choosingDirectory}
                         onClick={() => void handleChooseBackupDirectory()}
                       >
-                        {choosingDirectory ? "Choosing..." : "Browse folder"}
+                        {choosingDirectory ? t("set.choosing") : t("set.browseFolder")}
                       </Button>
                     </div>
                   </Field>
@@ -957,7 +1048,7 @@ export function SettingsPage(): React.JSX.Element {
                       gap: "var(--space-3)",
                     }}
                   >
-                    <Field label="Backup schedule">
+                    <Field label={t("set.backupSchedule")}>
                       <Select
                         value={autoBackup.config.schedule}
                         onChange={(e) =>
@@ -970,13 +1061,13 @@ export function SettingsPage(): React.JSX.Element {
                           }))
                         }
                       >
-                        <option value="both">Daily &amp; on application close</option>
-                        <option value="daily">Daily (once per day)</option>
-                        <option value="on_close">On application close</option>
+                        <option value="both">{t("set.schedBoth")}</option>
+                        <option value="daily">{t("set.schedDaily")}</option>
+                        <option value="on_close">{t("set.schedOnClose")}</option>
                       </Select>
                     </Field>
 
-                    <Field label="Keep recent copies (1–90)">
+                    <Field label={t("set.keepCopies")}>
                       <TextInput
                         mono
                         type="number"
@@ -1006,10 +1097,10 @@ export function SettingsPage(): React.JSX.Element {
                       disabled={runningBackupNow}
                       onClick={() => void handleRunBackupNow()}
                     >
-                      {runningBackupNow ? "Backing up..." : "Back up now"}
+                      {runningBackupNow ? t("set.backingUp") : t("set.backupNow")}
                     </Button>
                     <Button type="submit" variant="primary" disabled={savingAutoBackup}>
-                      {savingAutoBackup ? "Saving..." : "Save backup schedule"}
+                      {savingAutoBackup ? t("set.saving") : t("set.saveSchedule")}
                     </Button>
                   </div>
                 </form>
@@ -1025,22 +1116,22 @@ export function SettingsPage(): React.JSX.Element {
                       marginBottom: "var(--space-2)",
                     }}
                   >
-                    Stored backup copies ({autoBackup.files.length})
+                    {t("set.storedCopies", { count: autoBackup.files.length })}
                   </div>
 
                   {autoBackup.files.length === 0 ? (
                     <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                      No automated SQLite backups created yet. Save a directory and click &ldquo;Back up now&rdquo; to create your first snapshot.
+                      {t("set.noAutoBackups")}
                     </div>
                   ) : (
                     <div style={{ overflowX: "auto" }}>
                       <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-xs)" }}>
                         <thead>
                           <tr style={{ borderBottom: "var(--border-thin) solid var(--ink)", textAlign: "left" }}>
-                            <th style={{ padding: "var(--space-2)" }}>Filename</th>
-                            <th style={{ padding: "var(--space-2)" }}>Created</th>
-                            <th style={{ padding: "var(--space-2)", textAlign: "right" }}>Size</th>
-                            <th style={{ padding: "var(--space-2)", textAlign: "right" }}>Action</th>
+                            <th style={{ padding: "var(--space-2)" }}>{t("set.colFilename")}</th>
+                            <th style={{ padding: "var(--space-2)" }}>{t("set.colCreated")}</th>
+                            <th style={{ padding: "var(--space-2)", textAlign: "right" }}>{t("set.colSize")}</th>
+                            <th style={{ padding: "var(--space-2)", textAlign: "right" }}>{t("set.colAction")}</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -1072,7 +1163,7 @@ export function SettingsPage(): React.JSX.Element {
                                   onClick={() => setRestoringBackupFile(file.filename)}
                                   style={{ minHeight: "32px", padding: "0 10px", fontSize: "var(--text-xs)" }}
                                 >
-                                  Restore
+                                  {t("set.restore")}
                                 </Button>
                               </td>
                             </tr>
@@ -1086,11 +1177,10 @@ export function SettingsPage(): React.JSX.Element {
             </Panel>
           </div>
           <div style={{ marginTop: "var(--space-6)" }}>
-            <Panel title="Window & display mode">
+            <Panel title={t("set.windowPanel")}>
               <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
                 <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                  Choose how StockBill opens and fills the screen. You can also toggle Borderless mode anytime with{" "}
-                  <span style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>F11</span> or the top bar switcher.
+                  {t("set.windowHint")}
                 </div>
                 <div
                   style={{
@@ -1103,18 +1193,18 @@ export function SettingsPage(): React.JSX.Element {
                     [
                       {
                         mode: "windowed",
-                        title: "Windowed screen",
-                        desc: "Standard resizable desktop window (1280 × 900) with window controls.",
+                        title: t("set.winWindowedTitle"),
+                        desc: t("set.winWindowedDesc"),
                       },
                       {
                         mode: "bordered",
-                        title: "Bordered screen",
-                        desc: "Maximized window keeping the OS title bar, borders, and taskbar visible.",
+                        title: t("set.winBorderedTitle"),
+                        desc: t("set.winBorderedDesc"),
                       },
                       {
                         mode: "borderless",
-                        title: "Borderless screen",
-                        desc: "Full-screen POS view without window chrome or top menu bar.",
+                        title: t("set.winBorderlessTitle"),
+                        desc: t("set.winBorderlessDesc"),
                       },
                     ] as const
                   ).map((opt) => {
@@ -1152,7 +1242,7 @@ export function SettingsPage(): React.JSX.Element {
                           <span style={{ fontWeight: 700, fontSize: "var(--text-sm)" }}>
                             {opt.title}
                           </span>
-                          {active && <Stamp kind="paid">ACTIVE</Stamp>}
+                          {active && <Stamp kind="paid">{t("common.active")}</Stamp>}
                         </div>
                         <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
                           {opt.desc}
@@ -1165,7 +1255,7 @@ export function SettingsPage(): React.JSX.Element {
             </Panel>
           </div>
           <div style={{ marginTop: "var(--space-6)" }}>
-            <Panel title="Application updates (GitHub Releases)">
+            <Panel title={t("set.updatesPanel")}>
               <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-4)" }}>
                 <div
                   style={{
@@ -1181,26 +1271,26 @@ export function SettingsPage(): React.JSX.Element {
                 >
                   <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                     <div style={{ fontSize: "var(--text-sm)", fontWeight: 600 }}>
-                      Installed version:{" "}
+                      {t("set.installedVersion")}{" "}
                       <span style={{ fontFamily: "var(--font-mono)" }}>
                         v{updateState.currentVersion}
                       </span>
                     </div>
                     <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                      Checks GitHub Releases for newer builds and updates packaged desktop installs in place.
+                      {t("set.updatesDesc")}
                     </div>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
                     <div style={{ textAlign: "right", fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
                       <div>
-                        Last checked:{" "}
+                        {t("set.lastChecked")}{" "}
                         <span style={{ fontFamily: "var(--font-mono)", color: "var(--ink)" }}>
-                          {updateState.lastCheckedAt ?? "Never"}
+                          {updateState.lastCheckedAt ?? t("set.never")}
                         </span>
                       </div>
                       {updateState.latestVersion && (
                         <div style={{ fontFamily: "var(--font-mono)" }}>
-                          Latest: v{updateState.latestVersion}
+                          {t("set.latest", { version: updateState.latestVersion })}
                         </div>
                       )}
                     </div>
@@ -1216,18 +1306,18 @@ export function SettingsPage(): React.JSX.Element {
                       }
                     >
                       {updateState.status === "UP_TO_DATE"
-                        ? "UP TO DATE"
+                        ? t("set.updUpToDate")
                         : updateState.status === "AVAILABLE"
-                          ? "UPDATE AVAILABLE"
+                          ? t("set.updAvailable")
                           : updateState.status === "DOWNLOADED"
-                            ? "READY TO INSTALL"
+                            ? t("set.updReady")
                             : updateState.status === "DOWNLOADING"
-                              ? "DOWNLOADING"
+                              ? t("set.updDownloading")
                               : updateState.status === "CHECKING"
-                                ? "CHECKING"
+                                ? t("set.updChecking")
                                 : updateState.status === "ERROR"
-                                  ? "ERROR"
-                                  : "IDLE"}
+                                  ? t("set.error")
+                                  : t("set.updIdle")}
                     </Stamp>
                   </div>
                 </div>
@@ -1308,7 +1398,7 @@ export function SettingsPage(): React.JSX.Element {
                               textDecoration: "underline",
                             }}
                           >
-                            View release on GitHub
+                            {t("set.viewOnGithub")}
                           </a>
                         )}
                         {updateState.downloadUrl && (
@@ -1323,7 +1413,7 @@ export function SettingsPage(): React.JSX.Element {
                               textDecoration: "underline",
                             }}
                           >
-                            Direct installer download
+                            {t("set.directDownload")}
                           </a>
                         )}
                         {updateState.autoInstallNote && (
@@ -1361,7 +1451,7 @@ export function SettingsPage(): React.JSX.Element {
                       }
                       style={{ width: "16px", height: "16px", accentColor: "var(--red)" }}
                     />
-                    Check GitHub Releases automatically on startup
+                    {t("set.autoCheckStartup")}
                   </label>
 
                   <div
@@ -1371,7 +1461,7 @@ export function SettingsPage(): React.JSX.Element {
                       gap: "var(--space-3)",
                     }}
                   >
-                    <Field label="GitHub owner / organization">
+                    <Field label={t("set.ghOwner")}>
                       <TextInput
                         mono
                         value={updateState.config.repoOwner}
@@ -1384,7 +1474,7 @@ export function SettingsPage(): React.JSX.Element {
                         required
                       />
                     </Field>
-                    <Field label="GitHub repository">
+                    <Field label={t("set.ghRepo")}>
                       <TextInput
                         mono
                         value={updateState.config.repoName}
@@ -1406,7 +1496,7 @@ export function SettingsPage(): React.JSX.Element {
                       disabled={checkingUpdates || updateState.status === "CHECKING"}
                       onClick={() => void handleCheckUpdates()}
                     >
-                      {checkingUpdates ? "Checking..." : "Check for updates"}
+                      {checkingUpdates ? t("set.checking") : t("set.checkUpdates")}
                     </Button>
                     {updateState.status === "AVAILABLE" && updateState.canAutoInstall && (
                       <Button
@@ -1416,8 +1506,8 @@ export function SettingsPage(): React.JSX.Element {
                         onClick={() => void handleDownloadUpdate()}
                       >
                         {downloadingUpdate
-                          ? "Starting download..."
-                          : `Download v${updateState.latestVersion}`}
+                          ? t("set.startingDownload")
+                          : t("set.downloadVer", { version: updateState.latestVersion ?? "" })}
                       </Button>
                     )}
                     {updateState.status === "DOWNLOADED" && (
@@ -1428,12 +1518,12 @@ export function SettingsPage(): React.JSX.Element {
                         onClick={() => void handleInstallUpdate()}
                       >
                         {installingUpdate
-                          ? "Restarting..."
-                          : `Restart & install v${updateState.latestVersion}`}
+                          ? t("set.restarting")
+                          : t("set.restartInstallVer", { version: updateState.latestVersion ?? "" })}
                       </Button>
                     )}
                     <Button type="submit" variant="primary" disabled={savingUpdaterConfig}>
-                      {savingUpdaterConfig ? "Saving..." : "Save update settings"}
+                      {savingUpdaterConfig ? t("set.saving") : t("set.saveUpdateSettings")}
                     </Button>
                   </div>
                 </form>
@@ -1441,7 +1531,7 @@ export function SettingsPage(): React.JSX.Element {
             </Panel>
           </div>
           <div style={{ marginTop: "var(--space-6)" }}>
-            <Panel title="Activity & audit log">
+            <Panel title={t("set.auditPanel")}>
               <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
                 <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap", alignItems: "center" }}>
                   <Select
@@ -1454,19 +1544,19 @@ export function SettingsPage(): React.JSX.Element {
                     }}
                     style={{ width: "180px" }}
                   >
-                    <option value="">All activity</option>
-                    <option value="sale">Sales</option>
-                    <option value="return">Returns</option>
-                    <option value="product">Inventory</option>
-                    <option value="customer">Customers</option>
-                    <option value="supplier">Suppliers</option>
-                    <option value="expense">Expenses</option>
-                    <option value="shift">Cash Shifts</option>
-                    <option value="staff">Staff &amp; Settings</option>
-                    <option value="backup">Backups</option>
+                    <option value="">{t("set.allActivity")}</option>
+                    <option value="sale">{t("nav.sales")}</option>
+                    <option value="return">{t("sales.returnBtn")}</option>
+                    <option value="product">{t("nav.inventory")}</option>
+                    <option value="customer">{t("cus.title")}</option>
+                    <option value="supplier">{t("nav.suppliers")}</option>
+                    <option value="expense">{t("rep.tabExpenses")}</option>
+                    <option value="shift">{t("sales.shiftBtn")}</option>
+                    <option value="staff">{t("set.staffPanel")}</option>
+                    <option value="backup">{t("set.backupPanel")}</option>
                   </Select>
                   <TextInput
-                    placeholder="Filter by username..."
+                    placeholder={t("set.filterUsername")}
                     value={auditActorFilter}
                     onChange={(e) => setAuditActorFilter(e.target.value)}
                     style={{ width: "220px" }}
@@ -1476,23 +1566,23 @@ export function SettingsPage(): React.JSX.Element {
                     variant="secondary"
                     onClick={() => void loadAuditLogsFiltered(auditEntityFilter, auditActorFilter)}
                   >
-                    Refresh log
+                    {t("set.refreshLog")}
                   </Button>
                 </div>
 
                 {auditLogs.length === 0 ? (
                   <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                    No audit activity recorded yet.
+                    {t("set.noAuditLogs")}
                   </div>
                 ) : (
                   <div style={{ overflowX: "auto", maxHeight: "320px", overflowY: "auto" }}>
                     <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-xs)" }}>
                       <thead>
                         <tr style={{ borderBottom: "var(--border-thin) solid var(--ink)", textAlign: "left" }}>
-                          <th style={{ padding: "var(--space-2)" }}>When</th>
-                          <th style={{ padding: "var(--space-2)" }}>User</th>
-                          <th style={{ padding: "var(--space-2)" }}>Action</th>
-                          <th style={{ padding: "var(--space-2)" }}>Details</th>
+                          <th style={{ padding: "var(--space-2)" }}>{t("set.colWhen")}</th>
+                          <th style={{ padding: "var(--space-2)" }}>{t("set.colUser")}</th>
+                          <th style={{ padding: "var(--space-2)" }}>{t("set.colActionHeader")}</th>
+                          <th style={{ padding: "var(--space-2)" }}>{t("set.colDetails")}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1502,7 +1592,7 @@ export function SettingsPage(): React.JSX.Element {
                               {log.createdAt}
                             </td>
                             <td style={{ padding: "var(--space-2)", fontFamily: "var(--font-mono)" }}>
-                              {log.actorUsername} ({log.actorRole === "cashier" ? "Clerk" : "Owner"})
+                              {log.actorUsername} ({log.actorRole === "cashier" ? t("nav.deskClerk") : t("nav.owner")})
                             </td>
                             <td style={{ padding: "var(--space-2)", fontFamily: "var(--font-mono)", fontWeight: 600 }}>
                               {log.action}
@@ -1522,9 +1612,9 @@ export function SettingsPage(): React.JSX.Element {
 
         <ConfirmDialog
           open={restoringBackupFile !== null}
-          title="Restore SQLite snapshot"
-          message={`Restore database from ${restoringBackupFile ?? ""}? A pre-restore safety backup will be created before switching.`}
-          confirmLabel={restoringInFlight ? "Restoring..." : "Restore backup"}
+          title={t("set.restoreTitle")}
+          message={t("set.restoreMsg", { file: restoringBackupFile ?? "" })}
+          confirmLabel={restoringInFlight ? t("set.restoring") : t("set.restoreBtn")}
           destructive
           onConfirm={() => void handleConfirmRestoreAutoBackup()}
           onCancel={() => {
@@ -1534,9 +1624,9 @@ export function SettingsPage(): React.JSX.Element {
 
         <ConfirmDialog
           open={resetConfirmOpen}
-          title="Reset demo data"
-          message="This will replace all current records with the clean sample dataset. Are you sure?"
-          confirmLabel="Reset data"
+          title={t("set.resetDemoTitle")}
+          message={t("set.resetDemoMsg")}
+          confirmLabel={t("set.resetDemoConfirm")}
           destructive
           onConfirm={handleResetDemo}
           onCancel={() => setResetConfirmOpen(false)}

@@ -43,6 +43,8 @@ export const CHANNELS = [
   "reports:exportCsv",
   "settings:get",
   "settings:save",
+  "language:get",
+  "language:set",
   "window:getMode",
   "window:setMode",
   "staff:list",

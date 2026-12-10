@@ -53,9 +53,13 @@ export interface AuditLogDto {
 
 export type WindowMode = "windowed" | "bordered" | "borderless";
 
+export type AppLanguage = "en" | "ne";
+
 export interface SettingsChannels {
   "settings:get": { in: void; out: ShopSettingsDto };
   "settings:save": { in: ShopSettingsDto; out: ShopSettingsDto };
+  "language:get": { in: void; out: { language: AppLanguage } };
+  "language:set": { in: { language: AppLanguage }; out: { language: AppLanguage } };
   "window:getMode": { in: void; out: { mode: WindowMode } };
   "window:setMode": { in: { mode: WindowMode }; out: { mode: WindowMode } };
   "staff:list": { in: void; out: StaffUserDto[] };

@@ -3,6 +3,7 @@ import React from "react";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { LoginPage } from "./LoginPage";
 import { SetupPage } from "./SetupPage";
+import { LanguageProvider } from "../i18n";
 import * as api from "../api";
 
 describe("REL-4: Auth Pages", () => {
@@ -119,6 +120,43 @@ describe("REL-4: Auth Pages", () => {
         username: "admin",
         shopName: "My Shop",
       });
+    });
+  });
+
+  it("LANG-1: SetupPage and LoginPage let users switch startup language between English and Nepali", async () => {
+    const callSpy = vi.spyOn(api, "call").mockImplementation(((channel: string, payload: unknown) => {
+      if (channel === "language:set") {
+        const p = payload as { language: "en" | "ne" };
+        return Promise.resolve({ language: p.language });
+      }
+      return Promise.resolve(undefined);
+    }) as typeof api.call);
+
+    const { rerender } = render(
+      <LanguageProvider initialLanguage="en">
+        <SetupPage version="0.0.0" onSuccess={vi.fn()} />
+      </LanguageProvider>,
+    );
+
+    expect(screen.getByRole("heading", { level: 1, name: "Setup" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "नेपाली" }));
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith("language:set", { language: "ne" });
+      expect(screen.getByRole("heading", { level: 1, name: "प्रारम्भिक सेटअप" })).toBeInTheDocument();
+    });
+
+    rerender(
+      <LanguageProvider initialLanguage="ne">
+        <LoginPage version="0.0.0" shopName="Demo Mart" onSuccess={vi.fn()} />
+      </LanguageProvider>,
+    );
+
+    expect(screen.getByRole("heading", { level: 1, name: "लग-इन" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "English" }));
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith("language:set", { language: "en" });
+      expect(screen.getByRole("heading", { level: 1, name: "Login" })).toBeInTheDocument();
     });
   });
 

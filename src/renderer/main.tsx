@@ -15,6 +15,7 @@ import "./styles/base.css";
 import "./styles/print.css";
 
 import { installMockApi } from "./dev/mockApi";
+import { LanguageProvider } from "./i18n";
 import { ToastProvider } from "./components/Toast";
 import { App } from "./App";
 
@@ -28,9 +29,11 @@ if (container === null) {
 createRoot(container).render(
   <StrictMode>
     <HashRouter>
-      <ToastProvider>
-        <App />
-      </ToastProvider>
+      <LanguageProvider>
+        <ToastProvider>
+          <App />
+        </ToastProvider>
+      </LanguageProvider>
     </HashRouter>
   </StrictMode>,
 );

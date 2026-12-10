@@ -1,6 +1,8 @@
 import React, { useState } from "react";
 import type { UserRole } from "@shared/ipc/auth";
 import { call, ApiCallError } from "../api";
+import { LanguagePicker } from "../components/LanguagePicker";
+import { useTranslation } from "../i18n";
 
 interface SetupPageProps {
   version: string;
@@ -8,6 +10,7 @@ interface SetupPageProps {
 }
 
 export function SetupPage({ version, onSuccess }: SetupPageProps): JSX.Element {
+  const { t } = useTranslation();
   const [shopName, setShopName] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -21,12 +24,12 @@ export function SetupPage({ version, onSuccess }: SetupPageProps): JSX.Element {
     setError(null);
 
     if (password.length < 8) {
-      setError("Password must be at least 8 characters.");
+      setError(t("setup.passwordMin"));
       return;
     }
 
     if (password !== confirmPassword) {
-      setError("Passwords do not match.");
+      setError(t("setup.passwordMismatch"));
       return;
     }
 
@@ -45,7 +48,7 @@ export function SetupPage({ version, onSuccess }: SetupPageProps): JSX.Element {
       if (err instanceof ApiCallError) {
         setError(err.message);
       } else {
-        setError("Setup failed.");
+        setError(t("setup.failed"));
       }
     }
   };
@@ -75,27 +78,39 @@ export function SetupPage({ version, onSuccess }: SetupPageProps): JSX.Element {
           boxSizing: "border-box",
         }}
       >
-        <div style={{ borderBottom: "var(--border-thin) solid var(--ink)", paddingBottom: "14px" }}>
-          <div
-            style={{
-              fontFamily: "var(--font-display)",
-              fontSize: "32px",
-              fontWeight: 700,
-              color: "var(--ink)",
-              lineHeight: 1.1,
-            }}
-          >
-            StockBill
+        <div
+          style={{
+            borderBottom: "var(--border-thin) solid var(--ink)",
+            paddingBottom: "14px",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "flex-start",
+            gap: "12px",
+          }}
+        >
+          <div>
+            <div
+              style={{
+                fontFamily: "var(--font-display)",
+                fontSize: "32px",
+                fontWeight: 700,
+                color: "var(--ink)",
+                lineHeight: 1.1,
+              }}
+            >
+              {t("app.name")}
+            </div>
+            <div
+              style={{
+                fontSize: "13px",
+                color: "var(--ink-soft)",
+                marginTop: "4px",
+              }}
+            >
+              {t("setup.welcome")}
+            </div>
           </div>
-          <div
-            style={{
-              fontSize: "13px",
-              color: "var(--ink-soft)",
-              marginTop: "4px",
-            }}
-          >
-            Welcome &middot; Initial setup
-          </div>
+          <LanguagePicker />
         </div>
 
         <div>
@@ -109,10 +124,10 @@ export function SetupPage({ version, onSuccess }: SetupPageProps): JSX.Element {
               marginTop: 0,
             }}
           >
-            Setup
+            {t("setup.heading")}
           </h1>
           <div style={{ fontSize: "13px", color: "var(--ink-soft)" }}>
-            Set up your shop name and owner administrator account for offline ledger &amp; billing.
+            {t("setup.subtitle")}
           </div>
         </div>
 
@@ -145,7 +160,7 @@ export function SetupPage({ version, onSuccess }: SetupPageProps): JSX.Element {
                 marginBottom: "6px",
               }}
             >
-              Shop Name
+              {t("setup.shopName")}
             </label>
             <input
               id="shopName"
@@ -179,7 +194,7 @@ export function SetupPage({ version, onSuccess }: SetupPageProps): JSX.Element {
                 marginBottom: "6px",
               }}
             >
-              Username
+              {t("setup.username")}
             </label>
             <input
               id="username"
@@ -213,7 +228,7 @@ export function SetupPage({ version, onSuccess }: SetupPageProps): JSX.Element {
                 marginBottom: "6px",
               }}
             >
-              Password
+              {t("setup.password")}
             </label>
             <div style={{ display: "flex", width: "100%" }}>
               <input
@@ -249,7 +264,7 @@ export function SetupPage({ version, onSuccess }: SetupPageProps): JSX.Element {
                   cursor: "pointer",
                 }}
               >
-                {showPassword ? "Hide" : "Show"}
+                {showPassword ? t("common.hide") : t("common.show")}
               </button>
             </div>
           </div>
@@ -267,7 +282,7 @@ export function SetupPage({ version, onSuccess }: SetupPageProps): JSX.Element {
                 marginBottom: "6px",
               }}
             >
-              Confirm Password
+              {t("setup.confirmPassword")}
             </label>
             <input
               id="confirmPassword"
@@ -302,7 +317,7 @@ export function SetupPage({ version, onSuccess }: SetupPageProps): JSX.Element {
               cursor: isSubmitting ? "not-allowed" : "pointer",
             }}
           >
-            {isSubmitting ? "Setting up..." : "Complete setup"}
+            {isSubmitting ? t("setup.submitting") : t("setup.submit")}
           </button>
         </form>
 
@@ -315,7 +330,7 @@ export function SetupPage({ version, onSuccess }: SetupPageProps): JSX.Element {
             marginTop: "10px",
           }}
         >
-          Version {version}
+          {t("common.version", { version })}
         </div>
       </div>
     </div>

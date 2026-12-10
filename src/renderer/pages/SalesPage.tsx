@@ -13,6 +13,7 @@ import { ReceiptModal, type PrintBillMode } from "../components/ReceiptModal";
 import { Stamp } from "../components/Stamp";
 import { call, ApiCallError } from "../api";
 import { useToast } from "../components/Toast";
+import { useTranslation } from "../i18n";
 import {
   formatTable,
   formatCard,
@@ -94,6 +95,7 @@ const DEFAULT_SETTINGS: ShopSettingsDto = {
 export function SalesPage(): React.JSX.Element {
   const toast = useToast();
   const { error: toastError } = toast;
+  const { t } = useTranslation();
 
   // Picker state
   const [products, setProducts] = useState<SalePickerProductDto[]>([]);
@@ -318,7 +320,7 @@ export function SalesPage(): React.JSX.Element {
         }
 
         if (!target) {
-          const msg = `No product found for barcode "${code}".`;
+          const msg = t("sales.scanNotFound", { code });
           setScanStatus({ tone: "error", text: msg });
           toastError(msg);
           return;
@@ -326,7 +328,7 @@ export function SalesPage(): React.JSX.Element {
 
         const outcome = handleAddToCart(target);
         if (outcome === "out") {
-          const msg = `${target.name} is out of stock (code ${target.code ?? code}).`;
+          const msg = t("sales.scanOutOfStock", { name: target.name, code: target.code ?? code });
           setScanStatus({ tone: "error", text: msg });
           toastError(msg);
           return;
@@ -338,9 +340,9 @@ export function SalesPage(): React.JSX.Element {
           return;
         }
 
-        const msg = `Scanned ${target.code ?? code} — Added ${target.name} to bill.`;
+        const msg = t("sales.scanAdded", { code: target.code ?? code, name: target.name });
         setScanStatus({ tone: "ok", text: msg });
-        toast.success(`Added ${target.name}`);
+        toast.success(t("sales.toastAdded", { name: target.name }));
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Barcode scan lookup failed.";
         setScanStatus({ tone: "error", text: msg });
@@ -351,7 +353,7 @@ export function SalesPage(): React.JSX.Element {
         barcodeInputRef.current?.focus();
       }
     },
-    [products, scanningBusy, handleAddToCart, toast, toastError],
+    [products, scanningBusy, handleAddToCart, toast, toastError, t],
   );
 
   const handleBarcodeFormSubmit = (e: React.FormEvent) => {
@@ -937,12 +939,12 @@ export function SalesPage(): React.JSX.Element {
   const daySaleColumns: Column<SaleRowDto>[] = useMemo(() => {
     const cols: Column<SaleRowDto>[] = [
       {
-        header: "Time",
+        header: t("sales.colTime"),
         mono: true,
         render: (r) => r.soldAt.slice(11, 16),
       },
       {
-        header: "Product",
+        header: t("sales.colProduct"),
         render: (r) => (
           <div>
             <span style={{ fontWeight: 600 }}>{r.productName}</span>
@@ -962,19 +964,19 @@ export function SalesPage(): React.JSX.Element {
         ),
       },
       {
-        header: "Qty",
+        header: t("sales.colQty"),
         align: "right",
         mono: true,
         render: (r) => r.quantity,
       },
       {
-        header: "Unit price",
+        header: t("sales.colUnitPrice"),
         align: "right",
         mono: true,
         render: (r) => formatTable(r.unitPrice),
       },
       {
-        header: "Line total",
+        header: t("sales.colLineTotal"),
         align: "right",
         mono: true,
         render: (r) => formatTable(r.lineTotal),
@@ -983,7 +985,7 @@ export function SalesPage(): React.JSX.Element {
 
     if (userRole === "owner") {
       cols.push({
-        header: "Profit",
+        header: t("sales.colProfit"),
         align: "right",
         mono: true,
         render: (r) => (
@@ -1010,7 +1012,7 @@ export function SalesPage(): React.JSX.Element {
               onClick={() => void handleOpenReceiptByNo(r.billNo!)}
               style={{ padding: "var(--space-1) var(--space-2)", fontSize: "var(--text-xs)" }}
             >
-              Receipt
+              {t("sales.receipt")}
             </Button>
           )}
           {userRole === "owner" && (
@@ -1020,7 +1022,7 @@ export function SalesPage(): React.JSX.Element {
                 onClick={() => handleOpenEdit(r)}
                 style={{ padding: "var(--space-1) var(--space-2)", fontSize: "var(--text-xs)" }}
               >
-                Edit
+                {t("common.edit")}
               </Button>
               <Button
                 variant="secondary"
@@ -1031,7 +1033,7 @@ export function SalesPage(): React.JSX.Element {
                   color: "var(--red)",
                 }}
               >
-                Delete
+                {t("common.delete")}
               </Button>
             </>
           )}
@@ -1040,11 +1042,11 @@ export function SalesPage(): React.JSX.Element {
     });
 
     return cols;
-  }, [userRole, handleOpenReceiptByNo]);
+  }, [userRole, handleOpenReceiptByNo, t]);
 
   const productColumns: Column<SalePickerProductDto>[] = [
     {
-      header: "Product",
+      header: t("sales.colProduct"),
       render: (p) => (
         <div>
           <div style={{ fontWeight: 600 }}>{p.name}</div>
@@ -1063,7 +1065,7 @@ export function SalesPage(): React.JSX.Element {
       ),
     },
     {
-      header: "Stock",
+      header: t("sales.colStock"),
       align: "right",
       render: (p) => (
         <span
@@ -1073,12 +1075,12 @@ export function SalesPage(): React.JSX.Element {
             color: p.quantity <= 0 ? "var(--red)" : "inherit",
           }}
         >
-          {p.quantity <= 0 ? "Out" : `${p.quantity} ${p.unit ?? "pcs"}`}
+          {p.quantity <= 0 ? t("sales.outLabel") : `${p.quantity} ${p.unit ?? t("common.pcs")}`}
         </span>
       ),
     },
     {
-      header: "Price",
+      header: t("sales.colPrice"),
       align: "right",
       mono: true,
       render: (p) => formatTable(p.price),
@@ -1093,7 +1095,7 @@ export function SalesPage(): React.JSX.Element {
           onClick={() => handleAddToCart(p)}
           style={{ padding: "var(--space-1) var(--space-3)", fontSize: "var(--text-sm)" }}
         >
-          Add
+          {t("sales.add")}
         </Button>
       ),
     },
@@ -1106,8 +1108,8 @@ export function SalesPage(): React.JSX.Element {
       <NavBar />
       <PageFrame>
         <PageHeader
-          title="Sales"
-          subtitle="Scan barcode or pick items, apply discount/VAT, and print PDF invoices"
+          title={t("sales.title")}
+          subtitle={t("sales.subtitle")}
           right={
             <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
               {lastSavedBill && (
@@ -1120,11 +1122,11 @@ export function SalesPage(): React.JSX.Element {
                     setActiveReceipt(lastSavedBill);
                   }}
                 >
-                  Last invoice ({lastSavedBill.billNo})
+                  {t("sales.lastInvoice", { billNo: lastSavedBill.billNo })}
                 </Button>
               )}
               <Button variant="secondary" onClick={handleOpenShiftModal}>
-                Shift / Z-Report
+                {t("sales.shiftBtn")}
               </Button>
             </div>
           }
@@ -1162,25 +1164,25 @@ export function SalesPage(): React.JSX.Element {
                     color: "var(--ink-soft)",
                   }}
                 >
-                  Barcode scanner (F2)
+                  {t("sales.scannerLabel")}
                 </label>
                 <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                  USB scanner or type SKU + Enter
+                  {t("sales.scannerHint")}
                 </span>
               </div>
               <div style={{ display: "flex", gap: "var(--space-2)" }}>
                 <TextInput
                   ref={barcodeInputRef}
                   id="sales-barcode-input"
-                  aria-label="Barcode scanner"
+                  aria-label={t("sales.scannerAria")}
                   mono
-                  placeholder="Scan barcode or enter product code..."
+                  placeholder={t("sales.scannerPlaceholder")}
                   value={barcodeInput}
                   onChange={(e) => setBarcodeInput(e.target.value)}
                   style={{ flex: 1 }}
                 />
                 <Button type="submit" variant="primary" disabled={scanningBusy || !barcodeInput.trim()}>
-                  {scanningBusy ? "Adding..." : "Scan add"}
+                  {scanningBusy ? t("sales.scanAdding") : t("sales.scanAdd")}
                 </Button>
               </div>
               {scanStatus && (
@@ -1198,7 +1200,7 @@ export function SalesPage(): React.JSX.Element {
             </form>
 
             <TextInput
-              placeholder="Search products by name or code"
+              placeholder={t("sales.searchProductsPlaceholder")}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={handleBarcodeEnter}
@@ -1213,7 +1215,7 @@ export function SalesPage(): React.JSX.Element {
               }}
             >
               <Chip selected={selectedCategory === null} onClick={() => setSelectedCategory(null)}>
-                All
+                {t("common.all")}
               </Chip>
               {categories.map((cat) => (
                 <Chip
@@ -1236,14 +1238,14 @@ export function SalesPage(): React.JSX.Element {
                 columns={productColumns}
                 rows={products}
                 rowKey={(p) => p.id}
-                emptyTitle="No products match"
-                emptyHint="Try a different search or filter."
+                emptyTitle={t("inv.emptyMatchTitle")}
+                emptyHint={t("inv.emptyMatchHint")}
               />
             </div>
           </div>
 
           {/* Right column: Sale entry panel */}
-          <Panel title="Sale entry">
+          <Panel title={t("sales.saleEntry")}>
             <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-4)" }}>
               {/* When field */}
               <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
@@ -1257,7 +1259,7 @@ export function SalesPage(): React.JSX.Element {
                     fontWeight: 600,
                   }}
                 >
-                  When
+                  {t("sales.when")}
                 </label>
                 <div style={{ display: "flex", gap: "var(--space-2)" }}>
                   <input
@@ -1275,7 +1277,7 @@ export function SalesPage(): React.JSX.Element {
                     }}
                   />
                   <Button variant="secondary" onClick={handleResetNow}>
-                    Now
+                    {t("sales.now")}
                   </Button>
                 </div>
               </div>
@@ -1299,7 +1301,7 @@ export function SalesPage(): React.JSX.Element {
                       fontWeight: 600,
                     }}
                   >
-                    Customer
+                    {t("sales.customer")}
                   </label>
                   <Select
                     id="sales-customer-select"
@@ -1308,7 +1310,7 @@ export function SalesPage(): React.JSX.Element {
                       setSelectedCustomerId(e.target.value ? Number(e.target.value) : null)
                     }
                   >
-                    <option value="">Walk-in customer</option>
+                    <option value="">{t("sales.walkIn")}</option>
                     {customers.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name}
@@ -1327,7 +1329,7 @@ export function SalesPage(): React.JSX.Element {
                       fontWeight: 600,
                     }}
                   >
-                    Payment
+                    {t("sales.payment")}
                   </span>
                   <div style={{ display: "flex", gap: "var(--space-1)", flexWrap: "wrap" }}>
                     {(["CASH", "QR", "CREDIT", "SPLIT"] as const).map((method) => (
@@ -1340,12 +1342,12 @@ export function SalesPage(): React.JSX.Element {
                         }}
                       >
                         {method === "QR"
-                          ? "QR"
+                          ? t("sales.payQr")
                           : method === "CREDIT"
-                            ? "Credit"
+                            ? t("sales.payCredit")
                             : method === "SPLIT"
-                              ? "Split"
-                              : "Cash"}
+                              ? t("sales.paySplit")
+                              : t("sales.payCash")}
                       </Chip>
                     ))}
                   </div>
@@ -1365,7 +1367,7 @@ export function SalesPage(): React.JSX.Element {
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "var(--text-xs)" }}>
                     <strong style={{ textTransform: "uppercase", letterSpacing: "0.05em" }}>
-                      Split tender breakdown
+                      {t("sales.splitBreakdown")}
                     </strong>
                     <span
                       style={{
@@ -1375,14 +1377,14 @@ export function SalesPage(): React.JSX.Element {
                       }}
                     >
                       {splitAmounts.remaining === 0
-                        ? "Matched"
-                        : `Remaining: Rs. ${formatTable(splitAmounts.remaining)}`}
+                        ? t("sales.matched")
+                        : t("sales.remaining", { amount: formatTable(splitAmounts.remaining) })}
                     </span>
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "var(--space-2)" }}>
                     <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                       <label htmlFor="split-cash-input" style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                        Cash (Rs.)
+                        {t("sales.splitCash")}
                       </label>
                       <div style={{ display: "flex", gap: "4px" }}>
                         <TextInput
@@ -1392,13 +1394,13 @@ export function SalesPage(): React.JSX.Element {
                           placeholder="0.00"
                         />
                         <Button type="button" variant="secondary" onClick={() => handleFillRemainingSplit("cash")} style={{ padding: "0 6px", fontSize: "var(--text-xs)" }}>
-                          Rem
+                          {t("sales.remBtn")}
                         </Button>
                       </div>
                     </div>
                     <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                       <label htmlFor="split-qr-input" style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                        QR (Rs.)
+                        {t("sales.splitQr")}
                       </label>
                       <div style={{ display: "flex", gap: "4px" }}>
                         <TextInput
@@ -1408,13 +1410,13 @@ export function SalesPage(): React.JSX.Element {
                           placeholder="0.00"
                         />
                         <Button type="button" variant="secondary" onClick={() => handleFillRemainingSplit("qr")} style={{ padding: "0 6px", fontSize: "var(--text-xs)" }}>
-                          Rem
+                          {t("sales.remBtn")}
                         </Button>
                       </div>
                     </div>
                     <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                       <label htmlFor="split-credit-input" style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                        Credit (Rs.)
+                        {t("sales.splitCredit")}
                       </label>
                       <div style={{ display: "flex", gap: "4px" }}>
                         <TextInput
@@ -1424,7 +1426,7 @@ export function SalesPage(): React.JSX.Element {
                           placeholder="0.00"
                         />
                         <Button type="button" variant="secondary" onClick={() => handleFillRemainingSplit("credit")} style={{ padding: "0 6px", fontSize: "var(--text-xs)" }}>
-                          Rem
+                          {t("sales.remBtn")}
                         </Button>
                       </div>
                     </div>
@@ -1444,7 +1446,7 @@ export function SalesPage(): React.JSX.Element {
                   }}
                 >
                   <div style={{ fontSize: "var(--text-xs)", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em" }}>
-                    Parked bills ({parkedBills.length})
+                    {t("sales.parkedBillsCount", { count: parkedBills.length })}
                   </div>
                   <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
                     {parkedBills.map((pb, idx) => {
@@ -1464,7 +1466,7 @@ export function SalesPage(): React.JSX.Element {
                           }}
                         >
                           <span style={{ fontFamily: "var(--font-mono)" }}>
-                            Parked #{idx + 1} · {pbUnits} units · Rs. {formatTable(pbTotal)}
+                            {t("sales.parkedLineSummary", { num: idx + 1, units: pbUnits, total: formatTable(pbTotal) })}
                           </span>
                           <div style={{ display: "flex", gap: "var(--space-1)" }}>
                             <Button
@@ -1473,7 +1475,7 @@ export function SalesPage(): React.JSX.Element {
                               onClick={() => handleResumeParkedBill(pb)}
                               style={{ minHeight: "32px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
                             >
-                              Resume
+                              {t("sales.resume")}
                             </Button>
                             <Button
                               type="button"
@@ -1481,7 +1483,7 @@ export function SalesPage(): React.JSX.Element {
                               onClick={() => handleDiscardParkedBill(pb.id)}
                               style={{ minHeight: "32px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)", color: "var(--red)" }}
                             >
-                              Discard
+                              {t("sales.discard")}
                             </Button>
                           </div>
                         </div>
@@ -1512,7 +1514,7 @@ export function SalesPage(): React.JSX.Element {
                       border: "var(--border-thin) dashed var(--rule)",
                     }}
                   >
-                    No items added yet. Pick products from the left.
+                    {t("sales.noCartItems")}
                   </div>
                 ) : (
                   lines.map((l) => {
@@ -1625,7 +1627,7 @@ export function SalesPage(): React.JSX.Element {
                             fontSize: "var(--text-base)",
                             fontWeight: 700,
                           }}
-                          title="Remove item"
+                          title={t("sales.removeItemTitle")}
                         >
                           ×
                         </button>
@@ -1656,7 +1658,7 @@ export function SalesPage(): React.JSX.Element {
                       color: "var(--ink-soft)",
                     }}
                   >
-                    Discount (Rs.)
+                    {t("sales.discount")}
                   </label>
                   <input
                     id="sales-discount-input"
@@ -1691,7 +1693,7 @@ export function SalesPage(): React.JSX.Element {
                     checked={applyTax}
                     onChange={(e) => setApplyTax(e.target.checked)}
                   />
-                  <span>Add VAT ({shopSettings.defaultTaxRate}%)</span>
+                  <span>{t("sales.addVat", { rate: shopSettings.defaultTaxRate })}</span>
                 </label>
               </div>
 
@@ -1743,7 +1745,7 @@ export function SalesPage(): React.JSX.Element {
                       textTransform: "uppercase",
                     }}
                   >
-                    Total
+                    {t("sales.totalLabel")}
                   </div>
                   <div
                     style={{
@@ -1762,7 +1764,7 @@ export function SalesPage(): React.JSX.Element {
                     disabled={lines.length === 0 || saving}
                     onClick={handleParkBill}
                   >
-                    Park bill
+                    {t("sales.parkBill")}
                   </Button>
                   <Button
                     type="button"
@@ -1770,14 +1772,14 @@ export function SalesPage(): React.JSX.Element {
                     disabled={lines.length === 0 || saving}
                     onClick={handleOpenCurrentInvoice}
                   >
-                    Print PDF invoice
+                    {t("sales.printPdfInvoice")}
                   </Button>
                   <Button
                     variant="primary"
                     disabled={lines.length === 0 || saving}
                     onClick={handleSaveSales}
                   >
-                    Save sales
+                    {t("sales.saveSales")}
                   </Button>
                 </div>
               </div>
@@ -1809,7 +1811,7 @@ export function SalesPage(): React.JSX.Element {
             <h2
               style={{ fontSize: "var(--text-xl)", margin: 0, fontFamily: "var(--font-display)" }}
             >
-              Sales on {formatLong(datePart)}
+              {t("sales.daySalesHeading", { date: formatLong(datePart) })}
             </h2>
           </div>
 
@@ -1821,15 +1823,15 @@ export function SalesPage(): React.JSX.Element {
               gap: "var(--space-4)",
             }}
           >
-            <StatCard label="Total sales" value={formatCard(daySales?.total ?? 0)} tone="default" />
+            <StatCard label={t("sales.totalSales")} value={formatCard(daySales?.total ?? 0)} tone="default" />
             {userRole === "owner" && (
               <StatCard
-                label="Profit"
+                label={t("sales.profitCard")}
                 value={formatCard(daySales?.profit ?? 0)}
                 tone={(daySales?.profit ?? 0) >= 0 ? "good" : "bad"}
               />
             )}
-            <StatCard label="Sale rows" value={daySales?.count ?? 0} tone="default" />
+            <StatCard label={t("sales.saleRowsCard")} value={daySales?.count ?? 0} tone="default" />
           </div>
 
           {/* By hour bar chart */}
@@ -1843,7 +1845,7 @@ export function SalesPage(): React.JSX.Element {
                 fontWeight: 600,
               }}
             >
-              By hour
+              {t("sales.byHour")}
             </span>
             <div
               style={{
@@ -1872,7 +1874,7 @@ export function SalesPage(): React.JSX.Element {
                   fontWeight: 600,
                 }}
               >
-                Bills & Receipts
+                {t("sales.billsAndReceipts")}
               </span>
               <div
                 style={{
@@ -1899,13 +1901,13 @@ export function SalesPage(): React.JSX.Element {
                         {b.billNo} · {b.soldAt.slice(11, 16)}
                       </div>
                       <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                        {b.customerName ?? "Walk-in"} · {b.paymentMethod}
+                        {b.customerName ?? t("sales.walkInShort")} · {b.paymentMethod}
                       </div>
                       <div style={{ fontFamily: "var(--font-mono)", fontWeight: 600, fontSize: "var(--text-sm)" }}>
                         Rs. {formatTable(b.total)}
                         {(b.returnedAmount ?? 0) > 0 && (
                           <span style={{ marginLeft: "var(--space-2)", fontSize: "var(--text-xs)", color: "var(--red)" }}>
-                            (Ret: Rs. {formatTable(b.returnedAmount ?? 0)})
+                            {t("sales.retPrefix", { amount: formatTable(b.returnedAmount ?? 0) })}
                           </span>
                         )}
                       </div>
@@ -1923,7 +1925,7 @@ export function SalesPage(): React.JSX.Element {
                           }}
                           style={{ padding: "2px var(--space-2)", fontSize: "var(--text-xs)" }}
                         >
-                          PDF
+                          {t("sales.pdfBtn")}
                         </Button>
                         <Button
                           variant="secondary"
@@ -1935,14 +1937,14 @@ export function SalesPage(): React.JSX.Element {
                           }}
                           style={{ padding: "2px var(--space-2)", fontSize: "var(--text-xs)" }}
                         >
-                          Print
+                          {t("common.print")}
                         </Button>
                         <Button
                           variant="secondary"
                           onClick={() => handleOpenReturnModal(b)}
                           style={{ padding: "2px var(--space-2)", fontSize: "var(--text-xs)" }}
                         >
-                          Return
+                          {t("sales.returnBtn")}
                         </Button>
                       </div>
                     </div>
@@ -1956,8 +1958,8 @@ export function SalesPage(): React.JSX.Element {
           <div style={{ border: "var(--border-thin) solid var(--ink)" }}>
             {!daySales || daySales.rows.length === 0 ? (
               <EmptyState
-                title="No sales on this day"
-                hint="Pick products above and save to record some."
+                title={t("sales.noDaySales")}
+                hint={t("sales.noDaySalesHint")}
               />
             ) : (
               <DataTable columns={daySaleColumns} rows={daySales.rows} rowKey={(r) => r.id} />
@@ -2022,7 +2024,7 @@ export function SalesPage(): React.JSX.Element {
                   paddingBottom: "var(--space-2)",
                 }}
               >
-                Return items from {returningBill.billNo}
+                {t("sales.returnTitle", { billNo: returningBill.billNo })}
               </h3>
 
               {returnError && (
@@ -2044,10 +2046,10 @@ export function SalesPage(): React.JSX.Element {
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-sm)" }}>
                 <thead>
                   <tr style={{ borderBottom: "var(--border-thin) solid var(--ink)" }}>
-                    <th style={{ textAlign: "left", padding: "6px 0" }}>Item</th>
-                    <th style={{ textAlign: "right", padding: "6px" }}>Avail. to return</th>
-                    <th style={{ textAlign: "right", padding: "6px" }}>Return Qty</th>
-                    <th style={{ textAlign: "right", padding: "6px 0" }}>Refund (Rs.)</th>
+                    <th style={{ textAlign: "left", padding: "6px 0" }}>{t("sales.colItem")}</th>
+                    <th style={{ textAlign: "right", padding: "6px" }}>{t("sales.colAvailReturn")}</th>
+                    <th style={{ textAlign: "right", padding: "6px" }}>{t("sales.colReturnQty")}</th>
+                    <th style={{ textAlign: "right", padding: "6px 0" }}>{t("sales.colRefundRs")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2095,36 +2097,36 @@ export function SalesPage(): React.JSX.Element {
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "var(--space-3)" }}>
                 <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                   <label htmlFor="return-refund-method" style={{ fontSize: "var(--text-xs)", textTransform: "uppercase", fontWeight: 600, color: "var(--ink-soft)" }}>
-                    Refund method
+                    {t("sales.refundMethod")}
                   </label>
                   <Select
                     id="return-refund-method"
                     value={refundMethod}
                     onChange={(e) => setRefundMethod(e.target.value as RefundMethod)}
                   >
-                    <option value="CASH">Cash refund</option>
-                    <option value="QR">QR / Bank transfer</option>
+                    <option value="CASH">{t("sales.refundCash")}</option>
+                    <option value="QR">{t("sales.refundQr")}</option>
                     <option value="CREDIT_NOTE" disabled={!returningBill.customerId}>
-                      Credit Note (Reduce Khata due)
+                      {t("sales.refundCreditNote")}
                     </option>
                   </Select>
                 </div>
                 <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                   <label htmlFor="return-reason-input" style={{ fontSize: "var(--text-xs)", textTransform: "uppercase", fontWeight: 600, color: "var(--ink-soft)" }}>
-                    Reason (optional)
+                    {t("sales.returnReason")}
                   </label>
                   <TextInput
                     id="return-reason-input"
                     value={returnReason}
                     onChange={(e) => setReturnReason(e.target.value)}
-                    placeholder="Damaged / exchanged"
+                    placeholder={t("sales.returnReasonPlaceholder")}
                   />
                 </div>
               </div>
 
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderTop: "var(--border-thin) solid var(--ink)", paddingTop: "var(--space-3)" }}>
                 <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>
-                  Total Refund: Rs.{" "}
+                  {t("sales.totalRefund")} Rs.{" "}
                   {formatTable(
                     returningBill.items.reduce(
                       (acc, item) => acc + (returnQuantities[item.productId] ?? 0) * item.unitPrice,
@@ -2134,10 +2136,10 @@ export function SalesPage(): React.JSX.Element {
                 </div>
                 <div style={{ display: "flex", gap: "var(--space-2)" }}>
                   <Button type="button" variant="secondary" onClick={() => setReturningBill(null)}>
-                    Cancel
+                    {t("common.cancel")}
                   </Button>
                   <Button type="submit" variant="primary" disabled={savingReturn}>
-                    Confirm return
+                    {t("sales.confirmReturn")}
                   </Button>
                 </div>
               </div>
@@ -2184,20 +2186,20 @@ export function SalesPage(): React.JSX.Element {
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "var(--border-thick) solid var(--ink)", paddingBottom: "var(--space-3)" }}>
                 <div>
                   <h3 id="shift-modal-title" style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "var(--text-xl)" }}>
-                    Cash Shift &amp; End-of-Day Z-Report
+                    {t("sales.shiftTitle")}
                   </h3>
                   <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                    {shopSettings.shopName} · Counter Drawer Reconciliation
+                    {t("sales.shiftSubtitle", { shopName: shopSettings.shopName })}
                   </div>
                 </div>
                 <div className="no-print" style={{ display: "flex", gap: "var(--space-2)" }}>
                   {selectedPrintShift && (
                     <Button type="button" variant="secondary" onClick={handlePrintZReport}>
-                      Print Z-Report
+                      {t("sales.printZReport")}
                     </Button>
                   )}
                   <Button type="button" variant="secondary" onClick={() => setShiftModalOpen(false)}>
-                    Close
+                    {t("common.close")}
                   </Button>
                 </div>
               </div>
@@ -2231,8 +2233,8 @@ export function SalesPage(): React.JSX.Element {
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <div style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)" }}>
-                      <strong>Shift #{selectedPrintShift.id}</strong> · Opened {selectedPrintShift.openedAt} by {selectedPrintShift.openedBy}
-                      {selectedPrintShift.closedAt && ` · Closed ${selectedPrintShift.closedAt}`}
+                      <strong>{t("sales.shiftNumber", { id: selectedPrintShift.id })}</strong> · {t("sales.openedBy", { at: selectedPrintShift.openedAt, user: selectedPrintShift.openedBy })}
+                      {selectedPrintShift.closedAt && ` · ${t("sales.closedAt", { at: selectedPrintShift.closedAt })}`}
                     </div>
                     <Stamp kind={selectedPrintShift.status === "OPEN" ? "paid" : "neutral"}>
                       {selectedPrintShift.status}
@@ -2241,39 +2243,43 @@ export function SalesPage(): React.JSX.Element {
 
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "var(--space-3)" }}>
                     <div>
-                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>Opening Float</div>
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>{t("sales.openingFloat")}</div>
                       <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>Rs. {formatTable(selectedPrintShift.openingCash)}</div>
                     </div>
                     <div>
-                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>Cash Sales</div>
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>{t("sales.cashSales")}</div>
                       <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>Rs. {formatTable(selectedPrintShift.cashSales)}</div>
                     </div>
                     <div>
-                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>Cash Refunds</div>
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>{t("sales.cashRefunds")}</div>
                       <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700, color: "var(--red)" }}>
                         -Rs. {formatTable(selectedPrintShift.cashRefunds)}
                       </div>
                     </div>
                     <div>
-                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>Expected Drawer Cash</div>
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>{t("sales.expectedCash")}</div>
                       <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>Rs. {formatTable(selectedPrintShift.expectedCash)}</div>
                     </div>
                     <div>
-                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>QR / Digital Total</div>
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>{t("sales.qrTotal")}</div>
                       <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>Rs. {formatTable(selectedPrintShift.qrTotal)}</div>
                     </div>
                     <div>
-                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>Credit Issued</div>
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>{t("sales.creditIssued")}</div>
                       <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>Rs. {formatTable(selectedPrintShift.creditTotal)}</div>
                     </div>
                   </div>
 
                   {selectedPrintShift.status === "CLOSED" && selectedPrintShift.countedCash !== null && (
                     <div style={{ borderTop: "var(--border-thin) solid var(--rule)", paddingTop: "var(--space-2)", display: "flex", gap: "var(--space-6)", fontFamily: "var(--font-mono)", fontSize: "var(--text-sm)" }}>
-                      <span>Counted Cash: <strong>Rs. {formatTable(selectedPrintShift.countedCash)}</strong></span>
+                      <span>{t("sales.countedCashLabel")} <strong>Rs. {formatTable(selectedPrintShift.countedCash)}</strong></span>
                       <span style={{ color: (selectedPrintShift.variance ?? 0) === 0 ? "var(--green)" : "var(--red)" }}>
-                        Variance: <strong>{(selectedPrintShift.variance ?? 0) >= 0 ? "+" : ""}Rs. {formatTable(selectedPrintShift.variance ?? 0)}</strong>
-                        {(selectedPrintShift.variance ?? 0) > 0 ? " (Over)" : (selectedPrintShift.variance ?? 0) < 0 ? " (Short)" : " (Balanced)"}
+                        {t("sales.varianceLabel")} <strong>{(selectedPrintShift.variance ?? 0) >= 0 ? "+" : ""}Rs. {formatTable(selectedPrintShift.variance ?? 0)}</strong>
+                        {(selectedPrintShift.variance ?? 0) > 0
+                          ? t("sales.varianceOver")
+                          : (selectedPrintShift.variance ?? 0) < 0
+                            ? t("sales.varianceShort")
+                            : t("sales.varianceBalanced")}
                       </span>
                     </div>
                   )}
@@ -2290,7 +2296,7 @@ export function SalesPage(): React.JSX.Element {
                 >
                   <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "4px" }}>
                     <label htmlFor="shift-opening-cash" style={{ fontSize: "var(--text-xs)", textTransform: "uppercase", fontWeight: 600, color: "var(--ink-soft)" }}>
-                      Opening Drawer Float (Rs.)
+                      {t("sales.openingFloatInput")}
                     </label>
                     <TextInput
                       id="shift-opening-cash"
@@ -2300,7 +2306,7 @@ export function SalesPage(): React.JSX.Element {
                     />
                   </div>
                   <Button type="submit" variant="primary" disabled={shiftBusy}>
-                    Open shift
+                    {t("sales.openShift")}
                   </Button>
                 </form>
               ) : (
@@ -2313,7 +2319,7 @@ export function SalesPage(): React.JSX.Element {
                 >
                   <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                     <label htmlFor="shift-counted-cash" style={{ fontSize: "var(--text-xs)", textTransform: "uppercase", fontWeight: 600, color: "var(--ink-soft)" }}>
-                      Counted Cash in Drawer (Rs.)
+                      {t("sales.countedCashInput")}
                     </label>
                     <TextInput
                       id="shift-counted-cash"
@@ -2324,17 +2330,17 @@ export function SalesPage(): React.JSX.Element {
                   </div>
                   <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                     <label htmlFor="shift-notes-input" style={{ fontSize: "var(--text-xs)", textTransform: "uppercase", fontWeight: 600, color: "var(--ink-soft)" }}>
-                      Closing Notes (optional)
+                      {t("sales.closingNotesInput")}
                     </label>
                     <TextInput
                       id="shift-notes-input"
                       value={shiftNotes}
                       onChange={(e) => setShiftNotes(e.target.value)}
-                      placeholder="Notes on cash over/short"
+                      placeholder={t("sales.closingNotesPlaceholder")}
                     />
                   </div>
                   <Button type="submit" variant="primary" disabled={shiftBusy}>
-                    Close shift
+                    {t("sales.closeShift")}
                   </Button>
                 </form>
               )}
@@ -2342,15 +2348,15 @@ export function SalesPage(): React.JSX.Element {
               {shiftHistory.length > 0 && (
                 <div className="no-print" style={{ borderTop: "var(--border-thin) solid var(--rule)", paddingTop: "var(--space-3)" }}>
                   <div style={{ fontSize: "var(--text-xs)", fontWeight: 700, textTransform: "uppercase", marginBottom: "var(--space-2)", color: "var(--ink-soft)" }}>
-                    Recent Shifts (click to inspect / print Z-Report)
+                    {t("sales.recentShifts")}
                   </div>
                   <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-xs)" }}>
                     <thead>
                       <tr style={{ borderBottom: "var(--border-thin) solid var(--ink)" }}>
-                        <th style={{ textAlign: "left", padding: "6px 0" }}>Opened</th>
-                        <th style={{ textAlign: "left", padding: "6px" }}>Status</th>
-                        <th style={{ textAlign: "right", padding: "6px" }}>Expected Cash</th>
-                        <th style={{ textAlign: "right", padding: "6px" }}>Variance</th>
+                        <th style={{ textAlign: "left", padding: "6px 0" }}>{t("sales.colOpened")}</th>
+                        <th style={{ textAlign: "left", padding: "6px" }}>{t("sales.colShiftStatus")}</th>
+                        <th style={{ textAlign: "right", padding: "6px" }}>{t("sales.colExpectedCash")}</th>
+                        <th style={{ textAlign: "right", padding: "6px" }}>{t("sales.colVariance")}</th>
                         <th style={{ textAlign: "right", padding: "6px 0" }}></th>
                       </tr>
                     </thead>
@@ -2370,7 +2376,7 @@ export function SalesPage(): React.JSX.Element {
                               onClick={() => setSelectedPrintShift(sh)}
                               style={{ minHeight: "32px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
                             >
-                              View
+                              {t("sales.viewBtn")}
                             </Button>
                           </td>
                         </tr>
@@ -2427,7 +2433,7 @@ export function SalesPage(): React.JSX.Element {
                   paddingBottom: "var(--space-2)",
                 }}
               >
-                Edit sale: {editingSale.productName}
+                {t("sales.editSaleTitle", { name: editingSale.productName })}
               </h3>
 
               {editError && (
@@ -2456,7 +2462,7 @@ export function SalesPage(): React.JSX.Element {
                     color: "var(--ink-soft)",
                   }}
                 >
-                  Quantity
+                  {t("sales.quantity")}
                 </label>
                 <TextInput
                   id="edit-sale-qty"
@@ -2477,7 +2483,7 @@ export function SalesPage(): React.JSX.Element {
                     color: "var(--ink-soft)",
                   }}
                 >
-                  Unit price (Rs.)
+                  {t("sales.unitPriceRs")}
                 </label>
                 <TextInput
                   id="edit-sale-price"
@@ -2497,7 +2503,7 @@ export function SalesPage(): React.JSX.Element {
                     color: "var(--ink-soft)",
                   }}
                 >
-                  When
+                  {t("sales.when")}
                 </label>
                 <TextInput
                   id="edit-sale-when"
@@ -2516,10 +2522,10 @@ export function SalesPage(): React.JSX.Element {
                 }}
               >
                 <Button type="button" variant="secondary" onClick={closeEditDialog}>
-                  Cancel
+                  {t("common.cancel")}
                 </Button>
                 <Button type="submit" variant="primary" disabled={savingEdit}>
-                  Save changes
+                  {t("common.saveChanges")}
                 </Button>
               </div>
             </form>
@@ -2529,9 +2535,9 @@ export function SalesPage(): React.JSX.Element {
         {/* Delete Sale Confirm Dialog */}
         <ConfirmDialog
           open={deletingSaleId !== null}
-          title="Delete sale"
-          message="Delete this sale? The stock will be put back."
-          confirmLabel="Delete"
+          title={t("sales.deleteSaleTitle")}
+          message={t("sales.deleteSaleMsg")}
+          confirmLabel={t("common.delete")}
           destructive
           onConfirm={handleConfirmDelete}
           onCancel={() => setDeletingSaleId(null)}

@@ -3,13 +3,20 @@ import type { CustomerPaymentDto } from "@shared/ipc/customers";
 import type { ExpenseDto } from "@shared/ipc/expenses";
 import type { StockAdjustmentDto } from "@shared/ipc/inventory";
 import type { PaymentMethod, SaleBillDto, SaleReturnDto, SaleRowDto } from "@shared/ipc/sales";
-import type { AuditLogDto, AutoBackupStateDto, ShopSettingsDto, WindowMode } from "@shared/ipc/settings";
+import type {
+  AppLanguage,
+  AuditLogDto,
+  AutoBackupStateDto,
+  ShopSettingsDto,
+  WindowMode,
+} from "@shared/ipc/settings";
 import type { CashShiftDto } from "@shared/ipc/shifts";
 import type { InvoiceDto } from "@shared/ipc/suppliers";
 import type { UpdaterConfigDto } from "@shared/ipc/updater";
 import { DEFAULT_RETENTION_COUNT } from "../../../main/domain/backup";
 import { DEFAULT_LOW_STOCK_THRESHOLD } from "../../../main/domain/dashboard";
 import { nowDbDateTime, todayDb } from "../../../main/domain/dates";
+import { DEFAULT_APP_LANGUAGE } from "../../../main/domain/language";
 import { DEFAULT_GITHUB_OWNER, DEFAULT_GITHUB_REPO } from "../../../main/domain/updater";
 import { DEFAULT_WINDOW_MODE } from "../../../main/domain/windowMode";
 
@@ -92,6 +99,7 @@ export interface StoreState {
   autoBackup: AutoBackupStateDto;
   updaterConfig: UpdaterConfigDto;
   windowMode: WindowMode;
+  appLanguage: AppLanguage;
   lowStockThreshold: number;
   nextIds: {
     user: number;
@@ -516,6 +524,7 @@ export function createSeedState(): StoreState {
     autoBackup: createDefaultAutoBackupState(),
     updaterConfig: createDefaultUpdaterConfig(),
     windowMode: DEFAULT_WINDOW_MODE,
+    appLanguage: DEFAULT_APP_LANGUAGE,
     lowStockThreshold: DEFAULT_LOW_STOCK_THRESHOLD,
     nextIds: {
       user: 3,
@@ -554,6 +563,9 @@ function hydrateStoreDefaults(state: StoreState): StoreState {
     state.windowMode !== "borderless"
   ) {
     state.windowMode = DEFAULT_WINDOW_MODE;
+  }
+  if (state.appLanguage !== "en" && state.appLanguage !== "ne") {
+    state.appLanguage = DEFAULT_APP_LANGUAGE;
   }
   if (!state.nextIds.returnId) state.nextIds.returnId = 1;
   if (!state.nextIds.expense) state.nextIds.expense = state.expenses.length + 1;

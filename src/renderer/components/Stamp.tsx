@@ -1,4 +1,5 @@
 import React from "react";
+import { useTranslation } from "../i18n";
 
 export type StampKind = "paid" | "due" | "low" | "out" | "in-stock" | "nearing" | "neutral";
 
@@ -18,12 +19,21 @@ export function getRotation(text: string): number {
 }
 
 export function Stamp({ kind, children }: StampProps): React.JSX.Element {
+  const { t } = useTranslation();
   const defaultLabel =
-    kind === "in-stock"
-      ? "IN STOCK"
-      : kind === "nearing"
-        ? "NEAR REORDER"
-        : kind.toUpperCase();
+    kind === "paid"
+      ? t("stamp.paid")
+      : kind === "due"
+        ? t("stamp.due")
+        : kind === "low"
+          ? t("stamp.low")
+          : kind === "out"
+            ? t("stamp.out")
+            : kind === "in-stock"
+              ? t("stamp.inStock")
+              : kind === "nearing"
+                ? t("stamp.nearReorder")
+                : kind.toUpperCase();
 
   const label = typeof children === "string" ? children : defaultLabel;
   const rotation = getRotation(label);

@@ -12,6 +12,7 @@ import { Stamp } from "../components/Stamp";
 import { Button, Chip } from "../components/Controls";
 import { EmptyState, Loading } from "../components/EmptyState";
 import { useSession } from "../session";
+import { useTranslation } from "../i18n";
 import { formatCard, formatTable } from "../../main/domain/money";
 import { formatLong, formatShort, todayDb } from "../../main/domain/dates";
 import {
@@ -22,6 +23,7 @@ import {
 const LOW_STOCK_PRESETS = [5, 10, 20, 50] as const;
 
 export function DashboardPage(): React.JSX.Element {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const session = useSession();
   const [role, setRole] = useState<UserRole>(session?.role ?? "owner");
@@ -131,13 +133,13 @@ export function DashboardPage(): React.JSX.Element {
       <NavBar />
       <PageFrame>
         <PageHeader
-          title="Dashboard"
+          title={t("dash.title")}
           subtitle={formatLong(selectedDate)}
           right={
             <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
               <input
                 type="date"
-                aria-label="Dashboard date"
+                aria-label={t("dash.dateLabel")}
                 value={selectedDate}
                 onChange={(e) => {
                   if (e.target.value) {
@@ -156,7 +158,7 @@ export function DashboardPage(): React.JSX.Element {
               />
               <Link to="/sales" style={{ textDecoration: "none" }}>
                 <Button variant="primary" style={{ minHeight: "36px" }}>
-                  New sale
+                  {t("dash.newSale")}
                 </Button>
               </Link>
             </div>
@@ -178,7 +180,7 @@ export function DashboardPage(): React.JSX.Element {
           >
             <p style={{ color: "var(--red)", fontWeight: 600, margin: 0 }}>{error}</p>
             <Button variant="secondary" onClick={() => loadDashboard(selectedDate)}>
-              Retry
+              {t("common.retry")}
             </Button>
           </div>
         ) : data ? (
@@ -194,8 +196,8 @@ export function DashboardPage(): React.JSX.Element {
               <StatCard
                 label={
                   data.isToday
-                    ? "TODAY'S SALES"
-                    : `SALES ON ${formatShort(data.date).toUpperCase()}`
+                    ? t("dash.todaySales")
+                    : t("dash.salesOn", { date: formatShort(data.date).toUpperCase() })
                 }
                 value={formatCard(data.sales)}
                 tone="default"
@@ -204,16 +206,16 @@ export function DashboardPage(): React.JSX.Element {
                 <StatCard
                   label={
                     data.isToday
-                      ? "TODAY'S PROFIT"
-                      : `PROFIT ON ${formatShort(data.date).toUpperCase()}`
+                      ? t("dash.todayProfit")
+                      : t("dash.profitOn", { date: formatShort(data.date).toUpperCase() })
                   }
                   value={formatCard(data.profit)}
                   tone={data.profit >= 0 ? "good" : "bad"}
                 />
               )}
-              <StatCard label="LOW-STOCK ITEMS" value={data.lowStockCount} tone="bad" />
+              <StatCard label={t("dash.lowStockItems")} value={data.lowStockCount} tone="bad" />
               {isOwner && (
-                <StatCard label="SUPPLIER DUES" value={formatCard(data.supplierDue)} tone="default" />
+                <StatCard label={t("dash.supplierDues")} value={formatCard(data.supplierDue)} tone="default" />
               )}
             </div>
 
@@ -229,7 +231,7 @@ export function DashboardPage(): React.JSX.Element {
                 }}
               >
                 <span style={{ fontSize: "var(--text-sm)" }}>
-                  Customer credit receivables (Khata):{" "}
+                  {t("dash.customerKhata")}{" "}
                   <strong style={{ fontFamily: "var(--font-mono)", color: data.customerDue > 0 ? "var(--red)" : "var(--green)" }}>
                     {formatCard(data.customerDue)}
                   </strong>
@@ -243,7 +245,7 @@ export function DashboardPage(): React.JSX.Element {
                     textDecoration: "underline",
                   }}
                 >
-                  Open customer ledger
+                  {t("dash.openCustomerLedger")}
                 </Link>
               </div>
             )}
@@ -268,7 +270,7 @@ export function DashboardPage(): React.JSX.Element {
                     margin: 0,
                   }}
                 >
-                  Sales this week
+                  {t("dash.salesThisWeek")}
                 </h2>
                 <div
                   className="dashboard-week-chart"
@@ -373,10 +375,10 @@ export function DashboardPage(): React.JSX.Element {
                     margin: 0,
                   }}
                 >
-                  Needs restock
+                  {t("dash.needsRestock")}
                 </h2>
                 {data.restock.length === 0 ? (
-                  <EmptyState title="Nothing needs restocking" />
+                  <EmptyState title={t("dash.nothingNeedsRestock")} />
                 ) : (
                   <div style={{ display: "flex", flexDirection: "column" }}>
                     {data.restock.map((item) => (
@@ -402,7 +404,7 @@ export function DashboardPage(): React.JSX.Element {
                             fontWeight: 700,
                           }}
                         >
-                          {item.quantity} left
+                          {t("dash.leftCount", { qty: item.quantity })}
                         </span>
                       </Link>
                     ))}
@@ -412,7 +414,7 @@ export function DashboardPage(): React.JSX.Element {
             </div>
 
             {/* Low Inventory Threshold Monitor */}
-            <Panel title="Low inventory alert (minimum threshold)">
+            <Panel title={t("dash.lowWidgetTitle")}>
               <div
                 style={{
                   display: "flex",
@@ -441,7 +443,7 @@ export function DashboardPage(): React.JSX.Element {
                       fontWeight: 600,
                     }}
                   >
-                    Min threshold
+                    {t("dash.minThreshold")}
                   </label>
                   <input
                     id="dashboard-min-threshold"
@@ -463,11 +465,11 @@ export function DashboardPage(): React.JSX.Element {
                     }}
                   />
                   <Button type="submit" variant="primary" disabled={lowStockLoading}>
-                    Apply
+                    {t("common.apply")}
                   </Button>
                   <div
                     role="group"
-                    aria-label="Quick threshold presets"
+                    aria-label={t("dash.presetsLabel")}
                     style={{ display: "flex", alignItems: "center", gap: "var(--space-1)", marginLeft: "var(--space-2)" }}
                   >
                     {LOW_STOCK_PRESETS.map((preset) => (
@@ -493,8 +495,8 @@ export function DashboardPage(): React.JSX.Element {
                     }
                   >
                     {lowStockData.totalCount === 0
-                      ? "ALL STOCKED"
-                      : `${lowStockData.totalCount} AT OR BELOW ${lowStockData.threshold}`}
+                      ? t("dash.allStocked")
+                      : t("dash.atOrBelow", { count: lowStockData.totalCount, threshold: lowStockData.threshold })}
                   </Stamp>
                 )}
               </div>
@@ -516,11 +518,11 @@ export function DashboardPage(): React.JSX.Element {
                     {lowStockError}
                   </span>
                   <Button variant="secondary" onClick={() => void loadLowStock(activeThreshold, false)}>
-                    Retry
+                    {t("common.retry")}
                   </Button>
                 </div>
               ) : !lowStockData || lowStockData.items.length === 0 ? (
-                <EmptyState title={`No items at or below ${activeThreshold} units`} />
+                <EmptyState title={t("dash.noItemsBelow", { threshold: activeThreshold })} />
               ) : (
                 <>
                   <div style={{ width: "100%", overflowX: "auto" }}>
@@ -544,7 +546,7 @@ export function DashboardPage(): React.JSX.Element {
                               fontWeight: 600,
                             }}
                           >
-                            Item
+                            {t("dash.colItem")}
                           </th>
                           <th
                             style={{
@@ -557,7 +559,7 @@ export function DashboardPage(): React.JSX.Element {
                               fontWeight: 600,
                             }}
                           >
-                            On hand
+                            {t("dash.colOnHand")}
                           </th>
                           <th
                             style={{
@@ -570,7 +572,7 @@ export function DashboardPage(): React.JSX.Element {
                               fontWeight: 600,
                             }}
                           >
-                            Reorder lvl
+                            {t("dash.colReorder")}
                           </th>
                           <th
                             style={{
@@ -583,7 +585,7 @@ export function DashboardPage(): React.JSX.Element {
                               fontWeight: 600,
                             }}
                           >
-                            Shortfall
+                            {t("dash.colShortfall")}
                           </th>
                           {isOwner && (
                             <th
@@ -596,7 +598,7 @@ export function DashboardPage(): React.JSX.Element {
                                 fontWeight: 600,
                               }}
                             >
-                              Supplier
+                              {t("dash.colSupplier")}
                             </th>
                           )}
                           <th
@@ -610,7 +612,7 @@ export function DashboardPage(): React.JSX.Element {
                               fontWeight: 600,
                             }}
                           >
-                            Action
+                            {t("dash.colAction")}
                           </th>
                         </tr>
                       </thead>
@@ -638,7 +640,7 @@ export function DashboardPage(): React.JSX.Element {
                                   color: "var(--red)",
                                 }}
                               >
-                                {item.quantity} {item.unit ?? "pcs"} left
+                                {t("dash.leftCount", { qty: `${item.quantity} ${item.unit ?? t("common.pcs")}` })}
                               </td>
                               <td
                                 style={{
@@ -657,7 +659,7 @@ export function DashboardPage(): React.JSX.Element {
                                   fontFamily: "var(--font-mono)",
                                 }}
                               >
-                                {shortfall > 0 ? `Need +${shortfall}` : "At limit"}
+                                {shortfall > 0 ? t("dash.needShortfall", { count: shortfall }) : t("dash.atLimit")}
                               </td>
                               {isOwner && (
                                 <td style={{ padding: "var(--space-2) var(--space-3)" }}>
@@ -683,7 +685,7 @@ export function DashboardPage(): React.JSX.Element {
                                         textDecoration: "none",
                                       }}
                                     >
-                                      Order restock
+                                      {t("dash.orderRestock")}
                                     </Link>
                                   )}
                                   <Link
@@ -702,7 +704,7 @@ export function DashboardPage(): React.JSX.Element {
                                       textDecoration: "none",
                                     }}
                                   >
-                                    Restock
+                                    {t("dash.restockBtn")}
                                   </Link>
                                 </div>
                               </td>
@@ -714,8 +716,11 @@ export function DashboardPage(): React.JSX.Element {
                   </div>
                   {lowStockData.totalCount > lowStockData.items.length && (
                     <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                      Showing first {lowStockData.items.length} of {lowStockData.totalCount} items at
-                      or below {lowStockData.threshold} units.
+                      {t("dash.showingFirstLow", {
+                        shown: lowStockData.items.length,
+                        total: lowStockData.totalCount,
+                        threshold: lowStockData.threshold,
+                      })}
                     </div>
                   )}
                 </>
@@ -740,10 +745,10 @@ export function DashboardPage(): React.JSX.Element {
                   margin: 0,
                 }}
               >
-                Recent supplier invoices
+                {t("dash.recentInvoices")}
               </h2>
               {data.recentInvoices.length === 0 ? (
-                <EmptyState title="No supplier invoices yet" />
+                <EmptyState title={t("dash.noSupplierInvoices")} />
               ) : (
                 <div style={{ width: "100%", overflowX: "auto" }}>
                   <table
@@ -770,7 +775,7 @@ export function DashboardPage(): React.JSX.Element {
                             fontWeight: 600,
                           }}
                         >
-                          No.
+                          {t("dash.colNo")}
                         </th>
                         <th
                           style={{
@@ -782,20 +787,7 @@ export function DashboardPage(): React.JSX.Element {
                             fontWeight: 600,
                           }}
                         >
-                          Supplier
-                        </th>
-                        <th
-                          style={{
-                            padding: "var(--space-2) var(--space-3)",
-                            textAlign: "right",
-                            fontSize: "var(--text-xs)",
-                            color: "var(--ink-soft)",
-                            textTransform: "uppercase",
-                            letterSpacing: "0.05em",
-                            fontWeight: 600,
-                          }}
-                        >
-                          Amount (Rs.)
+                          {t("dash.colSupplier")}
                         </th>
                         <th
                           style={{
@@ -808,7 +800,20 @@ export function DashboardPage(): React.JSX.Element {
                             fontWeight: 600,
                           }}
                         >
-                          Status
+                          {t("common.amount")}
+                        </th>
+                        <th
+                          style={{
+                            padding: "var(--space-2) var(--space-3)",
+                            textAlign: "right",
+                            fontSize: "var(--text-xs)",
+                            color: "var(--ink-soft)",
+                            textTransform: "uppercase",
+                            letterSpacing: "0.05em",
+                            fontWeight: 600,
+                          }}
+                        >
+                          {t("dash.colStatus")}
                         </th>
                       </tr>
                     </thead>

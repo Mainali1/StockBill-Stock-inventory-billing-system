@@ -25,12 +25,16 @@ import { Stamp } from "../components/Stamp";
 import { StatCard } from "../components/StatCard";
 import { useToast } from "../components/Toast";
 import { useSession } from "../session";
+import { useTranslation, type TranslationKey } from "../i18n";
+
+type TranslatorFn = (key: TranslationKey, vars?: Record<string, string | number>) => string;
 
 type ReportsViewTab = ReportTab | "expenses";
 
 const EXPENSE_CATEGORIES = ["Rent", "Utilities", "Salaries", "Supplies", "Maintenance", "Other"] as const;
 
 export function ReportsPage(): React.JSX.Element {
+  const { t } = useTranslation();
   const session = useSession();
   const initialRole: UserRole = session?.role ?? "owner";
   const [role, setRole] = useState<UserRole>(initialRole);
@@ -241,25 +245,25 @@ export function ReportsPage(): React.JSX.Element {
             {shopName}
           </div>
           <div style={{ fontSize: "var(--text-sm)", color: "var(--ink-soft)" }}>
-            Report: {tab.toUpperCase()} · {isCurrentOnly ? "Current figures" : `${from} to ${to}`}
+            {t("rep.title")}: {tab.toUpperCase()} · {isCurrentOnly ? t("rep.currentFigures") : `${from} — ${to}`}
           </div>
         </div>
 
         <div className="no-print">
           <PageHeader
-            title="Reports"
+            title={t("rep.title")}
             subtitle={
               isOwner
-                ? "Sales and profit for the period you choose"
-                : "Sales and stock summary for the period you choose"
+                ? t("rep.subtitleOwner")
+                : t("rep.subtitleClerk")
             }
             right={
               <div style={{ display: "flex", gap: "var(--space-2)" }}>
                 <Button variant="secondary" onClick={handleExportCsv}>
-                  Export CSV
+                  {t("rep.exportCsv")}
                 </Button>
                 <Button variant="primary" onClick={handlePrint}>
-                  Print report
+                  {t("rep.printReport")}
                 </Button>
               </div>
             }
@@ -296,7 +300,7 @@ export function ReportsPage(): React.JSX.Element {
                 color: tab === "sales" ? "var(--paper-hi)" : "var(--ink)",
               }}
             >
-              Sales
+              {t("rep.tabSales")}
             </button>
             {isOwner && (
               <button
@@ -314,7 +318,7 @@ export function ReportsPage(): React.JSX.Element {
                   color: tab === "profit" ? "var(--paper-hi)" : "var(--ink)",
                 }}
               >
-                Profit
+                {t("rep.tabProfit")}
               </button>
             )}
             <button
@@ -332,7 +336,7 @@ export function ReportsPage(): React.JSX.Element {
                 color: tab === "stock" ? "var(--paper-hi)" : "var(--ink)",
               }}
             >
-              Stock
+              {t("rep.tabStock")}
             </button>
             {isOwner && (
               <button
@@ -350,7 +354,7 @@ export function ReportsPage(): React.JSX.Element {
                   color: tab === "dues" ? "var(--paper-hi)" : "var(--ink)",
                 }}
               >
-                Supplier dues
+                {t("rep.tabDues")}
               </button>
             )}
             {isOwner && (
@@ -369,7 +373,7 @@ export function ReportsPage(): React.JSX.Element {
                   color: tab === "expenses" ? "var(--paper-hi)" : "var(--ink)",
                 }}
               >
-                Expenses
+                {t("rep.tabExpenses")}
               </button>
             )}
           </div>
@@ -378,21 +382,21 @@ export function ReportsPage(): React.JSX.Element {
           <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
             {isCurrentOnly ? (
               <span style={{ fontSize: "var(--text-sm)", color: "var(--ink-soft)", fontStyle: "italic" }}>
-                Current figures
+                {t("rep.currentFigures")}
               </span>
             ) : (
               <>
                 <Chip selected={preset === "today"} onClick={() => handlePresetChange("today")}>
-                  Today
+                  {t("rep.today")}
                 </Chip>
                 <Chip selected={preset === "week"} onClick={() => handlePresetChange("week")}>
-                  This week
+                  {t("rep.thisWeek")}
                 </Chip>
                 <Chip selected={preset === "month"} onClick={() => handlePresetChange("month")}>
-                  This month
+                  {t("rep.thisMonth")}
                 </Chip>
                 <Chip selected={preset === "custom"} onClick={() => handlePresetChange("custom")}>
-                  Custom
+                  {t("rep.custom")}
                 </Chip>
               </>
             )}
@@ -413,11 +417,11 @@ export function ReportsPage(): React.JSX.Element {
             }}
           >
             <label style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", fontSize: "var(--text-sm)" }}>
-              <span>From:</span>
+              <span>{t("rep.from")}</span>
               <TextInput type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
             </label>
             <label style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", fontSize: "var(--text-sm)" }}>
-              <span>To:</span>
+              <span>{t("rep.to")}</span>
               <TextInput type="date" value={to} onChange={(e) => setTo(e.target.value)} />
             </label>
           </div>
@@ -427,40 +431,40 @@ export function ReportsPage(): React.JSX.Element {
         {loading ? (
           <Loading />
         ) : error ? (
-          <EmptyState title="Could not load report" hint={error} />
+          <EmptyState title={t("rep.couldNotLoad")} hint={error} />
         ) : tab === "expenses" && isOwner ? (
           <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-5)" }}>
             <div style={{ display: "flex", gap: "var(--space-4)" }}>
               <div style={{ flex: 1 }}>
-                <StatCard label="OPERATING EXPENSES" value={formatCard(expensesTotal)} tone={expensesTotal > 0 ? "bad" : "default"} />
+                <StatCard label={t("rep.operatingExpenses")} value={formatCard(expensesTotal)} tone={expensesTotal > 0 ? "bad" : "default"} />
               </div>
               <div style={{ flex: 1 }}>
-                <StatCard label="EXPENSE ENTRIES" value={expensesList.length.toString()} />
+                <StatCard label={t("rep.expenseEntries")} value={expensesList.length.toString()} />
               </div>
             </div>
 
             <div style={{ display: "flex", gap: "var(--space-6)", alignItems: "flex-start", flexWrap: "wrap" }}>
               <div style={{ flex: "1 1 320px" }}>
-                <Panel title="Record operating expense">
+                <Panel title={t("rep.recordExpense")}>
                   <form onSubmit={handleSaveExpense} style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
-                    <Field label="Date">
+                    <Field label={t("common.date")}>
                       <TextInput type="date" value={expDate} onChange={(e) => setExpDate(e.target.value)} />
                     </Field>
-                    <Field label="Category">
+                    <Field label={t("common.category")}>
                       <Select value={expCategory} onChange={(e) => setExpCategory(e.target.value)}>
                         {EXPENSE_CATEGORIES.map((cat) => (
                           <option key={cat} value={cat}>{cat}</option>
                         ))}
                       </Select>
                     </Field>
-                    <Field label="Description">
+                    <Field label={t("rep.colDescription")}>
                       <TextInput
                         value={expDescription}
                         onChange={(e) => setExpDescription(e.target.value)}
                         placeholder="e.g. Monthly shop rent"
                       />
                     </Field>
-                    <Field label="Amount (Rs.)">
+                    <Field label={t("common.amount")}>
                       <TextInput
                         mono
                         value={expAmountRupees}
@@ -469,7 +473,7 @@ export function ReportsPage(): React.JSX.Element {
                       />
                     </Field>
                     <Button type="submit" variant="primary" disabled={savingExpense}>
-                      Save expense
+                      {t("rep.saveExpense")}
                     </Button>
                   </form>
                 </Panel>
@@ -478,10 +482,10 @@ export function ReportsPage(): React.JSX.Element {
               <div style={{ flex: "2 1 460px" }}>
                 <DataTable
                   columns={[
-                    { header: "Date", mono: true, render: (e) => e.expenseDate },
-                    { header: "Category", render: (e) => <strong>{e.category}</strong> },
-                    { header: "Description", render: (e) => e.description },
-                    { header: "Amount", align: "right", mono: true, render: (e) => formatTable(e.amount) },
+                    { header: t("rep.colDate"), mono: true, render: (e) => e.expenseDate },
+                    { header: t("rep.colCategory"), render: (e) => <strong>{e.category}</strong> },
+                    { header: t("rep.colDescription"), render: (e) => e.description },
+                    { header: t("rep.colAmount"), align: "right", mono: true, render: (e) => formatTable(e.amount) },
                     {
                       header: "",
                       align: "right",
@@ -491,49 +495,48 @@ export function ReportsPage(): React.JSX.Element {
                           onClick={() => void handleDeleteExpense(e.id)}
                           style={{ minHeight: "32px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)", color: "var(--red)" }}
                         >
-                          Delete
+                          {t("common.delete")}
                         </Button>
                       ),
                     },
                   ]}
                   rows={expensesList}
                   rowKey={(e) => e.id}
-                  emptyTitle="No expenses recorded in this period"
-                  emptyHint="Record shop rent, electricity, salaries or transport costs on the left."
+                  emptyTitle={t("rep.noExpenses")}
+                  emptyHint={t("rep.noExpensesHint")}
                 />
               </div>
             </div>
           </div>
         ) : !report ? (
-          <EmptyState title="No report data" />
+          <EmptyState title={t("rep.noData")} />
         ) : (
-          renderReportContent(report, from, isOwner)
+          renderReportContent(report, from, isOwner, t)
         )}
       </PageFrame>
     </>
   );
 }
 
-function renderReportContent(report: ReportDto, from: string, isOwner: boolean): React.JSX.Element {
+function renderReportContent(report: ReportDto, from: string, isOwner: boolean, t: TranslatorFn): React.JSX.Element {
   if (report.tab === "sales") {
-    return renderSalesReport(report, from, isOwner);
+    return renderSalesReport(report, from, isOwner, t);
   }
   if (report.tab === "profit") {
-    return renderProfitReport(report);
+    return renderProfitReport(report, t);
   }
   if (report.tab === "stock") {
-    return renderStockReport(report, isOwner);
+    return renderStockReport(report, isOwner, t);
   }
   if (report.tab === "dues") {
-    return renderDuesReport(report);
+    return renderDuesReport(report, t);
   }
   return <div />;
 }
 
-function renderSalesReport(report: SalesReportDto, from: string, isOwner: boolean): React.JSX.Element {
+function renderSalesReport(report: SalesReportDto, from: string, isOwner: boolean, t: TranslatorFn): React.JSX.Element {
   const isSingleDay = report.byHour !== null;
   const groups: BarGroup[] = report.byDay.map((d, index) => {
-    // If range is over 31 days, show only first of each week (approx every 7th day)
     const isOver31 = report.byDay.length > 31;
     let label = formatShort(d.date);
     if (isOver31 && index % 7 !== 0 && index !== 0) {
@@ -557,15 +560,15 @@ function renderSalesReport(report: SalesReportDto, from: string, isOwner: boolea
       {/* Stat Cards */}
       <div style={{ display: "flex", gap: "var(--space-4)" }}>
         <div style={{ flex: 1 }}>
-          <StatCard label="TOTAL SALES" value={formatCard(report.total)} />
+          <StatCard label={t("rep.totalSales")} value={formatCard(report.total)} />
         </div>
         <div style={{ flex: 1 }}>
-          <StatCard label="SALE ROWS" value={report.count.toString()} />
+          <StatCard label={t("rep.saleRows")} value={report.count.toString()} />
         </div>
       </div>
 
       {!hasSales ? (
-        <EmptyState title="No sales in this period" hint="Try adjusting the selected date range." />
+        <EmptyState title={t("rep.noSales")} hint={t("rep.noSalesHint")} />
       ) : (
         <>
           {/* By day chart */}
@@ -578,7 +581,7 @@ function renderSalesReport(report: SalesReportDto, from: string, isOwner: boolea
                 marginBottom: "var(--space-3)",
               }}
             >
-              Sales by day
+              {t("rep.salesByDay")}
             </div>
             <BarChart groups={groups} valueFormatter={(v) => formatCard(v)} height={160} />
           </div>
@@ -594,7 +597,7 @@ function renderSalesReport(report: SalesReportDto, from: string, isOwner: boolea
                   marginBottom: "var(--space-3)",
                 }}
               >
-                By hour ({formatLong(from)})
+                {t("rep.byHour", { date: formatLong(from) })}
               </div>
               <BarChart groups={hourlyGroups} valueFormatter={(v) => formatCard(v)} height={140} />
             </div>
@@ -605,17 +608,17 @@ function renderSalesReport(report: SalesReportDto, from: string, isOwner: boolea
             <DataTable
               columns={[
                 {
-                  header: "Date",
+                  header: t("rep.colDate"),
                   render: (row) => formatShort(row.date),
                 },
                 {
-                  header: "Sale rows",
+                  header: t("sales.saleRowsCard"),
                   align: "right",
                   mono: true,
                   render: (row) => row.count.toString(),
                 },
                 {
-                  header: "Sales",
+                  header: t("rep.colSales"),
                   align: "right",
                   mono: true,
                   render: (row) => formatTable(row.sales),
@@ -623,7 +626,7 @@ function renderSalesReport(report: SalesReportDto, from: string, isOwner: boolea
                 ...(isOwner
                   ? [
                       {
-                        header: "Profit",
+                        header: t("rep.colProfit"),
                         align: "right" as const,
                         mono: true,
                         render: (row: SalesReportDto["byDay"][number]) => (
@@ -645,7 +648,7 @@ function renderSalesReport(report: SalesReportDto, from: string, isOwner: boolea
   );
 }
 
-function renderProfitReport(report: ProfitReportDto): React.JSX.Element {
+function renderProfitReport(report: ProfitReportDto, t: TranslatorFn): React.JSX.Element {
   const groups: BarGroup[] = report.byDay.map((d, index) => {
     const isOver31 = report.byDay.length > 31;
     let label = formatShort(d.date);
@@ -670,28 +673,28 @@ function renderProfitReport(report: ProfitReportDto): React.JSX.Element {
     <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-5)" }}>
       {/* Stat Cards */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: "var(--space-4)" }}>
-        <StatCard label="TOTAL SALES" value={formatCard(report.totalSales)} />
-        <StatCard label="COST OF GOODS" value={formatCard(report.costOfGoods)} />
+        <StatCard label={t("rep.totalSales")} value={formatCard(report.totalSales)} />
+        <StatCard label={t("rep.costOfGoods")} value={formatCard(report.costOfGoods)} />
         <StatCard
-          label="GROSS PROFIT"
+          label={t("rep.grossProfit")}
           value={formatCard(report.grossProfit)}
           tone={report.grossProfit < 0 ? "bad" : "good"}
         />
         <StatCard
-          label="OPERATING EXPENSES"
+          label={t("rep.operatingExpenses")}
           value={formatCard(operatingExpenses)}
           tone={operatingExpenses > 0 ? "bad" : "default"}
         />
         <StatCard
-          label="NET PROFIT"
+          label={t("rep.netProfit")}
           value={formatCard(netProfit)}
           tone={netProfit < 0 ? "bad" : "good"}
         />
-        <StatCard label="SALE ROWS" value={report.count.toString()} />
+        <StatCard label={t("rep.saleRows")} value={report.count.toString()} />
       </div>
 
       {!hasSales && expenseBreakdown.length === 0 ? (
-        <EmptyState title="No sales in this period" hint="Try adjusting the selected date range." />
+        <EmptyState title={t("rep.noSales")} hint={t("rep.noSalesHint")} />
       ) : (
         <div style={{ display: "flex", gap: "var(--space-8)", flexWrap: "wrap" }}>
           {/* Left: Paired Chart */}
@@ -704,7 +707,7 @@ function renderProfitReport(report: ProfitReportDto): React.JSX.Element {
                 marginBottom: "var(--space-3)",
               }}
             >
-              Sales and profit by day
+              {t("rep.salesAndProfitByDay")}
             </div>
             <BarChart groups={groups} valueFormatter={(v) => formatCard(v)} height={160} />
             <div
@@ -725,7 +728,7 @@ function renderProfitReport(report: ProfitReportDto): React.JSX.Element {
                     background: "var(--ink)",
                   }}
                 />
-                Sales
+                {t("rep.colSales")}
               </span>
               <span style={{ display: "inline-flex", alignItems: "center", gap: "var(--space-1)" }}>
                 <span
@@ -736,7 +739,7 @@ function renderProfitReport(report: ProfitReportDto): React.JSX.Element {
                     background: "var(--green)",
                   }}
                 />
-                Profit
+                {t("rep.colProfit")}
               </span>
             </div>
           </div>
@@ -752,28 +755,28 @@ function renderProfitReport(report: ProfitReportDto): React.JSX.Element {
                   marginBottom: "var(--space-3)",
                 }}
               >
-                Top selling products
+                {t("rep.topSelling")}
               </div>
               <DataTable
                 columns={[
                   {
-                    header: "Product",
+                    header: t("rep.colProduct"),
                     render: (row) => row.name,
                   },
                   {
-                    header: "Sold",
+                    header: t("rep.colSold"),
                     align: "right",
                     mono: true,
                     render: (row) => row.sold.toString(),
                   },
                   {
-                    header: "Sales",
+                    header: t("rep.colSales"),
                     align: "right",
                     mono: true,
                     render: (row) => formatTable(row.sales),
                   },
                   {
-                    header: "Profit",
+                    header: t("rep.colProfit"),
                     align: "right",
                     mono: true,
                     render: (row) => (
@@ -785,7 +788,7 @@ function renderProfitReport(report: ProfitReportDto): React.JSX.Element {
                 ]}
                 rows={report.top}
                 rowKey={(r) => r.productId}
-                emptyTitle="No products sold"
+                emptyTitle={t("rep.noSales")}
               />
             </div>
 
@@ -799,12 +802,12 @@ function renderProfitReport(report: ProfitReportDto): React.JSX.Element {
                     marginBottom: "var(--space-3)",
                   }}
                 >
-                  Operating expense breakdown
+                  {t("rep.expenseBreakdown")}
                 </div>
                 <DataTable
                   columns={[
-                    { header: "Category", render: (row) => row.category },
-                    { header: "Total", align: "right", mono: true, render: (row) => formatTable(row.total) },
+                    { header: t("rep.colCategory"), render: (row) => row.category },
+                    { header: t("rep.colAmount"), align: "right", mono: true, render: (row) => formatTable(row.total) },
                   ]}
                   rows={expenseBreakdown}
                   rowKey={(r) => r.category}
@@ -818,33 +821,27 @@ function renderProfitReport(report: ProfitReportDto): React.JSX.Element {
   );
 }
 
-function renderStockReport(report: StockReportDto, isOwner: boolean): React.JSX.Element {
+function renderStockReport(report: StockReportDto, isOwner: boolean, t: TranslatorFn): React.JSX.Element {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-5)" }}>
       {/* Stat Cards */}
       <div style={{ display: "flex", gap: "var(--space-4)" }}>
         {isOwner && (
           <div style={{ flex: 1 }}>
-            <StatCard label="STOCK VALUE" value={formatCard(report.valuation)} />
+            <StatCard label={t("rep.stockValue")} value={formatCard(report.valuation)} />
           </div>
         )}
         <div style={{ flex: 1 }}>
-          <StatCard label="PRODUCTS" value={report.productCount.toString()} />
+          <StatCard label={t("rep.productsCard")} value={report.productCount.toString()} />
         </div>
         <div style={{ flex: 1 }}>
           <StatCard
-            label="LOW OR OUT OF STOCK"
+            label={t("rep.lowOrOutCard")}
             value={report.low.length.toString()}
             tone={report.low.length > 0 ? "bad" : "default"}
           />
         </div>
       </div>
-
-      {isOwner && (
-        <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)", fontStyle: "italic" }}>
-          Stock value uses each product's current cost.
-        </div>
-      )}
 
       <div>
         <div
@@ -855,17 +852,17 @@ function renderStockReport(report: StockReportDto, isOwner: boolean): React.JSX.
             marginBottom: "var(--space-3)",
           }}
         >
-          Low and out of stock products
+          {t("rep.lowAndOutTitle")}
         </div>
 
         <DataTable
           columns={[
             {
-              header: "Product",
+              header: t("rep.colProduct"),
               render: (row) => row.name,
             },
             {
-              header: "Qty",
+              header: t("inv.colQty"),
               align: "right",
               mono: true,
               render: (row) => (
@@ -875,32 +872,30 @@ function renderStockReport(report: StockReportDto, isOwner: boolean): React.JSX.
               ),
             },
             {
-              header: "Reorder at",
+              header: t("inv.fieldReorder"),
               align: "right",
               mono: true,
               render: (row) => row.reorderLevel.toString(),
             },
             {
-              header: "Status",
+              header: t("inv.colStatus"),
               align: "center",
               render: (row) => (
-                <Stamp kind={row.status === "OUT" ? "out" : "low"}>
-                  {row.status === "OUT" ? "OUT" : "LOW"}
-                </Stamp>
+                <Stamp kind={row.status === "OUT" ? "out" : "low"} />
               ),
             },
           ]}
           rows={report.low}
           rowKey={(r) => r.id}
-          emptyTitle="All products in stock"
-          emptyHint="No items are below reorder level."
+          emptyTitle={t("rep.allInStockTitle")}
+          emptyHint={t("rep.allInStockHint")}
         />
       </div>
     </div>
   );
 }
 
-function renderDuesReport(report: DuesReportDto): React.JSX.Element {
+function renderDuesReport(report: DuesReportDto, t: TranslatorFn): React.JSX.Element {
   const tableRows = [
     ...report.suppliers.map((s) => ({
       key: s.id.toString(),
@@ -910,7 +905,7 @@ function renderDuesReport(report: DuesReportDto): React.JSX.Element {
     })),
     {
       key: "total",
-      name: "Total",
+      name: t("sales.totalLabel"),
       due: report.totalDue,
       isTotal: true,
     },
@@ -922,13 +917,13 @@ function renderDuesReport(report: DuesReportDto): React.JSX.Element {
       <div style={{ display: "flex", gap: "var(--space-4)" }}>
         <div style={{ flex: 1 }}>
           <StatCard
-            label="TOTAL DUE"
+            label={t("rep.totalDueCard")}
             value={formatCard(report.totalDue)}
             tone={report.totalDue > 0 ? "bad" : "default"}
           />
         </div>
         <div style={{ flex: 1 }}>
-          <StatCard label="SUPPLIERS OWED" value={report.suppliers.length.toString()} />
+          <StatCard label={t("rep.suppliersOwedCard")} value={report.suppliers.length.toString()} />
         </div>
       </div>
 
@@ -941,13 +936,13 @@ function renderDuesReport(report: DuesReportDto): React.JSX.Element {
             marginBottom: "var(--space-3)",
           }}
         >
-          Outstanding supplier balances
+          {t("rep.outstandingBalances")}
         </div>
 
         <DataTable
           columns={[
             {
-              header: "Supplier",
+              header: t("inv.colSupplier"),
               render: (row) => (
                 <span style={{ fontWeight: row.isTotal ? 700 : "inherit" }}>
                   {row.name}
@@ -955,7 +950,7 @@ function renderDuesReport(report: DuesReportDto): React.JSX.Element {
               ),
             },
             {
-              header: "Due",
+              header: t("dash.colStatus"),
               align: "right",
               mono: true,
               render: (row) => (
@@ -972,8 +967,8 @@ function renderDuesReport(report: DuesReportDto): React.JSX.Element {
           ]}
           rows={tableRows}
           rowKey={(r) => r.key}
-          emptyTitle="No supplier dues"
-          emptyHint="All supplier invoices have been settled in full."
+          emptyTitle={t("rep.noDuesTitle")}
+          emptyHint={t("rep.noDuesHint")}
         />
       </div>
     </div>

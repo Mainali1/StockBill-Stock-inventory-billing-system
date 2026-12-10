@@ -25,6 +25,7 @@ import { PageHeader } from "../components/PageHeader";
 import { PageFrame } from "../components/PageFrame";
 import { NavBar } from "../components/NavBar";
 import { useSession } from "../session";
+import { useTranslation } from "../i18n";
 import { formatCard, paisaToRupeesString, rupeesToPaisa, formatTable } from "../money";
 import { todayDb } from "../dates";
 import { toCsv } from "../../main/domain/reports";
@@ -125,6 +126,7 @@ export function InventoryPage(): React.JSX.Element {
   const [searchParams, setSearchParams] = useSearchParams();
   const { success, error: toastError } = useToast();
   const session = useSession();
+  const { t } = useTranslation();
 
   const [role, setRole] = useState<UserRole>(session?.role ?? "owner");
   const isOwner = role === "owner";
@@ -449,7 +451,7 @@ export function InventoryPage(): React.JSX.Element {
 
   const priceBelowCostWarning =
     marginStats && marginStats.price < marginStats.cost
-      ? "Price is lower than cost. You will lose money on each sale."
+      ? t("inv.priceBelowCost")
       : null;
 
   const handleAutoGenerateCode = () => {
@@ -504,13 +506,13 @@ export function InventoryPage(): React.JSX.Element {
     const errors: Record<string, string> = {};
 
     if (!formData.name.trim()) {
-      errors["name"] = "Name is required.";
+      errors["name"] = t("inv.errNameRequired");
     }
     if (!formData.category.trim()) {
-      errors["category"] = "Category is required.";
+      errors["category"] = t("inv.errCategoryRequired");
     }
     if (!formData.supplierId || formData.supplierId <= 0) {
-      errors["supplierId"] = "Supplier is required. Add or select a supplier first.";
+      errors["supplierId"] = t("inv.errSupplierRequired");
     }
 
     try {
@@ -529,7 +531,7 @@ export function InventoryPage(): React.JSX.Element {
 
     const qtyNum = Number(formData.quantity);
     if (!Number.isInteger(qtyNum) || qtyNum < 0 || formData.quantity.trim() === "") {
-      errors["quantity"] = "Enter a whole number of 0 or more.";
+      errors["quantity"] = t("inv.errWholeNumber");
       qty = 0;
     } else {
       qty = qtyNum;
@@ -537,7 +539,7 @@ export function InventoryPage(): React.JSX.Element {
 
     const reorderNum = Number(formData.reorderLevel);
     if (!Number.isInteger(reorderNum) || reorderNum < 0 || formData.reorderLevel.trim() === "") {
-      errors["reorderLevel"] = "Enter a whole number of 0 or more.";
+      errors["reorderLevel"] = t("inv.errWholeNumber");
       reorder = 0;
     } else {
       reorder = reorderNum;
@@ -830,7 +832,7 @@ export function InventoryPage(): React.JSX.Element {
 
   const columns: Column<ProductDto>[] = [
     {
-      header: "Product",
+      header: t("inv.colProduct"),
       render: (p) => {
         const expState = getExpiryState(p.expiryDate, today);
         return (
@@ -850,11 +852,11 @@ export function InventoryPage(): React.JSX.Element {
             )}
             {(p.batchNo || p.expiryDate) && (
               <div style={{ fontSize: "var(--text-xs)", color: expState === "EXPIRED" ? "var(--red)" : "var(--ink-soft)", fontFamily: "var(--font-mono)" }}>
-                {p.batchNo ? `Batch ${p.batchNo}` : ""}
+                {p.batchNo ? t("inv.batchPrefix", { batch: p.batchNo }) : ""}
                 {p.batchNo && p.expiryDate ? " · " : ""}
-                {p.expiryDate ? `Exp ${p.expiryDate}` : ""}
-                {expState === "EXPIRED" && " · EXPIRED"}
-                {expState === "EXPIRING_SOON" && " · EXPIRING SOON"}
+                {p.expiryDate ? t("inv.expPrefix", { date: p.expiryDate }) : ""}
+                {expState === "EXPIRED" && ` · ${t("inv.expiredTag")}`}
+                {expState === "EXPIRING_SOON" && ` · ${t("inv.expiringSoonTag")}`}
               </div>
             )}
           </div>
@@ -862,13 +864,13 @@ export function InventoryPage(): React.JSX.Element {
       },
     },
     {
-      header: "Category",
+      header: t("inv.colCategory"),
       render: (p) => <span style={{ color: "var(--ink-soft)" }}>{p.category}</span>,
     },
     ...(isOwner
       ? [
           {
-            header: "Supplier",
+            header: t("inv.colSupplier"),
             render: (p: ProductDto) => {
               const allNames =
                 p.supplierNames && p.supplierNames.length > 0
@@ -877,7 +879,7 @@ export function InventoryPage(): React.JSX.Element {
                     ? [p.supplierName]
                     : [];
               if (allNames.length === 0) {
-                return <span style={{ color: "var(--ink-soft)" }}>—</span>;
+                return <span style={{ color: "var(--ink-soft)" }}>{t("common.none")}</span>;
               }
               return (
                 <span style={{ color: "var(--ink-soft)" }} title={allNames.join(", ")}>
@@ -890,7 +892,7 @@ export function InventoryPage(): React.JSX.Element {
         ]
       : []),
     {
-      header: "Qty",
+      header: t("inv.colQty"),
       align: "right",
       mono: true,
       render: (p) => {
@@ -906,11 +908,11 @@ export function InventoryPage(): React.JSX.Element {
                 color: isCritical ? "var(--red)" : isNearing ? "var(--amber)" : "var(--ink)",
               }}
             >
-              {p.quantity} {p.unit ?? "pcs"}
+              {p.quantity} {p.unit ?? t("common.pcs")}
             </span>
             {isNearing && (
               <div style={{ fontSize: "var(--text-xs)", color: "var(--amber)" }}>
-                +{deltaToReorder} above reorder ({p.reorderLevel})
+                {t("inv.aboveReorder", { delta: deltaToReorder, level: p.reorderLevel })}
               </div>
             )}
           </div>
@@ -920,7 +922,7 @@ export function InventoryPage(): React.JSX.Element {
     ...(isOwner
       ? [
           {
-            header: "Cost",
+            header: t("inv.colCost"),
             align: "right" as const,
             mono: true,
             render: (p: ProductDto) => formatTable(p.cost),
@@ -928,21 +930,26 @@ export function InventoryPage(): React.JSX.Element {
         ]
       : []),
     {
-      header: "Price",
+      header: t("inv.colPrice"),
       align: "right",
       mono: true,
       render: (p) => formatTable(p.price),
     },
     {
-      header: "Status",
+      header: t("inv.colStatus"),
       render: (p) => {
         const level = p.alertLevel ?? stockAlertLevel(p.quantity, p.reorderLevel);
         if (level === "NEARING") {
-          return <Stamp kind="nearing">NEAR REORDER</Stamp>;
+          return <Stamp kind="nearing">{t("stamp.nearReorder")}</Stamp>;
         }
         const kind: StampKind =
           p.status === "IN_STOCK" ? "in-stock" : p.status === "LOW" ? "low" : "out";
-        const label = p.status === "IN_STOCK" ? "IN STOCK" : p.status;
+        const label =
+          p.status === "IN_STOCK"
+            ? t("stamp.inStock")
+            : p.status === "LOW"
+              ? t("stamp.low")
+              : t("stamp.out");
         return <Stamp kind={kind}>{label}</Stamp>;
       },
     },
@@ -960,7 +967,7 @@ export function InventoryPage(): React.JSX.Element {
                 }}
                 style={{ minHeight: "32px", padding: "0 var(--space-3)" }}
               >
-                Edit
+                {t("common.edit")}
               </Button>
             ),
           },
@@ -973,11 +980,11 @@ export function InventoryPage(): React.JSX.Element {
       <NavBar />
       <PageFrame>
         <PageHeader
-          title="Inventory"
+          title={t("inv.title")}
           subtitle={
             isOwner
-              ? "Products, stock levels and prices"
-              : "Stock availability and selling prices (read-only)"
+              ? t("inv.subtitleOwner")
+              : t("inv.subtitleClerk")
           }
           right={
             <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
@@ -987,7 +994,7 @@ export function InventoryPage(): React.JSX.Element {
                 disabled={products.length === 0}
                 style={{ minHeight: "40px" }}
               >
-                Export CSV
+                {t("inv.exportCsv")}
               </Button>
               <Button
                 variant="secondary"
@@ -995,7 +1002,7 @@ export function InventoryPage(): React.JSX.Element {
                 disabled={products.length === 0}
                 style={{ minHeight: "40px" }}
               >
-                Print labels
+                {t("inv.printLabels")}
               </Button>
               {isOwner && (
                 <>
@@ -1007,14 +1014,14 @@ export function InventoryPage(): React.JSX.Element {
                     }}
                     style={{ minHeight: "40px" }}
                   >
-                    Import CSV
+                    {t("inv.importCsv")}
                   </Button>
                   <Button
                     variant="primary"
                     onClick={() => requestSelectProduct(null, true)}
                     style={{ minHeight: "40px" }}
                   >
-                    Add product
+                    {t("inv.addProduct")}
                   </Button>
                 </>
               )}
@@ -1025,7 +1032,7 @@ export function InventoryPage(): React.JSX.Element {
         {!loading && !error && effectiveAlerts.totalAlerts > 0 && (
           <div
             role="status"
-            aria-label="Low stock alert notification"
+            aria-label={t("inv.alertBannerLabel")}
             style={{
               display: "flex",
               alignItems: "center",
@@ -1063,9 +1070,12 @@ export function InventoryPage(): React.JSX.Element {
                 {effectiveAlerts.totalAlerts}
               </span>
               <span style={{ fontSize: "var(--text-sm)" }}>
-                <strong>Stock attention needed:</strong>{" "}
-                {effectiveAlerts.outCount} out of stock · {effectiveAlerts.lowCount} low stock ·{" "}
-                {effectiveAlerts.nearingCount} nearing reorder threshold
+                <strong>{t("inv.attentionNeeded")}</strong>{" "}
+                {t("inv.alertCounts", {
+                  out: effectiveAlerts.outCount,
+                  low: effectiveAlerts.lowCount,
+                  nearing: effectiveAlerts.nearingCount,
+                })}
               </span>
             </div>
             <Button
@@ -1076,7 +1086,7 @@ export function InventoryPage(): React.JSX.Element {
               }
               style={{ minHeight: "34px" }}
             >
-              {stockAlertFilter === "alerts" ? "Showing all alerts" : "Show all alerts"}
+              {stockAlertFilter === "alerts" ? t("inv.showingAlerts") : t("inv.showAlerts")}
             </Button>
           </div>
         )}
@@ -1090,24 +1100,24 @@ export function InventoryPage(): React.JSX.Element {
               marginBottom: "var(--space-5)",
             }}
           >
-            <StatCard label="SKUs" value={kpiSummary.skuCount} />
-            <StatCard label="Units in stock" value={kpiSummary.totalUnits} />
+            <StatCard label={t("inv.statSkus")} value={kpiSummary.skuCount} />
+            <StatCard label={t("inv.statUnits")} value={kpiSummary.totalUnits} />
             {isOwner && (
-              <StatCard label="Stock value (cost)" value={formatCard(kpiSummary.costValue)} />
+              <StatCard label={t("inv.statCostVal")} value={formatCard(kpiSummary.costValue)} />
             )}
-            <StatCard label="Retail value" value={formatCard(kpiSummary.retailValue)} />
+            <StatCard label={t("inv.statRetailVal")} value={formatCard(kpiSummary.retailValue)} />
             <StatCard
-              label="Low / out"
+              label={t("inv.statLowOut")}
               value={effectiveAlerts.outCount + effectiveAlerts.lowCount}
               tone={effectiveAlerts.outCount + effectiveAlerts.lowCount > 0 ? "bad" : "good"}
             />
             <StatCard
-              label="Nearing reorder"
+              label={t("inv.statNearing")}
               value={effectiveAlerts.nearingCount}
               tone={effectiveAlerts.nearingCount > 0 ? "bad" : "good"}
             />
             <StatCard
-              label="Expiring ≤30d"
+              label={t("inv.statExpiring")}
               value={kpiSummary.expiringCount}
               tone={kpiSummary.expiringCount > 0 ? "bad" : "default"}
             />
@@ -1136,22 +1146,22 @@ export function InventoryPage(): React.JSX.Element {
             <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
               <div style={{ display: "flex", gap: "var(--space-2)", alignItems: "center", flexWrap: "wrap" }}>
                 <TextInput
-                  aria-label="Search inventory"
-                  placeholder="Search by name or code"
+                  aria-label={t("inv.searchLabel")}
+                  placeholder={t("inv.searchPlaceholder")}
                   value={search}
                   onChange={(e) => handleSearchChange(e.target.value)}
                   style={{ flex: "2 1 220px", minHeight: "40px" }}
                 />
                 {isOwner && (
                   <Select
-                    aria-label="Filter by supplier"
+                    aria-label={t("inv.filterSupplierLabel")}
                     value={selectedSupplierFilter ?? ""}
                     onChange={(e) =>
                       setSelectedSupplierFilter(e.target.value ? Number(e.target.value) : null)
                     }
                     style={{ flex: "1 1 170px", minHeight: "40px" }}
                   >
-                    <option value="">All suppliers</option>
+                    <option value="">{t("inv.allSuppliers")}</option>
                     {suppliers.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.name}
@@ -1176,7 +1186,7 @@ export function InventoryPage(): React.JSX.Element {
                     setExpiringOnly(false);
                   }}
                 >
-                  All
+                  {t("common.all")}
                 </Chip>
                 {categories.map((cat) => (
                   <Chip
@@ -1195,7 +1205,7 @@ export function InventoryPage(): React.JSX.Element {
                     setStockAlertFilter((prev) => (prev === "alerts" ? "all" : "alerts"));
                   }}
                 >
-                  All alerts ({effectiveAlerts.totalAlerts})
+                  {t("inv.chipAllAlerts", { count: effectiveAlerts.totalAlerts })}
                 </Chip>
                 <Chip
                   selected={stockAlertFilter === "out"}
@@ -1203,7 +1213,7 @@ export function InventoryPage(): React.JSX.Element {
                     setStockAlertFilter((prev) => (prev === "out" ? "all" : "out"));
                   }}
                 >
-                  Out of stock ({effectiveAlerts.outCount})
+                  {t("inv.chipOut", { count: effectiveAlerts.outCount })}
                 </Chip>
                 <Chip
                   selected={stockAlertFilter === "low"}
@@ -1211,7 +1221,7 @@ export function InventoryPage(): React.JSX.Element {
                     setStockAlertFilter((prev) => (prev === "low" ? "all" : "low"));
                   }}
                 >
-                  Low stock only
+                  {t("inv.chipLowOnly")}
                 </Chip>
                 <Chip
                   selected={stockAlertFilter === "nearing"}
@@ -1219,7 +1229,7 @@ export function InventoryPage(): React.JSX.Element {
                     setStockAlertFilter((prev) => (prev === "nearing" ? "all" : "nearing"));
                   }}
                 >
-                  Nearing reorder ({effectiveAlerts.nearingCount})
+                  {t("inv.chipNearing", { count: effectiveAlerts.nearingCount })}
                 </Chip>
                 <Chip
                   selected={expiringOnly}
@@ -1227,7 +1237,7 @@ export function InventoryPage(): React.JSX.Element {
                     setExpiringOnly((prev) => !prev);
                   }}
                 >
-                  Expiring / expired
+                  {t("inv.chipExpiring")}
                 </Chip>
               </div>
             </div>
@@ -1260,8 +1270,8 @@ export function InventoryPage(): React.JSX.Element {
                   !debouncedSearch &&
                   !selectedCategory &&
                   stockAlertFilter === "all"
-                    ? "No products yet"
-                    : "No products match"
+                    ? t("inv.emptyTitle")
+                    : t("inv.emptyMatchTitle")
                 }
                 emptyHint={
                   products.length === 0 &&
@@ -1269,9 +1279,9 @@ export function InventoryPage(): React.JSX.Element {
                   !selectedCategory &&
                   stockAlertFilter === "all"
                     ? isOwner
-                      ? "Create a supplier first, then add your product with the button above."
-                      : "Ask the shop owner to add products."
-                    : "Try a different search or filter."
+                      ? t("inv.emptyHintOwner")
+                      : t("inv.emptyHintClerk")
+                    : t("inv.emptyMatchHint")
                 }
               />
             )}
@@ -1280,48 +1290,48 @@ export function InventoryPage(): React.JSX.Element {
           {/* Right section: Panel */}
           {isOwner && (selectedProduct || isNew) && (
             <div style={{ flex: "2 1 320px", minWidth: "300px" }}>
-              <Panel title={isNew ? "New product" : "Edit product"}>
+              <Panel title={isNew ? t("inv.panelNew") : t("inv.panelEdit")}>
                 <form
                   onSubmit={handleSave}
                   style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}
                 >
-                  <Field label="Name" error={fieldErrors["name"]}>
+                  <Field label={t("inv.fieldName")} error={fieldErrors["name"]}>
                     <TextInput
                       value={formData.name}
                       onChange={(e) => handleFieldChange("name", e.target.value)}
-                      placeholder="e.g. Basmati Rice 5kg"
+                      placeholder={t("inv.placeholderName")}
                     />
                   </Field>
 
-                  <Field label="Code (optional)" error={fieldErrors["code"]}>
+                  <Field label={t("inv.fieldCode")} error={fieldErrors["code"]}>
                     <div style={{ display: "flex", gap: "var(--space-2)" }}>
                       <TextInput
                         mono
                         value={formData.code}
                         onChange={(e) => handleFieldChange("code", e.target.value)}
-                        placeholder="e.g. RICE5"
+                        placeholder={t("inv.placeholderCode")}
                         style={{ flex: 1 }}
                       />
                       <Button
                         type="button"
                         variant="secondary"
-                        aria-label="Auto generate code"
+                        aria-label={t("inv.autoCodeAria")}
                         onClick={handleAutoGenerateCode}
                         style={{ minHeight: "36px", padding: "0 var(--space-3)" }}
                       >
-                        Auto
+                        {t("inv.autoCode")}
                       </Button>
                     </div>
                   </Field>
 
                   <div style={{ display: "flex", gap: "var(--space-3)" }}>
                     <div style={{ flex: 2 }}>
-                      <Field label="Category" error={fieldErrors["category"]}>
+                      <Field label={t("common.category")} error={fieldErrors["category"]}>
                         <TextInput
                           list="categories-datalist"
                           value={formData.category}
                           onChange={(e) => handleFieldChange("category", e.target.value)}
-                          placeholder="Category"
+                          placeholder={t("inv.placeholderCategory")}
                         />
                         <datalist id="categories-datalist">
                           {categories.map((cat) => (
@@ -1332,7 +1342,7 @@ export function InventoryPage(): React.JSX.Element {
                     </div>
 
                     <div style={{ flex: 1 }}>
-                      <Field label="Unit" error={fieldErrors["unit"]}>
+                      <Field label={t("inv.fieldUnit")} error={fieldErrors["unit"]}>
                         <TextInput
                           list="units-datalist"
                           value={formData.unit}
@@ -1348,10 +1358,10 @@ export function InventoryPage(): React.JSX.Element {
                     </div>
                   </div>
 
-                  <Field label="Primary supplier (required)" error={fieldErrors["supplierId"]}>
+                  <Field label={t("inv.fieldPrimarySupplier")} error={fieldErrors["supplierId"]}>
                     <div style={{ display: "flex", gap: "var(--space-2)" }}>
                       <Select
-                        aria-label="Primary supplier"
+                        aria-label={t("inv.primarySupplierAria")}
                         value={formData.supplierId ?? ""}
                         onChange={(e) =>
                           handleFieldChange(
@@ -1361,7 +1371,7 @@ export function InventoryPage(): React.JSX.Element {
                         }
                         style={{ flex: 1 }}
                       >
-                        <option value="">Select a supplier...</option>
+                        <option value="">{t("inv.selectSupplierOption")}</option>
                         {suppliers.map((s) => (
                           <option key={s.id} value={s.id}>
                             {s.name}
@@ -1371,14 +1381,14 @@ export function InventoryPage(): React.JSX.Element {
                       <Button
                         type="button"
                         variant="secondary"
-                        aria-label="Add new supplier"
+                        aria-label={t("inv.addNewSupplierAria")}
                         onClick={() => {
                           setQuickSupplierError(null);
                           setQuickSupplierOpen(true);
                         }}
                         style={{ minHeight: "36px", padding: "0 var(--space-3)" }}
                       >
-                        + New
+                        {t("inv.quickNewSupplier")}
                       </Button>
                     </div>
                     {suppliers.length === 0 && (
@@ -1389,7 +1399,7 @@ export function InventoryPage(): React.JSX.Element {
                           color: "var(--red)",
                         }}
                       >
-                        Products cannot be added without a supplier. Click + New to add a supplier first.
+                        {t("inv.noSupplierWarning")}
                       </div>
                     )}
                     {suppliers.length > 1 && formData.supplierId !== null && (
@@ -1401,7 +1411,7 @@ export function InventoryPage(): React.JSX.Element {
                             marginBottom: "4px",
                           }}
                         >
-                          Additional suppliers for this item:
+                          {t("inv.additionalSuppliers")}
                         </div>
                         <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-2)" }}>
                           {suppliers
@@ -1437,7 +1447,7 @@ export function InventoryPage(): React.JSX.Element {
 
                   <div style={{ display: "flex", gap: "var(--space-3)" }}>
                     <div style={{ flex: 1 }}>
-                      <Field label="Cost (Rs.)" error={fieldErrors["cost"]}>
+                      <Field label={t("inv.fieldCost")} error={fieldErrors["cost"]}>
                         <TextInput
                           mono
                           value={formData.costRupees}
@@ -1448,7 +1458,7 @@ export function InventoryPage(): React.JSX.Element {
                     </div>
 
                     <div style={{ flex: 1 }}>
-                      <Field label="Price (Rs.)" error={fieldErrors["price"]}>
+                      <Field label={t("inv.fieldPrice")} error={fieldErrors["price"]}>
                         <TextInput
                           mono
                           value={formData.priceRupees}
@@ -1486,19 +1496,19 @@ export function InventoryPage(): React.JSX.Element {
                       }}
                     >
                       <span>
-                        Profit/unit: Rs. {formatTable(marginStats.profitPaisa)}
+                        {t("inv.profitPerUnit", { val: formatTable(marginStats.profitPaisa) })}
                       </span>
                       <span>
-                        Margin: {marginStats.marginPct !== null ? `${marginStats.marginPct.toFixed(1)}%` : "—"}
+                        {t("inv.marginLabel")} {marginStats.marginPct !== null ? `${marginStats.marginPct.toFixed(1)}%` : t("common.none")}
                         {" · "}
-                        Markup: {marginStats.markupPct !== null ? `${marginStats.markupPct.toFixed(1)}%` : "—"}
+                        {t("inv.markupLabel")} {marginStats.markupPct !== null ? `${marginStats.markupPct.toFixed(1)}%` : t("common.none")}
                       </span>
                     </div>
                   )}
 
                   <div style={{ display: "flex", gap: "var(--space-3)" }}>
                     <div style={{ flex: 1 }}>
-                      <Field label="Quantity" error={fieldErrors["quantity"]}>
+                      <Field label={t("inv.fieldQty")} error={fieldErrors["quantity"]}>
                         <TextInput
                           mono
                           type="number"
@@ -1511,7 +1521,7 @@ export function InventoryPage(): React.JSX.Element {
                     </div>
 
                     <div style={{ flex: 1 }}>
-                      <Field label="Reorder at" error={fieldErrors["reorderLevel"]}>
+                      <Field label={t("inv.fieldReorder")} error={fieldErrors["reorderLevel"]}>
                         <TextInput
                           mono
                           type="number"
@@ -1526,17 +1536,17 @@ export function InventoryPage(): React.JSX.Element {
 
                   <div style={{ display: "flex", gap: "var(--space-3)" }}>
                     <div style={{ flex: 1 }}>
-                      <Field label="Batch no. (optional)" error={fieldErrors["batchNo"]}>
+                      <Field label={t("inv.fieldBatch")} error={fieldErrors["batchNo"]}>
                         <TextInput
                           mono
                           value={formData.batchNo}
                           onChange={(e) => handleFieldChange("batchNo", e.target.value)}
-                          placeholder="e.g. B-2611"
+                          placeholder={t("inv.placeholderBatch")}
                         />
                       </Field>
                     </div>
                     <div style={{ flex: 1 }}>
-                      <Field label="Expiry date (optional)" error={fieldErrors["expiryDate"]}>
+                      <Field label={t("inv.fieldExpiry")} error={fieldErrors["expiryDate"]}>
                         <TextInput
                           mono
                           type="date"
@@ -1564,7 +1574,7 @@ export function InventoryPage(): React.JSX.Element {
                           onClick={() => setDeleteConfirmOpen(true)}
                           style={{ flex: 1 }}
                         >
-                          Delete
+                          {t("common.delete")}
                         </Button>
                         <Button
                           type="button"
@@ -1575,12 +1585,12 @@ export function InventoryPage(): React.JSX.Element {
                           }}
                           style={{ flex: 1 }}
                         >
-                          Adjust stock
+                          {t("inv.adjustStockBtn")}
                         </Button>
                       </>
                     )}
                     <Button type="submit" variant="primary" style={{ flex: 2 }}>
-                      Save changes
+                      {t("common.saveChanges")}
                     </Button>
                   </div>
                 </form>
@@ -1603,7 +1613,7 @@ export function InventoryPage(): React.JSX.Element {
                         marginBottom: "var(--space-2)",
                       }}
                     >
-                      Recent stock adjustments
+                      {t("inv.recentAdjustments")}
                     </div>
                     <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                       {adjustments.slice(0, 5).map((adj) => (
@@ -1654,11 +1664,11 @@ export function InventoryPage(): React.JSX.Element {
                         marginBottom: "var(--space-2)",
                       }}
                     >
-                      Stock movement ledger
+                      {t("inv.movementLedger")}
                     </div>
                     {movements.length === 0 ? (
                       <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                        No stock movements recorded yet.
+                        {t("inv.noMovements")}
                       </div>
                     ) : (
                       <div style={{ display: "flex", flexDirection: "column", gap: "4px", maxHeight: "220px", overflowY: "auto" }}>
@@ -1693,7 +1703,7 @@ export function InventoryPage(): React.JSX.Element {
                                 whiteSpace: "nowrap",
                               }}
                             >
-                              {mv.delta > 0 ? `+${mv.delta}` : mv.delta} {formData.unit || "pcs"}
+                              {mv.delta > 0 ? `+${mv.delta}` : mv.delta} {formData.unit || t("common.pcs")}
                             </span>
                           </div>
                         ))}
@@ -1709,9 +1719,9 @@ export function InventoryPage(): React.JSX.Element {
         {/* Confirm discard changes dialog */}
         <ConfirmDialog
           open={pendingSelection !== null}
-          title="Discard unsaved changes?"
-          message="You have unsaved changes in this form. If you continue, your changes will be lost."
-          confirmLabel="Discard changes"
+          title={t("inv.discardTitle")}
+          message={t("inv.discardMsg")}
+          confirmLabel={t("inv.discardBtn")}
           destructive
           onConfirm={() => {
             if (pendingSelection) {
@@ -1725,9 +1735,9 @@ export function InventoryPage(): React.JSX.Element {
         {/* Confirm delete product dialog */}
         <ConfirmDialog
           open={deleteConfirmOpen}
-          title="Delete product"
-          message={`Are you sure you want to delete ${selectedProduct?.name}?`}
-          confirmLabel="Delete"
+          title={t("inv.deleteTitle")}
+          message={t("inv.deleteMsg", { name: selectedProduct?.name ?? "" })}
+          confirmLabel={t("common.delete")}
           destructive
           onConfirm={handleDelete}
           onCancel={() => setDeleteConfirmOpen(false)}
@@ -1763,10 +1773,10 @@ export function InventoryPage(): React.JSX.Element {
               }}
             >
               <h3 id="adjust-stock-title" style={{ margin: 0, fontSize: "var(--text-lg)" }}>
-                Adjust stock: {selectedProduct.name}
+                {t("inv.adjustTitle", { name: selectedProduct.name })}
               </h3>
               <div style={{ fontSize: "var(--text-sm)", color: "var(--ink-soft)" }}>
-                Current stock: <strong>{selectedProduct.quantity}</strong>
+                {t("inv.currentStock")} <strong>{selectedProduct.quantity}</strong>
               </div>
               {adjustError && (
                 <div
@@ -1781,18 +1791,18 @@ export function InventoryPage(): React.JSX.Element {
                   {adjustError}
                 </div>
               )}
-              <Field label="Reason">
+              <Field label={t("inv.reason")}>
                 <Select
                   value={adjustReason}
                   onChange={(e) => setAdjustReason(e.target.value as StockAdjustmentReason)}
                 >
-                  <option value="DAMAGED">Damaged</option>
-                  <option value="EXPIRED">Expired</option>
-                  <option value="RETURN">Customer return (+)</option>
-                  <option value="COUNT_CORRECTION">Physical count correction</option>
+                  <option value="DAMAGED">{t("inv.reasonDamaged")}</option>
+                  <option value="EXPIRED">{t("inv.reasonExpired")}</option>
+                  <option value="RETURN">{t("inv.reasonReturn")}</option>
+                  <option value="COUNT_CORRECTION">{t("inv.reasonCount")}</option>
                 </Select>
               </Field>
-              <Field label="Quantity change (+/-)">
+              <Field label={t("inv.qtyChange")}>
                 <TextInput
                   mono
                   type="number"
@@ -1801,19 +1811,19 @@ export function InventoryPage(): React.JSX.Element {
                   onChange={(e) => setAdjustDelta(e.target.value)}
                 />
               </Field>
-              <Field label="Note (optional)">
+              <Field label={t("inv.noteOptional")}>
                 <TextInput
                   value={adjustNote}
                   onChange={(e) => setAdjustNote(e.target.value)}
-                  placeholder="Reason details"
+                  placeholder={t("inv.notePlaceholder")}
                 />
               </Field>
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-2)" }}>
                 <Button type="button" variant="secondary" onClick={() => setAdjustOpen(false)}>
-                  Cancel
+                  {t("common.cancel")}
                 </Button>
                 <Button type="submit" variant="primary">
-                  Apply adjustment
+                  {t("inv.applyAdjustment")}
                 </Button>
               </div>
             </form>
@@ -1850,7 +1860,7 @@ export function InventoryPage(): React.JSX.Element {
               }}
             >
               <h3 id="quick-supplier-title" style={{ margin: 0, fontSize: "var(--text-lg)" }}>
-                Quick add supplier
+                {t("inv.quickSupplierTitle")}
               </h3>
               {quickSupplierError && (
                 <div
@@ -1865,35 +1875,35 @@ export function InventoryPage(): React.JSX.Element {
                   {quickSupplierError}
                 </div>
               )}
-              <Field label="Supplier name">
+              <Field label={t("inv.supplierName")}>
                 <TextInput
                   autoFocus
                   value={quickSupplierName}
                   onChange={(e) => setQuickSupplierName(e.target.value)}
-                  placeholder="e.g. Koshi Wholesale"
+                  placeholder={t("sup.namePlaceholder")}
                 />
               </Field>
-              <Field label="Phone (optional)">
+              <Field label={t("inv.phoneOptional")}>
                 <TextInput
                   mono
                   value={quickSupplierPhone}
                   onChange={(e) => setQuickSupplierPhone(e.target.value)}
-                  placeholder="e.g. 9800000001"
+                  placeholder={t("sup.phonePlaceholder")}
                 />
               </Field>
-              <Field label="Supplies (optional)">
+              <Field label={t("inv.suppliesOptional")}>
                 <TextInput
                   value={quickSupplierSupplies}
                   onChange={(e) => setQuickSupplierSupplies(e.target.value)}
-                  placeholder="e.g. Grocery staples"
+                  placeholder={t("sup.suppliesPlaceholder")}
                 />
               </Field>
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-2)", marginTop: "var(--space-2)" }}>
                 <Button type="button" variant="secondary" onClick={() => setQuickSupplierOpen(false)}>
-                  Cancel
+                  {t("common.cancel")}
                 </Button>
                 <Button type="submit" variant="primary" disabled={quickSupplierSaving}>
-                  {quickSupplierSaving ? "Saving..." : "Create supplier"}
+                  {quickSupplierSaving ? t("inv.saving") : t("inv.createSupplier")}
                 </Button>
               </div>
             </form>
@@ -1931,7 +1941,7 @@ export function InventoryPage(): React.JSX.Element {
             >
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <h3 id="csv-import-title" style={{ margin: 0, fontSize: "var(--text-lg)" }}>
-                  Bulk import products (CSV)
+                  {t("inv.csvTitle")}
                 </h3>
                 <Button
                   type="button"
@@ -1943,23 +1953,23 @@ export function InventoryPage(): React.JSX.Element {
                   }
                   style={{ fontSize: "var(--text-xs)", padding: "4px 8px" }}
                 >
-                  Fill sample
+                  {t("inv.fillSample")}
                 </Button>
               </div>
 
               <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                Format: <code>name,code,category,cost,price,quantity,reorder_level[,unit[,supplier]]</code> (costs/prices in Rs.). Matching codes or names update existing stock.
+                {t("inv.csvFormatHint")}
               </div>
 
-              <Field label="Default supplier for new items">
+              <Field label={t("inv.defaultCsvSupplier")}>
                 <Select
-                  aria-label="Default supplier for CSV import"
+                  aria-label={t("inv.defaultCsvSupplier")}
                   value={csvDefaultSupplierId ?? ""}
                   onChange={(e) =>
                     setCsvDefaultSupplierId(e.target.value ? Number(e.target.value) : null)
                   }
                 >
-                  <option value="">Select default supplier...</option>
+                  <option value="">{t("inv.selectDefaultSupplier")}</option>
                   {suppliers.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name}
@@ -2015,10 +2025,10 @@ export function InventoryPage(): React.JSX.Element {
 
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-2)" }}>
                 <Button type="button" variant="secondary" onClick={() => setCsvOpen(false)}>
-                  Cancel
+                  {t("common.cancel")}
                 </Button>
                 <Button type="submit" variant="primary">
-                  Import rows
+                  {t("inv.importRows")}
                 </Button>
               </div>
             </form>
@@ -2072,15 +2082,15 @@ export function InventoryPage(): React.JSX.Element {
                 <div className="no-print" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "var(--border-thin) solid var(--ink)", paddingBottom: "var(--space-3)" }}>
                   <div>
                     <h3 id="barcode-labels-title" style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "var(--text-xl)" }}>
-                      Barcode &amp; Price Labels (A4 Sheet)
+                      {t("inv.labelsTitle")}
                     </h3>
                     <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                      Choose label copies per product and print onto sticker sheets ({labelsToPrint.length} labels queued)
+                      {t("inv.labelsHint", { count: labelsToPrint.length })}
                     </div>
                   </div>
                   <div style={{ display: "flex", gap: "var(--space-2)" }}>
                     <Button type="button" variant="secondary" onClick={() => setLabelsOpen(false)}>
-                      Close
+                      {t("common.close")}
                     </Button>
                     <Button
                       type="button"
@@ -2088,7 +2098,7 @@ export function InventoryPage(): React.JSX.Element {
                       disabled={labelsToPrint.length === 0}
                       onClick={handlePrintLabels}
                     >
-                      Print labels sheet
+                      {t("inv.printLabelsSheet")}
                     </Button>
                   </div>
                 </div>
@@ -2115,7 +2125,7 @@ export function InventoryPage(): React.JSX.Element {
                         type="number"
                         min={0}
                         max={40}
-                        aria-label={`Label copies for ${p.name}`}
+                        aria-label={t("inv.labelCopiesAria", { name: p.name })}
                         value={labelCounts[p.id] ?? 0}
                         onChange={(e) => {
                           const qty = Math.max(0, Math.min(40, parseInt(e.target.value, 10) || 0));
@@ -2136,7 +2146,7 @@ export function InventoryPage(): React.JSX.Element {
 
                 {labelsToPrint.length === 0 ? (
                   <div style={{ textAlign: "center", padding: "var(--space-6)", color: "var(--ink-soft)", fontSize: "var(--text-sm)" }}>
-                    Set label count &gt; 0 on any product above to preview and print.
+                    {t("inv.labelsEmptyHint")}
                   </div>
                 ) : (
                   <div

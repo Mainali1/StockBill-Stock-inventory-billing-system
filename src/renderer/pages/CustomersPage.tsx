@@ -15,6 +15,7 @@ import { PageHeader } from "../components/PageHeader";
 import { Panel } from "../components/Panel";
 import { Stamp } from "../components/Stamp";
 import { useToast } from "../components/Toast";
+import { useTranslation } from "../i18n";
 import { formatCard, formatTable, rupeesToPaisa } from "../money";
 import { todayDb } from "../dates";
 
@@ -48,6 +49,7 @@ const emptyForm: CustomerFormState = {
 
 export function CustomersPage(): React.JSX.Element {
   const { success, error: toastError } = useToast();
+  const { t } = useTranslation();
 
   const [customers, setCustomers] = useState<CustomerSummaryDto[]>([]);
   const [totalDue, setTotalDue] = useState(0);
@@ -262,7 +264,7 @@ export function CustomersPage(): React.JSX.Element {
 
   const columns: Column<CustomerSummaryDto>[] = [
     {
-      header: "Customer",
+      header: t("cus.colCustomer"),
       render: (c) => (
         <div>
           <div style={{ fontWeight: 600 }}>{c.name}</div>
@@ -281,12 +283,12 @@ export function CustomersPage(): React.JSX.Element {
       ),
     },
     {
-      header: "Last bill",
+      header: t("cus.colLastBill"),
       mono: true,
       render: (c) => c.lastPurchaseDate ?? "—",
     },
     {
-      header: "Due (Rs.)",
+      header: t("cus.colDue"),
       align: "right",
       mono: true,
       render: (c) => (
@@ -307,11 +309,11 @@ export function CustomersPage(): React.JSX.Element {
       <NavBar />
       <PageFrame>
         <PageHeader
-          title="Customers (Khata)"
-          subtitle="Credit accounts, receivables and payment ledger"
+          title={t("cus.title")}
+          subtitle={t("cus.subtitle")}
           right={
             <Button variant="primary" onClick={startCreate} style={{ minHeight: "40px" }}>
-              Add customer
+              {t("cus.addCustomer")}
             </Button>
           }
         />
@@ -335,7 +337,7 @@ export function CustomersPage(): React.JSX.Element {
             }}
           >
             <TextInput
-              placeholder="Search by customer name or phone"
+              placeholder={t("cus.searchPlaceholder")}
               value={search}
               onChange={(e) => handleSearchChange(e.target.value)}
             />
@@ -349,8 +351,8 @@ export function CustomersPage(): React.JSX.Element {
                 rowKey={(c) => c.id}
                 selectedKey={selectedId ?? undefined}
                 onRowClick={(c) => selectCustomer(c.id)}
-                emptyTitle="No customers found"
-                emptyHint="Add a customer to track credit bills and payments."
+                emptyTitle={t("cus.emptyTitle")}
+                emptyHint={t("cus.emptyHint")}
               />
             )}
 
@@ -373,7 +375,7 @@ export function CustomersPage(): React.JSX.Element {
                   fontWeight: 600,
                 }}
               >
-                Total receivable across customers
+                {t("cus.totalReceivable")}
               </span>
               <span
                 style={{
@@ -391,19 +393,19 @@ export function CustomersPage(): React.JSX.Element {
           {/* Right column: Detail or Form */}
           <div style={{ flex: "2 1 360px", minWidth: "320px" }}>
             {mode === "create" || mode === "edit" ? (
-              <Panel title={mode === "create" ? "New customer" : "Edit customer"}>
+              <Panel title={mode === "create" ? t("cus.newCustomer") : t("cus.editCustomer")}>
                 <form
                   onSubmit={handleSaveCustomer}
                   style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}
                 >
-                  <Field label="Name" error={fieldErrors["name"]}>
+                  <Field label={t("common.name")} error={fieldErrors["name"]}>
                     <TextInput
                       value={form.name}
                       onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
                       placeholder="e.g. Aarav Shrestha"
                     />
                   </Field>
-                  <Field label="Phone">
+                  <Field label={t("common.phone")}>
                     <TextInput
                       mono
                       value={form.phone}
@@ -411,14 +413,14 @@ export function CustomersPage(): React.JSX.Element {
                       placeholder="e.g. 9841001122"
                     />
                   </Field>
-                  <Field label="Address">
+                  <Field label={t("common.address")}>
                     <TextInput
                       value={form.address}
                       onChange={(e) => setForm((p) => ({ ...p, address: e.target.value }))}
                       placeholder="Ward / Street"
                     />
                   </Field>
-                  <Field label="Notes">
+                  <Field label={t("common.notes")}>
                     <TextInput
                       value={form.notes}
                       onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
@@ -438,10 +440,10 @@ export function CustomersPage(): React.JSX.Element {
                       variant="secondary"
                       onClick={() => setMode("view")}
                     >
-                      Cancel
+                      {t("common.cancel")}
                     </Button>
                     <Button type="submit" variant="primary">
-                      Save customer
+                      {t("cus.saveCustomer")}
                     </Button>
                   </div>
                 </form>
@@ -460,7 +462,7 @@ export function CustomersPage(): React.JSX.Element {
                   >
                     <div>
                       <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                        BALANCE DUE
+                        {t("cus.balanceDue")}
                       </div>
                       <div
                         style={{
@@ -478,14 +480,14 @@ export function CustomersPage(): React.JSX.Element {
 
                   <div style={{ fontSize: "var(--text-sm)", display: "flex", flexDirection: "column", gap: "4px" }}>
                     <div>
-                      <strong>Phone:</strong> {detail.phone ?? "—"}
+                      <strong>{t("common.phone")}:</strong> {detail.phone ?? "—"}
                     </div>
                     <div>
-                      <strong>Address:</strong> {detail.address ?? "—"}
+                      <strong>{t("common.address")}:</strong> {detail.address ?? "—"}
                     </div>
                     {detail.notes && (
                       <div>
-                        <strong>Notes:</strong> {detail.notes}
+                        <strong>{t("common.notes")}:</strong> {detail.notes}
                       </div>
                     )}
                   </div>
@@ -493,7 +495,7 @@ export function CustomersPage(): React.JSX.Element {
                   <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
                     {detail.due > 0 && (
                       <Button variant="primary" onClick={openPaymentModal}>
-                        Receive payment
+                        {t("cus.receivePayment")}
                       </Button>
                     )}
                     <Button
@@ -508,13 +510,13 @@ export function CustomersPage(): React.JSX.Element {
                         setStatementOpen(true);
                       }}
                     >
-                      Print statement
+                      {t("cus.printStatement")}
                     </Button>
                     <Button variant="secondary" onClick={startEdit}>
-                      Edit
+                      {t("common.edit")}
                     </Button>
                     <Button variant="danger" onClick={() => setDeleteOpen(true)}>
-                      Delete
+                      {t("common.delete")}
                     </Button>
                   </div>
 
@@ -529,10 +531,10 @@ export function CustomersPage(): React.JSX.Element {
                         marginBottom: "var(--space-2)",
                       }}
                     >
-                      Bills ({detail.bills.length})
+                      {t("cus.billsHeading", { count: detail.bills.length })}
                     </h4>
                     {detail.bills.length === 0 ? (
-                      <EmptyState title="No bills yet" />
+                      <EmptyState title={t("cus.noBills")} />
                     ) : (
                       <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                         {detail.bills.map((b) => {
@@ -595,10 +597,10 @@ export function CustomersPage(): React.JSX.Element {
                         marginBottom: "var(--space-2)",
                       }}
                     >
-                      Payments received ({detail.payments.length})
+                      {t("cus.paymentsHeading", { count: detail.payments.length })}
                     </h4>
                     {detail.payments.length === 0 ? (
-                      <EmptyState title="No payments recorded yet" />
+                      <EmptyState title={t("cus.noPaymentsYet")} />
                     ) : (
                       <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                         {detail.payments.map((p) => (
@@ -635,10 +637,10 @@ export function CustomersPage(): React.JSX.Element {
                 </div>
               </Panel>
             ) : (
-              <Panel title="Customer ledger">
+              <Panel title={t("cus.customerLedger")}>
                 <EmptyState
-                  title="Select a customer"
-                  hint="Pick a customer from the left to view credit bills and record payments."
+                  title={t("cus.selectCustomerTitle")}
+                  hint={t("cus.selectCustomerHint")}
                 />
               </Panel>
             )}
@@ -675,11 +677,11 @@ export function CustomersPage(): React.JSX.Element {
               }}
             >
               <h3 id="customer-pay-title" style={{ margin: 0, fontSize: "var(--text-lg)" }}>
-                Receive payment from {detail.name}
+                {t("cus.receiveFromTitle", { name: detail.name })}
               </h3>
 
               <div style={{ fontSize: "var(--text-sm)" }}>
-                Balance due: <strong>{formatCard(detail.due)}</strong>
+                {t("cus.balanceDue")}: <strong>{formatCard(detail.due)}</strong>
               </div>
 
               {payError && (
@@ -696,7 +698,7 @@ export function CustomersPage(): React.JSX.Element {
                 </div>
               )}
 
-              <Field label="Amount (Rs.)">
+              <Field label={t("common.amount")}>
                 <div style={{ display: "flex", gap: "var(--space-2)" }}>
                   <TextInput
                     mono
@@ -709,12 +711,12 @@ export function CustomersPage(): React.JSX.Element {
                     variant="secondary"
                     onClick={() => setPayAmountRupees((detail.due / 100).toFixed(2))}
                   >
-                    Pay full balance
+                    {t("cus.payFullBalance")}
                   </Button>
                 </div>
               </Field>
 
-              <Field label="Note (optional)">
+              <Field label={t("cus.noteOptional")}>
                 <TextInput
                   value={payNote}
                   onChange={(e) => setPayNote(e.target.value)}
@@ -724,10 +726,10 @@ export function CustomersPage(): React.JSX.Element {
 
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-2)" }}>
                 <Button type="button" variant="secondary" onClick={() => setPaymentOpen(false)}>
-                  Cancel
+                  {t("common.cancel")}
                 </Button>
                 <Button type="submit" variant="primary">
-                  Save payment
+                  {t("cus.savePayment")}
                 </Button>
               </div>
             </form>
@@ -736,9 +738,9 @@ export function CustomersPage(): React.JSX.Element {
 
         <ConfirmDialog
           open={deleteOpen}
-          title="Delete customer"
-          message={`Are you sure you want to delete ${detail?.name}?`}
-          confirmLabel="Delete"
+          title={t("cus.deleteTitle")}
+          message={t("cus.deleteMsg", { name: detail?.name ?? "" })}
+          confirmLabel={t("common.delete")}
           destructive
           onConfirm={handleDeleteCustomer}
           onCancel={() => setDeleteOpen(false)}
@@ -835,7 +837,7 @@ export function CustomersPage(): React.JSX.Element {
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", borderBottom: "var(--border-thick) solid var(--ink)", paddingBottom: "var(--space-3)" }}>
                   <div>
                     <h3 id="statement-modal-title" style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "var(--text-xl)" }}>
-                      Customer Khata Account Statement
+                      {t("cus.statementTitle")}
                     </h3>
                     <div style={{ fontSize: "var(--text-sm)", fontWeight: 600 }}>{detail.name}</div>
                     <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
@@ -843,26 +845,26 @@ export function CustomersPage(): React.JSX.Element {
                     </div>
                   </div>
                   <div style={{ textAlign: "right", fontSize: "var(--text-xs)", fontFamily: "var(--font-mono)" }}>
-                    <div>Period: {statementFrom} to {statementTo}</div>
-                    <div style={{ marginTop: "4px" }}>Current Balance Due: <strong>{formatCard(detail.due)}</strong></div>
+                    <div>{statementFrom} — {statementTo}</div>
+                    <div style={{ marginTop: "4px" }}>{t("cus.balanceDue")}: <strong>{formatCard(detail.due)}</strong></div>
                   </div>
                 </div>
 
                 <div className="no-print" style={{ display: "flex", gap: "var(--space-3)", alignItems: "flex-end", flexWrap: "wrap" }}>
                   <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "var(--text-xs)" }}>
-                    <span>From date</span>
+                    <span>{t("rep.from")}</span>
                     <TextInput type="date" value={statementFrom} onChange={(e) => setStatementFrom(e.target.value)} />
                   </label>
                   <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "var(--text-xs)" }}>
-                    <span>To date</span>
+                    <span>{t("rep.to")}</span>
                     <TextInput type="date" value={statementTo} onChange={(e) => setStatementTo(e.target.value)} />
                   </label>
                   <div style={{ marginLeft: "auto", display: "flex", gap: "var(--space-2)" }}>
                     <Button type="button" variant="secondary" onClick={() => setStatementOpen(false)}>
-                      Close
+                      {t("common.close")}
                     </Button>
                     <Button type="button" variant="primary" onClick={handlePrintStatement}>
-                      Print / Save PDF
+                      {t("cus.printSavePdf")}
                     </Button>
                   </div>
                 </div>
@@ -870,7 +872,7 @@ export function CustomersPage(): React.JSX.Element {
                 <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-xs)", border: "var(--border-thin) solid var(--ink)" }}>
                   <thead>
                     <tr style={{ background: "var(--paper)", borderBottom: "var(--border-thin) solid var(--ink)" }}>
-                      <th style={{ textAlign: "left", padding: "8px" }}>Date</th>
+                      <th style={{ textAlign: "left", padding: "8px" }}>{t("common.date")}</th>
                       <th style={{ textAlign: "left", padding: "8px" }}>Ref</th>
                       <th style={{ textAlign: "left", padding: "8px" }}>Particulars</th>
                       <th style={{ textAlign: "right", padding: "8px" }}>Debit (Rs.)</th>
@@ -882,7 +884,7 @@ export function CustomersPage(): React.JSX.Element {
                     <tr style={{ borderBottom: "var(--border-thin) solid var(--rule)", fontStyle: "italic" }}>
                       <td style={{ padding: "6px 8px", fontFamily: "var(--font-mono)" }}>{statementFrom}</td>
                       <td style={{ padding: "6px 8px" }}>—</td>
-                      <td style={{ padding: "6px 8px" }}>Opening Balance</td>
+                      <td style={{ padding: "6px 8px" }}>{t("cus.openingBalance")}</td>
                       <td style={{ padding: "6px 8px", textAlign: "right" }}>—</td>
                       <td style={{ padding: "6px 8px", textAlign: "right" }}>—</td>
                       <td style={{ padding: "6px 8px", textAlign: "right", fontFamily: "var(--font-mono)", fontWeight: 700 }}>
@@ -909,7 +911,7 @@ export function CustomersPage(): React.JSX.Element {
                 </table>
 
                 <div style={{ display: "flex", justifyContent: "flex-end", fontFamily: "var(--font-mono)", fontWeight: 700, fontSize: "var(--text-base)" }}>
-                  Closing Statement Balance: {formatCard(running)}
+                  {t("cus.closingBalance")} {formatCard(running)}
                 </div>
               </div>
             </div>

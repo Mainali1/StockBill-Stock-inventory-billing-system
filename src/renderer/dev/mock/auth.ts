@@ -1,4 +1,5 @@
 import type { UserRole } from "@shared/ipc/auth";
+import type { AppLanguage } from "@shared/ipc/settings";
 import type { MockModule } from "../mockApi";
 import { getStore, saveStore } from "./store";
 
@@ -82,6 +83,7 @@ const authMock: MockModule = {
       username: hasUser && session.signedIn ? session.username : null,
       shopName: hasUser ? store.settings.shopName : null,
       role: session.role,
+      language: store.appLanguage ?? "en",
     };
   },
 
@@ -92,6 +94,7 @@ const authMock: MockModule = {
       username: string;
       password: string;
       confirmPassword: string;
+      language?: AppLanguage;
     };
     const shopName = input.shopName.trim();
     const username = input.username.trim();
@@ -99,6 +102,9 @@ const authMock: MockModule = {
       throw { code: "VALIDATION", message: "Shop name and username are required." };
     }
     store.settings.shopName = shopName;
+    if (input.language === "en" || input.language === "ne") {
+      store.appLanguage = input.language;
+    }
     store.hasUser = true;
     store.users = [{ id: 1, username, password: input.password, role: "owner", active: true }];
     store.nextIds.user = 2;

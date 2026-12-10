@@ -1,5 +1,6 @@
 import type { UserRole } from "@shared/ipc/auth";
 import type {
+  AppLanguage,
   AutoBackupConfigDto,
   AutoBackupStateDto,
   ShopSettingsDto,
@@ -123,6 +124,19 @@ const settingsMock: MockModule = {
     };
     saveStore();
     return { ...store.settings };
+  },
+
+  "language:get": () => {
+    return { language: getStore().appLanguage ?? "en" };
+  },
+
+  "language:set": (payload: unknown) => {
+    const store = getStore();
+    const input = (payload ?? {}) as { language?: AppLanguage };
+    const language: AppLanguage = input.language === "ne" ? "ne" : "en";
+    store.appLanguage = language;
+    saveStore();
+    return { language };
   },
 
   "window:getMode": () => {

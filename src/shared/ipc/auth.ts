@@ -1,3 +1,5 @@
+import type { AppLanguage } from "./settings";
+
 export type UserRole = "owner" | "cashier";
 
 export interface AuthChannels {
@@ -10,10 +12,17 @@ export interface AuthChannels {
       username: string | null;
       shopName: string | null;
       role?: UserRole;
+      language?: AppLanguage;
     };
   };
   "auth:setup": {
-    in: { shopName: string; username: string; password: string; confirmPassword: string };
+    in: {
+      shopName: string;
+      username: string;
+      password: string;
+      confirmPassword: string;
+      language?: AppLanguage;
+    };
     out: { username: string; shopName: string; role?: UserRole };
   };
   "auth:login": {

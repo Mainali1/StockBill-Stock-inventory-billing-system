@@ -26,6 +26,7 @@ import {
   formatTable,
 } from "../money";
 import { todayDb, formatShort } from "../dates";
+import { useTranslation } from "../i18n";
 
 interface ProductOption {
   id: number;
@@ -46,6 +47,7 @@ interface InvoiceFormItem {
 export function SuppliersPage(): React.JSX.Element {
   const [searchParams, setSearchParams] = useSearchParams();
   const { success, error: toastError } = useToast();
+  const { t } = useTranslation();
 
   const [suppliers, setSuppliers] = useState<SupplierSummaryDto[]>([]);
   const [totalDue, setTotalDue] = useState(0);
@@ -711,14 +713,14 @@ export function SuppliersPage(): React.JSX.Element {
 
   const columns: Column<SupplierSummaryDto>[] = [
     {
-      header: "Supplier",
+      header: t("sup.colSupplier"),
       render: (s) => <span style={{ fontWeight: 600 }}>{s.name}</span>,
     },
     {
-      header: "Supplies",
+      header: t("sup.colSupplies"),
       render: (s) => (
         <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-          <span style={{ color: "var(--ink-soft)" }}>{s.supplies ?? "—"}</span>
+          <span style={{ color: "var(--ink-soft)" }}>{s.supplies ?? t("common.none")}</span>
           {typeof s.suppliedCount === "number" && (
             <span
               style={{
@@ -727,22 +729,24 @@ export function SuppliersPage(): React.JSX.Element {
                 color: "var(--ink-soft)",
               }}
             >
-              {s.suppliedCount} {s.suppliedCount === 1 ? "item" : "items"}
+              {s.suppliedCount === 1
+                ? t("sup.itemCountOne", { count: s.suppliedCount })
+                : t("sup.itemCountMany", { count: s.suppliedCount })}
             </span>
           )}
         </div>
       ),
     },
     {
-      header: "Last order",
+      header: t("sup.colLastOrder"),
       render: (s) => (
         <span style={{ color: "var(--ink-soft)" }}>
-          {s.lastInvoiceDate ? formatShort(s.lastInvoiceDate) : "—"}
+          {s.lastInvoiceDate ? formatShort(s.lastInvoiceDate) : t("common.none")}
         </span>
       ),
     },
     {
-      header: "Due (Rs.)",
+      header: t("sup.colDue"),
       align: "right",
       mono: true,
       render: (s) => {
@@ -772,7 +776,7 @@ export function SuppliersPage(): React.JSX.Element {
           }}
           style={{ minHeight: "32px", padding: "0 var(--space-3)" }}
         >
-          View
+          {t("sup.view")}
         </Button>
       ),
     },
@@ -783,15 +787,15 @@ export function SuppliersPage(): React.JSX.Element {
       <NavBar />
       <PageFrame>
         <PageHeader
-          title="Suppliers"
-          subtitle="Who you buy from, and what you owe"
+          title={t("sup.title")}
+          subtitle={t("sup.subtitleAlt")}
           right={
             <Button
               variant="primary"
               onClick={handleOpenAddSupplier}
               style={{ minHeight: "40px" }}
             >
-              Add supplier
+              {t("sup.addSupplier")}
             </Button>
           }
         />
@@ -816,8 +820,8 @@ export function SuppliersPage(): React.JSX.Element {
             }}
           >
             <TextInput
-              aria-label="Search suppliers"
-              placeholder="Search supplier or item"
+              aria-label={t("sup.searchAria")}
+              placeholder={t("sup.searchAlt")}
               value={search}
               onChange={(e) => handleSearchChange(e.target.value)}
               style={{ width: "100%", minHeight: "40px" }}
@@ -840,13 +844,13 @@ export function SuppliersPage(): React.JSX.Element {
                   }}
                   emptyTitle={
                     suppliers.length === 0 && !debouncedSearch
-                      ? "No suppliers yet"
-                      : "No suppliers match"
+                      ? t("sup.emptyListTitle")
+                      : t("sup.emptyMatchTitle")
                   }
                   emptyHint={
                     suppliers.length === 0 && !debouncedSearch
-                      ? "Add a supplier here first before adding products in Inventory."
-                      : "Try a different search."
+                      ? t("sup.emptyListHint")
+                      : t("sup.emptyMatchHint")
                   }
                 />
 
@@ -860,7 +864,7 @@ export function SuppliersPage(): React.JSX.Element {
                     fontWeight: 700,
                   }}
                 >
-                  <span>Total dues</span>
+                  <span>{t("sup.totalDuesFooter")}</span>
                   <span
                     style={{
                       fontFamily: "var(--font-mono)",
@@ -877,59 +881,59 @@ export function SuppliersPage(): React.JSX.Element {
           {/* Right section: Detail / Supplier Form / Invoice Form Panel */}
           <div style={{ flex: "2 1 360px", minWidth: "320px" }}>
             {mode === "supplierForm" && (
-              <Panel title={isNewSupplier ? "New supplier" : "Edit supplier"}>
+              <Panel title={isNewSupplier ? t("sup.newSupplierPanel") : t("sup.editSupplierPanel")}>
                 <form
                   onSubmit={handleSaveSupplier}
                   style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}
                 >
-                  <Field label="Name" error={supplierFieldErrors["name"]}>
+                  <Field label={t("common.name")} error={supplierFieldErrors["name"]}>
                     <TextInput
                       value={supplierFormData.name}
                       onChange={(e) =>
                         setSupplierFormData((prev) => ({ ...prev, name: e.target.value }))
                       }
-                      placeholder="e.g. Koshi Wholesale"
+                      placeholder={t("sup.namePlaceholder")}
                     />
                   </Field>
 
-                  <Field label="Contact name" error={supplierFieldErrors["contactName"]}>
+                  <Field label={t("sup.contactName")} error={supplierFieldErrors["contactName"]}>
                     <TextInput
                       value={supplierFormData.contactName ?? ""}
                       onChange={(e) =>
                         setSupplierFormData((prev) => ({ ...prev, contactName: e.target.value }))
                       }
-                      placeholder="e.g. Hari Prasad"
+                      placeholder={t("sup.contactPlaceholder")}
                     />
                   </Field>
 
-                  <Field label="Phone" error={supplierFieldErrors["phone"]}>
+                  <Field label={t("common.phone")} error={supplierFieldErrors["phone"]}>
                     <TextInput
                       mono
                       value={supplierFormData.phone ?? ""}
                       onChange={(e) =>
                         setSupplierFormData((prev) => ({ ...prev, phone: e.target.value }))
                       }
-                      placeholder="e.g. 9800000001"
+                      placeholder={t("sup.phonePlaceholder")}
                     />
                   </Field>
 
-                  <Field label="Address" error={supplierFieldErrors["address"]}>
+                  <Field label={t("common.address")} error={supplierFieldErrors["address"]}>
                     <TextInput
                       value={supplierFormData.address ?? ""}
                       onChange={(e) =>
                         setSupplierFormData((prev) => ({ ...prev, address: e.target.value }))
                       }
-                      placeholder="e.g. Biratnagar"
+                      placeholder={t("sup.addressPlaceholder")}
                     />
                   </Field>
 
-                  <Field label="Supplies" error={supplierFieldErrors["supplies"]}>
+                  <Field label={t("sup.colSupplies")} error={supplierFieldErrors["supplies"]}>
                     <TextInput
                       value={supplierFormData.supplies ?? ""}
                       onChange={(e) =>
                         setSupplierFormData((prev) => ({ ...prev, supplies: e.target.value }))
                       }
-                      placeholder="e.g. Grocery staples"
+                      placeholder={t("sup.suppliesPlaceholder")}
                     />
                   </Field>
 
@@ -949,7 +953,7 @@ export function SuppliersPage(): React.JSX.Element {
                         onClick={() => setDeleteConfirmOpen(true)}
                         style={{ flex: 1 }}
                       >
-                        Delete
+                        {t("common.delete")}
                       </Button>
                     )}
                     <Button
@@ -958,10 +962,10 @@ export function SuppliersPage(): React.JSX.Element {
                       onClick={() => setMode("detail")}
                       style={{ flex: 1 }}
                     >
-                      Cancel
+                      {t("common.cancel")}
                     </Button>
                     <Button type="submit" variant="primary" style={{ flex: 2 }}>
-                      Save supplier
+                      {t("sup.saveSupplier")}
                     </Button>
                   </div>
                 </form>
@@ -969,21 +973,21 @@ export function SuppliersPage(): React.JSX.Element {
             )}
 
             {mode === "invoiceForm" && selectedSupplierDetail && (
-              <Panel title="New invoice">
+              <Panel title={t("sup.newInvoice")}>
                 <form
                   onSubmit={handleSaveInvoice}
                   style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}
                 >
-                  <Field label="Invoice number" error={invoiceFieldErrors["invoiceNo"]}>
+                  <Field label={t("sup.invoiceNumber")} error={invoiceFieldErrors["invoiceNo"]}>
                     <TextInput
                       mono
                       value={invoiceNo}
                       onChange={(e) => setInvoiceNo(e.target.value)}
-                      placeholder="e.g. INV-1002"
+                      placeholder={t("sup.invoiceNoPlaceholder")}
                     />
                   </Field>
 
-                  <Field label="Invoice date" error={invoiceFieldErrors["invoiceDate"]}>
+                  <Field label={t("sup.invoiceDate")} error={invoiceFieldErrors["invoiceDate"]}>
                     <TextInput
                       mono
                       type="date"
@@ -1003,7 +1007,7 @@ export function SuppliersPage(): React.JSX.Element {
                         marginBottom: "var(--space-2)",
                       }}
                     >
-                      Items
+                      {t("sup.itemsHeading")}
                     </div>
 
                     {productOptions.length === 0 && (
@@ -1017,7 +1021,7 @@ export function SuppliersPage(): React.JSX.Element {
                           background: "var(--paper)",
                         }}
                       >
-                        No products in Inventory yet. Create a product below to add it to this invoice.
+                        {t("sup.noProductsForInvoice")}
                       </div>
                     )}
 
@@ -1072,7 +1076,7 @@ export function SuppliersPage(): React.JSX.Element {
                                 onChange={(e) =>
                                   handleInvoiceItemChange(idx, "quantity", e.target.value)
                                 }
-                                placeholder={`Qty (${unitLabel})`}
+                                placeholder={t("sup.qtyWithUnit", { unit: unitLabel })}
                               />
                             </div>
                             <div style={{ flex: 1 }}>
@@ -1082,7 +1086,7 @@ export function SuppliersPage(): React.JSX.Element {
                                 onChange={(e) =>
                                   handleInvoiceItemChange(idx, "unitCostRupees", e.target.value)
                                 }
-                                placeholder="Unit Cost Rs."
+                                placeholder={t("sup.unitCostRsPlaceholder")}
                               />
                             </div>
                           </div>
@@ -1095,14 +1099,14 @@ export function SuppliersPage(): React.JSX.Element {
                                 onChange={(e) =>
                                   handleInvoiceItemChange(idx, "batchNo", e.target.value)
                                 }
-                                placeholder="Batch no. (optional)"
+                                placeholder={t("inv.fieldBatch")}
                               />
                             </div>
                             <div style={{ flex: 1 }}>
                               <TextInput
                                 mono
                                 type="date"
-                                aria-label="Item expiry date (optional)"
+                                aria-label={t("sup.expiryAria")}
                                 value={item.expiryDate}
                                 onChange={(e) =>
                                   handleInvoiceItemChange(idx, "expiryDate", e.target.value)
@@ -1138,7 +1142,7 @@ export function SuppliersPage(): React.JSX.Element {
                         onClick={handleAddInvoiceItem}
                         style={{ flex: 1 }}
                       >
-                        + Add item
+                        {t("sup.addItemBtn")}
                       </Button>
                       <Button
                         type="button"
@@ -1146,7 +1150,7 @@ export function SuppliersPage(): React.JSX.Element {
                         onClick={handleOpenQuickCreateProduct}
                         style={{ flex: 1 }}
                       >
-                        + Create new product
+                        {t("sup.createNewProductBtn")}
                       </Button>
                     </div>
                   </div>
@@ -1170,7 +1174,7 @@ export function SuppliersPage(): React.JSX.Element {
                         color: "var(--ink-soft)",
                       }}
                     >
-                      Total (computed)
+                      {t("sup.totalComputed")}
                     </span>
                     <span
                       style={{
@@ -1183,7 +1187,7 @@ export function SuppliersPage(): React.JSX.Element {
                     </span>
                   </div>
 
-                  <Field label="Paid now (Rs.)" error={invoiceFieldErrors["paidNow"]}>
+                  <Field label={t("sup.paidNow")} error={invoiceFieldErrors["paidNow"]}>
                     <TextInput
                       mono
                       value={paidNowRupees}
@@ -1207,10 +1211,10 @@ export function SuppliersPage(): React.JSX.Element {
                       onClick={() => setMode("detail")}
                       style={{ flex: 1 }}
                     >
-                      Cancel
+                      {t("common.cancel")}
                     </Button>
                     <Button type="submit" variant="primary" style={{ flex: 2 }}>
-                      Save invoice
+                      {t("sup.saveInvoice")}
                     </Button>
                   </div>
                 </form>
@@ -1227,7 +1231,7 @@ export function SuppliersPage(): React.JSX.Element {
                       onClick={handleOpenEditSupplier}
                       style={{ minHeight: "28px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
                     >
-                      Edit
+                      {t("common.edit")}
                     </Button>
                   </div>
                 }
@@ -1255,9 +1259,9 @@ export function SuppliersPage(): React.JSX.Element {
                               color: "var(--ink-soft)",
                             }}
                           >
-                            Contact
+                            {t("sup.contactShort")}
                           </div>
-                          <div>{selectedSupplierDetail.contactName ?? <span style={{ color: "var(--ink-soft)" }}>Not provided</span>}</div>
+                          <div>{selectedSupplierDetail.contactName ?? <span style={{ color: "var(--ink-soft)" }}>{t("sup.notProvided")}</span>}</div>
                         </div>
                         <div style={{ flex: 1 }}>
                           <div
@@ -1269,10 +1273,10 @@ export function SuppliersPage(): React.JSX.Element {
                               color: "var(--ink-soft)",
                             }}
                           >
-                            Phone
+                            {t("common.phone")}
                           </div>
                           <span style={{ fontFamily: "var(--font-mono)" }}>
-                            {selectedSupplierDetail.phone ?? <span style={{ color: "var(--ink-soft)" }}>Not provided</span>}
+                            {selectedSupplierDetail.phone ?? <span style={{ color: "var(--ink-soft)" }}>{t("sup.notProvided")}</span>}
                           </span>
                         </div>
                       </div>
@@ -1287,9 +1291,9 @@ export function SuppliersPage(): React.JSX.Element {
                             color: "var(--ink-soft)",
                           }}
                         >
-                          Address
+                          {t("common.address")}
                         </div>
-                        <div>{selectedSupplierDetail.address ?? <span style={{ color: "var(--ink-soft)" }}>Not provided</span>}</div>
+                        <div>{selectedSupplierDetail.address ?? <span style={{ color: "var(--ink-soft)" }}>{t("sup.notProvided")}</span>}</div>
                       </div>
                     </div>
 
@@ -1311,7 +1315,7 @@ export function SuppliersPage(): React.JSX.Element {
                           color: "var(--ink-soft)",
                         }}
                       >
-                        Balance due
+                        {t("sup.balanceDue")}
                       </span>
                       <span
                         style={{
@@ -1342,7 +1346,7 @@ export function SuppliersPage(): React.JSX.Element {
                             fontSize: "var(--text-base)",
                           }}
                         >
-                          Supplied items ({selectedSupplierDetail.suppliedProducts?.length ?? 0})
+                          {t("sup.suppliedItemsHeading", { count: selectedSupplierDetail.suppliedProducts?.length ?? 0 })}
                         </div>
                         <Button
                           type="button"
@@ -1350,7 +1354,7 @@ export function SuppliersPage(): React.JSX.Element {
                           onClick={handleOpenAssignItems}
                           style={{ minHeight: "32px", padding: "0 var(--space-3)", fontSize: "var(--text-xs)" }}
                         >
-                          Assign items
+                          {t("sup.assignItems")}
                         </Button>
                       </div>
 
@@ -1364,7 +1368,7 @@ export function SuppliersPage(): React.JSX.Element {
                             fontSize: "var(--text-xs)",
                           }}
                         >
-                          No inventory items linked yet. Use Assign items or New invoice to link multiple items to this supplier.
+                          {t("sup.noSuppliedItemsHint")}
                         </div>
                       ) : (
                         <div
@@ -1402,11 +1406,11 @@ export function SuppliersPage(): React.JSX.Element {
                                     </span>
                                   )}
                                   {prod.isPrimary && (
-                                    <Stamp kind="neutral">PRIMARY</Stamp>
+                                    <Stamp kind="neutral">{t("sup.primaryStamp")}</Stamp>
                                   )}
                                 </div>
                                 <div style={{ color: "var(--ink-soft)" }}>
-                                  {prod.category} · Cost {formatTable(prod.cost)} · Price {formatTable(prod.price)}
+                                  {prod.category} · {t("sup.costShort")} {formatTable(prod.cost)} · {t("sup.priceShort")} {formatTable(prod.price)}
                                 </div>
                               </div>
                               <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700, whiteSpace: "nowrap" }}>
@@ -1427,7 +1431,7 @@ export function SuppliersPage(): React.JSX.Element {
                           marginBottom: "var(--space-2)",
                         }}
                       >
-                        Invoice history
+                        {t("sup.invoiceHistory")}
                       </div>
 
                       {selectedSupplierDetail.invoices.length === 0 ? (
@@ -1439,9 +1443,9 @@ export function SuppliersPage(): React.JSX.Element {
                             border: "var(--border-thin) solid var(--rule)",
                           }}
                         >
-                          <div style={{ fontWeight: 600 }}>No invoices yet</div>
+                          <div style={{ fontWeight: 600 }}>{t("sup.noInvoicesYet")}</div>
                           <div style={{ fontSize: "var(--text-xs)", marginTop: "var(--space-1)" }}>
-                            Use New invoice when stock arrives.
+                            {t("sup.noInvoicesHint")}
                           </div>
                         </div>
                       ) : (
@@ -1482,7 +1486,7 @@ export function SuppliersPage(): React.JSX.Element {
                                       {formatShort(inv.invoiceDate)}
                                       {inv.status === "DUE" && inv.paidAmount > 0 && inv.paidAmount < inv.total && (
                                         <span style={{ fontFamily: "var(--font-mono)", marginLeft: "var(--space-2)" }}>
-                                          · Paid {formatCard(inv.paidAmount)} · Bal {formatCard(inv.total - inv.paidAmount)}
+                                          · {t("sup.paidPrefix")} {formatCard(inv.paidAmount)} · {t("sup.balPrefix")} {formatCard(inv.total - inv.paidAmount)}
                                         </span>
                                       )}
                                     </div>
@@ -1504,11 +1508,11 @@ export function SuppliersPage(): React.JSX.Element {
                                       {formatTable(inv.total)}
                                     </span>
                                     <Stamp kind={inv.status === "PAID" ? "paid" : "due"}>
-                                      {inv.status}
+                                      {inv.status === "PAID" ? t("stamp.paid") : t("stamp.due")}
                                     </Stamp>
                                     <Button
                                       variant="secondary"
-                                      aria-label={`Toggle details for ${inv.invoiceNo}`}
+                                      aria-label={t("sup.toggleDetailsAria", { invoiceNo: inv.invoiceNo })}
                                       onClick={() => toggleInvoiceExpanded(inv.id)}
                                       style={{
                                         minHeight: "26px",
@@ -1546,10 +1550,10 @@ export function SuppliersPage(): React.JSX.Element {
                                             textAlign: "left",
                                           }}
                                         >
-                                          <th>Item</th>
-                                          <th style={{ textAlign: "right" }}>Qty</th>
-                                          <th style={{ textAlign: "right" }}>Unit Cost</th>
-                                          <th style={{ textAlign: "right" }}>Total</th>
+                                          <th>{t("sup.colItem")}</th>
+                                          <th style={{ textAlign: "right" }}>{t("sup.colQty")}</th>
+                                          <th style={{ textAlign: "right" }}>{t("sup.colUnitCost")}</th>
+                                          <th style={{ textAlign: "right" }}>{t("sup.colTotal")}</th>
                                         </tr>
                                       </thead>
                                       <tbody>
@@ -1559,9 +1563,9 @@ export function SuppliersPage(): React.JSX.Element {
                                               <div>{it.productName}</div>
                                               {(it.batchNo || it.expiryDate) && (
                                                 <div style={{ color: "var(--ink-soft)", fontFamily: "var(--font-mono)" }}>
-                                                  {it.batchNo ? `Batch ${it.batchNo}` : ""}
+                                                  {it.batchNo ? t("inv.batchPrefix", { batch: it.batchNo }) : ""}
                                                   {it.batchNo && it.expiryDate ? " · " : ""}
-                                                  {it.expiryDate ? `Exp ${it.expiryDate}` : ""}
+                                                  {it.expiryDate ? t("inv.expPrefix", { date: it.expiryDate }) : ""}
                                                 </div>
                                               )}
                                             </td>
@@ -1601,7 +1605,7 @@ export function SuppliersPage(): React.JSX.Element {
                                         onClick={() => setPrintingInvoice(inv)}
                                         style={{ minHeight: "32px", padding: "0 var(--space-3)", fontSize: "var(--text-xs)" }}
                                       >
-                                        Print invoice
+                                        {t("sup.printInvoice")}
                                       </Button>
                                     </div>
                                   </div>
@@ -1628,17 +1632,17 @@ export function SuppliersPage(): React.JSX.Element {
                         onClick={handleOpenNewInvoice}
                         style={{ flex: 1, minHeight: "44px" }}
                       >
-                        New invoice
+                        {t("sup.newInvoice")}
                       </Button>
                       <Button
                         type="button"
                         variant="primary"
                         onClick={handleOpenRecordPayment}
                         disabled={selectedSupplierDetail.due <= 0}
-                        title={selectedSupplierDetail.due <= 0 ? "Nothing is due" : undefined}
+                        title={selectedSupplierDetail.due <= 0 ? t("sup.nothingDueTitle") : undefined}
                         style={{ flex: 1, minHeight: "44px" }}
                       >
-                        Record payment
+                        {t("sup.recordPayment")}
                       </Button>
                     </div>
                   </div>
@@ -1680,7 +1684,7 @@ export function SuppliersPage(): React.JSX.Element {
                   fontSize: "var(--text-xl)",
                 }}
               >
-                Record payment
+                {t("sup.recordPayment")}
               </h2>
               <div
                 style={{
@@ -1689,11 +1693,11 @@ export function SuppliersPage(): React.JSX.Element {
                   marginBottom: "var(--space-3)",
                 }}
               >
-                Balance due: {formatCard(selectedSupplierDetail.due)}
+                {t("sup.balanceDueLabel")} {formatCard(selectedSupplierDetail.due)}
               </div>
 
               <form onSubmit={handleConfirmPayment}>
-                <Field label="Amount to pay (Rs.)" error={paymentError ?? undefined}>
+                <Field label={t("sup.amountToPay")} error={paymentError ?? undefined}>
                   <TextInput
                     mono
                     value={paymentAmountRupees}
@@ -1721,7 +1725,7 @@ export function SuppliersPage(): React.JSX.Element {
                       fontWeight: 600,
                     }}
                   >
-                    Pay full balance
+                    {t("sup.payFullBalance")}
                   </button>
                 </div>
 
@@ -1738,10 +1742,10 @@ export function SuppliersPage(): React.JSX.Element {
                     onClick={() => setPaymentDialogOpen(false)}
                     style={{ flex: 1 }}
                   >
-                    Cancel
+                    {t("common.cancel")}
                   </Button>
                   <Button type="submit" variant="primary" style={{ flex: 2 }}>
-                    Record payment
+                    {t("sup.recordPayment")}
                   </Button>
                 </div>
               </form>
@@ -1779,10 +1783,10 @@ export function SuppliersPage(): React.JSX.Element {
               }}
             >
               <h3 id="quick-product-title" style={{ margin: 0, fontSize: "var(--text-lg)" }}>
-                Create product for invoice
+                {t("sup.createProductTitle")}
               </h3>
               <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                Initial stock starts at 0 and increases when you save invoice for {selectedSupplierDetail.name}.
+                {t("sup.quickProdIntro", { name: selectedSupplierDetail.name })}
               </div>
               {quickProdError && (
                 <div
@@ -1797,43 +1801,43 @@ export function SuppliersPage(): React.JSX.Element {
                   {quickProdError}
                 </div>
               )}
-              <Field label="Product name">
+              <Field label={t("sup.quickProdName")}>
                 <TextInput
                   autoFocus
                   value={quickProdName}
                   onChange={(e) => setQuickProdName(e.target.value)}
-                  placeholder="e.g. Basmati Rice 5kg"
+                  placeholder={t("inv.placeholderName")}
                 />
               </Field>
               <div style={{ display: "flex", gap: "var(--space-2)" }}>
                 <div style={{ flex: 1 }}>
-                  <Field label="Code (optional)">
+                  <Field label={t("inv.fieldCode")}>
                     <TextInput
                       mono
                       value={quickProdCode}
                       onChange={(e) => setQuickProdCode(e.target.value)}
-                      placeholder="e.g. RICE5"
+                      placeholder={t("inv.placeholderCode")}
                     />
                   </Field>
                 </div>
                 <div style={{ flex: 1 }}>
-                  <Field label="Unit">
+                  <Field label={t("inv.fieldUnit")}>
                     <TextInput
                       value={quickProdUnit}
                       onChange={(e) => setQuickProdUnit(e.target.value)}
-                      placeholder="pcs"
+                      placeholder={t("common.pcs")}
                     />
                   </Field>
                 </div>
               </div>
               <div style={{ display: "flex", gap: "var(--space-2)" }}>
                 <div style={{ flex: 2 }}>
-                  <Field label="Category">
+                  <Field label={t("common.category")}>
                     <TextInput
                       list="supplier-quick-categories"
                       value={quickProdCategory}
                       onChange={(e) => setQuickProdCategory(e.target.value)}
-                      placeholder="General"
+                      placeholder={t("inv.placeholderCategory")}
                     />
                     <datalist id="supplier-quick-categories">
                       {categories.map((cat) => (
@@ -1843,7 +1847,7 @@ export function SuppliersPage(): React.JSX.Element {
                   </Field>
                 </div>
                 <div style={{ flex: 1 }}>
-                  <Field label="Reorder at">
+                  <Field label={t("inv.fieldReorder")}>
                     <TextInput
                       mono
                       type="number"
@@ -1857,7 +1861,7 @@ export function SuppliersPage(): React.JSX.Element {
               </div>
               <div style={{ display: "flex", gap: "var(--space-2)" }}>
                 <div style={{ flex: 1 }}>
-                  <Field label="Cost (Rs.)">
+                  <Field label={t("inv.fieldCost")}>
                     <TextInput
                       mono
                       value={quickProdCostRupees}
@@ -1867,7 +1871,7 @@ export function SuppliersPage(): React.JSX.Element {
                   </Field>
                 </div>
                 <div style={{ flex: 1 }}>
-                  <Field label="Selling price (Rs.)">
+                  <Field label={t("sup.quickProdSellingPrice")}>
                     <TextInput
                       mono
                       value={quickProdPriceRupees}
@@ -1879,10 +1883,10 @@ export function SuppliersPage(): React.JSX.Element {
               </div>
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-2)", marginTop: "var(--space-2)" }}>
                 <Button type="button" variant="secondary" onClick={() => setQuickProdOpen(false)}>
-                  Cancel
+                  {t("common.cancel")}
                 </Button>
                 <Button type="submit" variant="primary" disabled={quickProdSaving}>
-                  {quickProdSaving ? "Creating..." : "Create & add to invoice"}
+                  {quickProdSaving ? t("sup.quickProdCreating") : t("sup.quickProdSubmit")}
                 </Button>
               </div>
             </form>
@@ -1927,11 +1931,11 @@ export function SuppliersPage(): React.JSX.Element {
             >
               <div className="no-print" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "var(--border-thin) solid var(--ink)", paddingBottom: "var(--space-3)" }}>
                 <h3 id="purchase-invoice-print-title" style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "var(--text-xl)" }}>
-                  Purchase Invoice Preview
+                  {t("sup.purchasePreviewTitle")}
                 </h3>
                 <div style={{ display: "flex", gap: "var(--space-2)" }}>
                   <Button type="button" variant="secondary" onClick={() => setPrintingInvoice(null)}>
-                    Close
+                    {t("common.close")}
                   </Button>
                   <Button
                     type="button"
@@ -1953,7 +1957,7 @@ export function SuppliersPage(): React.JSX.Element {
                       setTimeout(cleanup, 400);
                     }}
                   >
-                    Print / Save PDF
+                    {t("sup.printSavePdf")}
                   </Button>
                 </div>
               </div>
@@ -1969,20 +1973,20 @@ export function SuppliersPage(): React.JSX.Element {
                 </div>
                 <div style={{ textAlign: "right" }}>
                   <div style={{ fontWeight: 700, fontSize: "var(--text-lg)", letterSpacing: "0.06em" }}>
-                    PURCHASE INVOICE
+                    {t("sup.purchaseInvoiceBanner")}
                   </div>
                   <div style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-sm)" }}>
                     #{printingInvoice.invoiceNo}
                   </div>
                   <div style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                    Date: {printingInvoice.invoiceDate} · {printingInvoice.status}
+                    {t("common.date")}: {printingInvoice.invoiceDate} · {printingInvoice.status === "PAID" ? t("stamp.paid") : t("stamp.due")}
                   </div>
                 </div>
               </div>
 
               <div style={{ fontSize: "var(--text-sm)", padding: "var(--space-2) var(--space-3)", border: "var(--border-thin) solid var(--rule)", background: "var(--paper)" }}>
-                <strong>Supplier:</strong> {selectedSupplierDetail.name}
-                {selectedSupplierDetail.contactName ? ` · Attn: ${selectedSupplierDetail.contactName}` : ""}
+                <strong>{t("sup.supplierLabel")}</strong> {selectedSupplierDetail.name}
+                {selectedSupplierDetail.contactName ? ` · ${t("sup.attnPrefix")} ${selectedSupplierDetail.contactName}` : ""}
                 {selectedSupplierDetail.phone ? ` · ${selectedSupplierDetail.phone}` : ""}
                 {selectedSupplierDetail.address ? ` · ${selectedSupplierDetail.address}` : ""}
               </div>
@@ -1990,11 +1994,11 @@ export function SuppliersPage(): React.JSX.Element {
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-sm)" }}>
                 <thead>
                   <tr style={{ borderBottom: "var(--border-thin) solid var(--ink)", textAlign: "left", fontSize: "var(--text-xs)", textTransform: "uppercase" }}>
-                    <th style={{ padding: "6px 0" }}>Item</th>
-                    <th>Batch / Expiry</th>
-                    <th style={{ textAlign: "right" }}>Qty</th>
-                    <th style={{ textAlign: "right" }}>Unit Cost</th>
-                    <th style={{ textAlign: "right" }}>Amount</th>
+                    <th style={{ padding: "6px 0" }}>{t("sup.colItem")}</th>
+                    <th>{t("sup.colBatchExpiry")}</th>
+                    <th style={{ textAlign: "right" }}>{t("sup.colQty")}</th>
+                    <th style={{ textAlign: "right" }}>{t("sup.colUnitCost")}</th>
+                    <th style={{ textAlign: "right" }}>{t("sup.colAmount")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2023,15 +2027,15 @@ export function SuppliersPage(): React.JSX.Element {
               <div style={{ display: "flex", justifyContent: "flex-end" }}>
                 <div style={{ minWidth: "240px", fontFamily: "var(--font-mono)", fontSize: "var(--text-sm)", display: "flex", flexDirection: "column", gap: "4px" }}>
                   <div style={{ display: "flex", justifyContent: "space-between" }}>
-                    <span>Total:</span>
+                    <span>{t("sup.totalColon")}</span>
                     <strong>{formatCard(printingInvoice.total)}</strong>
                   </div>
                   <div style={{ display: "flex", justifyContent: "space-between" }}>
-                    <span>Paid:</span>
+                    <span>{t("sup.paidColon")}</span>
                     <span>{formatCard(printingInvoice.paidAmount)}</span>
                   </div>
                   <div style={{ display: "flex", justifyContent: "space-between", borderTop: "var(--border-thin) solid var(--ink)", paddingTop: "4px" }}>
-                    <span>Balance due:</span>
+                    <span>{t("sup.balanceDueLabel")}</span>
                     <strong>{formatCard(Math.max(0, printingInvoice.total - printingInvoice.paidAmount))}</strong>
                   </div>
                 </div>
@@ -2072,10 +2076,10 @@ export function SuppliersPage(): React.JSX.Element {
               }}
             >
               <h3 id="assign-supplied-items-title" style={{ margin: 0, fontSize: "var(--text-lg)" }}>
-                Assign supplied items — {selectedSupplierDetail.name}
+                {t("sup.assignModalTitle", { name: selectedSupplierDetail.name })}
               </h3>
               <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                Select all inventory items supplied by {selectedSupplierDetail.name}. A supplier can supply multiple products, and each product must keep at least one supplier.
+                {t("sup.assignHint", { name: selectedSupplierDetail.name })}
               </div>
 
               {assignError && (
@@ -2093,8 +2097,8 @@ export function SuppliersPage(): React.JSX.Element {
               )}
 
               <TextInput
-                aria-label="Filter items to assign"
-                placeholder="Search item name or barcode..."
+                aria-label={t("sup.assignFilterAria")}
+                placeholder={t("sup.assignFilterPlaceholder")}
                 value={assignSearch}
                 onChange={(e) => setAssignSearch(e.target.value)}
                 autoFocus
@@ -2112,7 +2116,7 @@ export function SuppliersPage(): React.JSX.Element {
               >
                 {productOptions.length === 0 ? (
                   <div style={{ padding: "var(--space-4)", fontSize: "var(--text-xs)", color: "var(--ink-soft)", textAlign: "center" }}>
-                    No products available in Inventory yet.
+                    {t("sup.assignEmpty")}
                   </div>
                 ) : (
                   productOptions
@@ -2157,7 +2161,7 @@ export function SuppliersPage(): React.JSX.Element {
                             )}
                           </span>
                           <span style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                            Cost {formatTable(p.cost)}
+                            {t("sup.costShort")} {formatTable(p.cost)}
                           </span>
                         </label>
                       );
@@ -2174,14 +2178,14 @@ export function SuppliersPage(): React.JSX.Element {
                 }}
               >
                 <span style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                  {assignSelectedIds.length} selected
+                  {t("sup.assignSelectedCount", { count: assignSelectedIds.length })}
                 </span>
                 <div style={{ display: "flex", gap: "var(--space-2)" }}>
                   <Button type="button" variant="secondary" onClick={() => setAssignItemsOpen(false)}>
-                    Cancel
+                    {t("common.cancel")}
                   </Button>
                   <Button type="submit" variant="primary" disabled={assignSaving}>
-                    {assignSaving ? "Saving..." : "Save assigned items"}
+                    {assignSaving ? t("inv.saving") : t("sup.saveAssigned")}
                   </Button>
                 </div>
               </div>
@@ -2191,9 +2195,9 @@ export function SuppliersPage(): React.JSX.Element {
 
         <ConfirmDialog
           open={deleteConfirmOpen}
-          title="Delete supplier"
-          message={`Are you sure you want to delete ${selectedSupplierDetail?.name}?`}
-          confirmLabel="Delete"
+          title={t("sup.deleteTitle")}
+          message={t("sup.deleteMsg", { name: selectedSupplierDetail?.name ?? "" })}
+          confirmLabel={t("common.delete")}
           destructive
           onConfirm={handleDeleteSupplier}
           onCancel={() => setDeleteConfirmOpen(false)}
