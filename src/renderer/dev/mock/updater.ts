@@ -17,6 +17,9 @@ const runtime: Omit<UpdateStateDto, "config" | "currentVersion" | "canAutoInstal
   releaseDate: null,
   releaseNotes: null,
   releaseUrl: null,
+  downloadUrl: null,
+  autoInstallNote:
+    "In-app installer replacement runs inside packaged desktop builds. Use the GitHub Release link during development.",
   downloadProgress: null,
   status: "IDLE",
   error: null,
@@ -40,6 +43,8 @@ function getSnapshot(): UpdateStateDto {
     releaseDate: runtime.releaseDate,
     releaseNotes: runtime.releaseNotes,
     releaseUrl: runtime.releaseUrl,
+    downloadUrl: runtime.downloadUrl,
+    autoInstallNote: runtime.autoInstallNote,
     downloadProgress: runtime.downloadProgress,
     status: runtime.status,
     error: runtime.error,
@@ -92,6 +97,7 @@ const updaterMock: MockModule = {
         runtime.releaseDate = null;
         runtime.releaseNotes = `No releases published yet on ${config.repoOwner}/${config.repoName}.`;
         runtime.releaseUrl = `https://github.com/${config.repoOwner}/${config.repoName}/releases`;
+        runtime.downloadUrl = null;
         return getSnapshot();
       }
 
@@ -105,6 +111,7 @@ const updaterMock: MockModule = {
         published_at?: string;
         body?: string;
         html_url?: string;
+        assets?: { name?: string; browser_download_url?: string }[];
       };
       const latestVersion = data.tag_name ? normalizeVersion(data.tag_name) : CURRENT_WEB_VERSION;
       runtime.latestVersion = latestVersion;
@@ -114,6 +121,9 @@ const updaterMock: MockModule = {
       runtime.releaseUrl =
         data.html_url ??
         `https://github.com/${config.repoOwner}/${config.repoName}/releases/latest`;
+      runtime.downloadUrl =
+        data.assets?.find((a) => a.name && (a.name.endsWith(".exe") || a.name.endsWith(".AppImage") || a.name.endsWith(".dmg")))
+          ?.browser_download_url ?? null;
       runtime.status = isNewerVersion(latestVersion, CURRENT_WEB_VERSION)
         ? "AVAILABLE"
         : "UP_TO_DATE";

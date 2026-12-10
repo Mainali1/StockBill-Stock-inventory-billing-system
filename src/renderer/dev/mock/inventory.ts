@@ -1,24 +1,40 @@
-import type { ProductStatus } from "@shared/ipc/common";
 import type {
   InventoryCsvRowInput,
   ProductDto,
   ProductInput,
   StockAdjustmentReason,
+  StockAlertFilter,
+  StockMovementDto,
 } from "@shared/ipc/inventory";
 import { addDays, nowDbDateTime, todayDb } from "../../../main/domain/dates";
+import {
+  isNearingReorder,
+  nearingReorderUpperBound,
+  productStatus,
+  stockAlertLevel,
+} from "../../../main/domain/stock";
 import type { MockModule } from "../mockApi";
 import { getMockSessionRole, getMockSessionUsername, requireOwnerRole } from "./auth";
 import { appendAuditLog, getStore, saveStore, type StoreProduct } from "./store";
 
-function productStatus(quantity: number, reorderLevel: number): ProductStatus {
-  if (quantity === 0) return "OUT";
-  if (quantity <= reorderLevel) return "LOW";
-  return "IN_STOCK";
+function resolveSupplierIds(p: StoreProduct): number[] {
+  const raw = Array.isArray(p.supplierIds) ? [...p.supplierIds] : [];
+  if (p.supplierId && !raw.includes(p.supplierId)) {
+    raw.unshift(p.supplierId);
+  }
+  return raw;
 }
 
 function toDto(p: StoreProduct): ProductDto {
   const store = getStore();
-  const sup = p.supplierId ? store.suppliers.find((s) => s.id === p.supplierId) : null;
+  const sup = p.supplierId ? store.suppliers.find((s) => s.id === p.supplierId && !s.archived) : null;
+  const linkedIds = resolveSupplierIds(p).filter((sid) =>
+    store.suppliers.some((s) => s.id === sid && !s.archived),
+  );
+  const linkedNames = linkedIds
+    .map((sid) => store.suppliers.find((s) => s.id === sid && !s.archived)?.name)
+    .filter((name): name is string => Boolean(name));
+
   return {
     id: p.id,
     name: p.name,
@@ -26,13 +42,18 @@ function toDto(p: StoreProduct): ProductDto {
     category: p.category,
     supplierId: p.supplierId,
     supplierName: sup ? sup.name : null,
+    supplierIds: linkedIds,
+    supplierNames: linkedNames,
     cost: p.cost,
     price: p.price,
     quantity: p.quantity,
     reorderLevel: p.reorderLevel,
     batchNo: p.batchNo ?? null,
     expiryDate: p.expiryDate ?? null,
+    unit: p.unit ?? "pcs",
     status: productStatus(p.quantity, p.reorderLevel),
+    alertLevel: stockAlertLevel(p.quantity, p.reorderLevel),
+    nearingThreshold: nearingReorderUpperBound(p.reorderLevel),
   };
 }
 
@@ -52,8 +73,10 @@ const inventoryMock: MockModule = {
     const filter = (payload ?? {}) as {
       search?: string;
       category?: string | null;
+      supplierId?: number | null;
       lowOnly?: boolean;
       expiringOnly?: boolean;
+      stockAlert?: StockAlertFilter;
     };
     let list = store.products.filter((p) => !p.archived);
 
@@ -69,6 +92,10 @@ const inventoryMock: MockModule = {
       list = list.filter((p) => p.category.toLowerCase() === cat);
     }
 
+    if (typeof filter.supplierId === "number" && filter.supplierId > 0) {
+      list = list.filter((p) => resolveSupplierIds(p).includes(filter.supplierId!));
+    }
+
     if (filter.lowOnly) {
       list = list.filter((p) => p.quantity <= p.reorderLevel);
     }
@@ -78,12 +105,44 @@ const inventoryMock: MockModule = {
       list = list.filter((p) => Boolean(p.expiryDate && p.expiryDate <= horizon));
     }
 
+    if (filter.stockAlert && filter.stockAlert !== "all") {
+      list = list.filter((p) => {
+        if (filter.stockAlert === "out") return p.quantity <= 0;
+        if (filter.stockAlert === "low") return p.quantity > 0 && p.quantity <= p.reorderLevel;
+        if (filter.stockAlert === "nearing") return isNearingReorder(p.quantity, p.reorderLevel);
+        if (filter.stockAlert === "alerts") {
+          return p.quantity <= p.reorderLevel || isNearingReorder(p.quantity, p.reorderLevel);
+        }
+        return true;
+      });
+    }
+
     list.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
     const isCashier = getMockSessionRole() === "cashier";
     return list.map((p) => {
       const dto = toDto(p);
       return isCashier ? { ...dto, cost: 0 } : dto;
     });
+  },
+
+  "inventory:alertSummary": () => {
+    const store = getStore();
+    let outCount = 0;
+    let lowCount = 0;
+    let nearingCount = 0;
+    for (const p of store.products) {
+      if (p.archived) continue;
+      const level = stockAlertLevel(p.quantity, p.reorderLevel);
+      if (level === "OUT") outCount += 1;
+      else if (level === "LOW") lowCount += 1;
+      else if (level === "NEARING") nearingCount += 1;
+    }
+    return {
+      outCount,
+      lowCount,
+      nearingCount,
+      totalAlerts: outCount + lowCount + nearingCount,
+    };
   },
 
   "inventory:categories": () => {
@@ -106,6 +165,7 @@ const inventoryMock: MockModule = {
     const code = input.code?.trim() || null;
     const batchNo = input.batchNo?.trim() || null;
     const expiryDate = input.expiryDate?.trim() || null;
+    const unit = input.unit?.trim().slice(0, 16) || "pcs";
 
     if (!name) {
       throw new MockError("Name is required.", "VALIDATION", { name: "Name is required." });
@@ -114,6 +174,30 @@ const inventoryMock: MockModule = {
       throw new MockError("Category is required.", "VALIDATION", {
         category: "Category is required.",
       });
+    }
+    if (!input.supplierId || input.supplierId <= 0) {
+      throw new MockError("Supplier is required.", "VALIDATION", {
+        supplierId: "Supplier is required.",
+      });
+    }
+    const primarySupplier = store.suppliers.find((s) => s.id === input.supplierId && !s.archived);
+    if (!primarySupplier) {
+      throw new MockError("Choose a supplier from the list.", "VALIDATION", {
+        supplierId: "Choose a supplier from the list.",
+      });
+    }
+
+    const extraSupplierIds: number[] = [];
+    if (Array.isArray(input.supplierIds)) {
+      for (const sid of input.supplierIds) {
+        const sup = store.suppliers.find((s) => s.id === sid && !s.archived);
+        if (!sup) {
+          throw new MockError("Choose a supplier from the list.", "VALIDATION", {
+            supplierId: "Choose a supplier from the list.",
+          });
+        }
+        if (!extraSupplierIds.includes(sid)) extraSupplierIds.push(sid);
+      }
     }
 
     if (code) {
@@ -138,18 +222,23 @@ const inventoryMock: MockModule = {
       if (idx === -1 || !current) {
         throw new MockError("Product not found.", "NOT_FOUND");
       }
+      const nextSupplierIds = Array.isArray(input.supplierIds)
+        ? Array.from(new Set([primarySupplier.id, ...extraSupplierIds]))
+        : Array.from(new Set([primarySupplier.id, ...(current.supplierIds ?? [])]));
       const updated: StoreProduct = {
         ...current,
         name,
         code,
         category,
-        supplierId: input.supplierId ?? null,
+        supplierId: primarySupplier.id,
+        supplierIds: nextSupplierIds,
         cost: input.cost,
         price: input.price,
         quantity: input.quantity,
         reorderLevel: input.reorderLevel,
         batchNo,
         expiryDate,
+        unit,
       };
       store.products[idx] = updated;
       appendAuditLog(store, {
@@ -168,13 +257,15 @@ const inventoryMock: MockModule = {
         name,
         code,
         category,
-        supplierId: input.supplierId ?? null,
+        supplierId: primarySupplier.id,
+        supplierIds: Array.from(new Set([primarySupplier.id, ...extraSupplierIds])),
         cost: input.cost,
         price: input.price,
         quantity: input.quantity,
         reorderLevel: input.reorderLevel,
         batchNo,
         expiryDate,
+        unit,
         archived: false,
       };
       store.products.push(newRec);
@@ -261,13 +352,97 @@ const inventoryMock: MockModule = {
     return store.stockAdjustments;
   },
 
+  "inventory:movements": (payload: unknown) => {
+    const store = getStore();
+    const { productId } = payload as { productId: number };
+    const isOwner = getMockSessionRole() === "owner";
+    const movements: StockMovementDto[] = [];
+
+    for (const sup of store.suppliers) {
+      for (const inv of sup.invoices) {
+        for (const it of inv.items) {
+          if (it.productId === productId) {
+            movements.push({
+              id: `purchase-${inv.id}-${it.productId}`,
+              type: "PURCHASE",
+              delta: it.quantity,
+              unitCostOrPrice: isOwner ? it.unitCost : null,
+              reference: inv.invoiceNo,
+              note: it.batchNo ? `${sup.name} (Batch ${it.batchNo})` : sup.name,
+              occurredAt: `${inv.invoiceDate} 00:00`,
+            });
+          }
+        }
+      }
+    }
+
+    for (const s of store.sales) {
+      if (s.productId === productId) {
+        movements.push({
+          id: `sale-${s.id}`,
+          type: "SALE",
+          delta: -s.quantity,
+          unitCostOrPrice: s.unitPrice,
+          reference: s.billNo ?? "POS",
+          note: null,
+          occurredAt: s.soldAt,
+        });
+      }
+    }
+
+    for (const ret of store.saleReturns) {
+      for (const it of ret.items) {
+        if (it.productId === productId) {
+          movements.push({
+            id: `return-${ret.id}-${it.productId}`,
+            type: "RETURN",
+            delta: it.quantity,
+            unitCostOrPrice: it.unitPrice,
+            reference: ret.returnNo,
+            note: ret.reason ?? null,
+            occurredAt: ret.returnedAt,
+          });
+        }
+      }
+    }
+
+    for (const adj of store.stockAdjustments) {
+      if (adj.productId === productId) {
+        movements.push({
+          id: `adj-${adj.id}`,
+          type: "ADJUSTMENT",
+          delta: adj.delta,
+          unitCostOrPrice: null,
+          reference: adj.reason,
+          note: adj.note,
+          occurredAt: adj.createdAt,
+        });
+      }
+    }
+
+    movements.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+    return movements.slice(0, 100);
+  },
+
   "inventory:importCsv": (payload: unknown) => {
     requireOwnerRole();
     const store = getStore();
-    const input = payload as { rows: InventoryCsvRowInput[] };
+    const input = payload as { rows: InventoryCsvRowInput[]; defaultSupplierId?: number | null };
     if (!input.rows || input.rows.length === 0) {
       throw new MockError("No valid rows found to import.", "VALIDATION");
     }
+
+    let fallbackSupplierId: number | null = null;
+    if (input.defaultSupplierId) {
+      const sup = store.suppliers.find((s) => s.id === input.defaultSupplierId && !s.archived);
+      if (!sup) {
+        throw new MockError("Choose an active default supplier.", "VALIDATION", {
+          defaultSupplierId: "Choose an active supplier.",
+        });
+      }
+      fallbackSupplierId = sup.id;
+    }
+
     let created = 0;
     let updated = 0;
 
@@ -275,31 +450,77 @@ const inventoryMock: MockModule = {
       const name = row.name.trim();
       const category = row.category.trim() || "General";
       const code = row.code?.trim() || null;
+      const unit = row.unit?.trim().slice(0, 16) || "pcs";
       if (!name) continue;
+
+      let rowSupplierId: number | null = null;
+      if (row.supplierId) {
+        const sup = store.suppliers.find((s) => s.id === row.supplierId && !s.archived);
+        if (!sup) {
+          throw new MockError(`Unknown supplier for ${name}.`, "VALIDATION", {
+            defaultSupplierId: `Unknown supplier ID for ${name}.`,
+          });
+        }
+        rowSupplierId = sup.id;
+      } else if (row.supplierName && row.supplierName.trim().length > 0) {
+        const sup = store.suppliers.find(
+          (s) => !s.archived && s.name.toLowerCase() === row.supplierName!.trim().toLowerCase(),
+        );
+        if (!sup) {
+          throw new MockError(
+            `Supplier "${row.supplierName.trim()}" not found for ${name}. Create the supplier first or select a default supplier.`,
+            "VALIDATION",
+            { defaultSupplierId: `Supplier "${row.supplierName.trim()}" not found.` },
+          );
+        }
+        rowSupplierId = sup.id;
+      }
 
       const existing = code
         ? store.products.find((p) => !p.archived && p.code?.toLowerCase() === code.toLowerCase())
         : store.products.find((p) => !p.archived && p.name.toLowerCase() === name.toLowerCase());
 
       if (existing) {
+        const nextSupplierId = rowSupplierId ?? existing.supplierId ?? fallbackSupplierId;
+        if (!nextSupplierId) {
+          throw new MockError(`Choose a supplier for ${name} before importing.`, "VALIDATION", {
+            defaultSupplierId: "Supplier is required.",
+          });
+        }
         existing.name = name;
         existing.category = category;
+        existing.supplierId = existing.supplierId ?? nextSupplierId;
+        if (rowSupplierId) existing.supplierId = rowSupplierId;
+        existing.supplierIds = Array.from(
+          new Set([...(existing.supplierIds ?? []), nextSupplierId]),
+        );
         existing.cost = row.cost;
         existing.price = row.price;
         existing.quantity = row.quantity;
         existing.reorderLevel = row.reorderLevel;
+        existing.unit = unit;
         updated += 1;
       } else {
+        const resolvedSupplierId = rowSupplierId ?? fallbackSupplierId;
+        if (!resolvedSupplierId) {
+          throw new MockError(
+            "Choose a default supplier before importing new products.",
+            "VALIDATION",
+            { defaultSupplierId: "Supplier is required for new products." },
+          );
+        }
         store.products.push({
           id: store.nextIds.product++,
           name,
           code,
           category,
-          supplierId: null,
+          supplierId: resolvedSupplierId,
+          supplierIds: [resolvedSupplierId],
           cost: row.cost,
           price: row.price,
           quantity: row.quantity,
           reorderLevel: row.reorderLevel,
+          unit,
           archived: false,
         });
         created += 1;
@@ -312,7 +533,14 @@ const inventoryMock: MockModule = {
 };
 
 export function applyMockInvoiceItems(
-  items: { productId: number; quantity: number; unitCost: number }[],
+  items: {
+    productId: number;
+    quantity: number;
+    unitCost: number;
+    batchNo?: string | null;
+    expiryDate?: string | null;
+  }[],
+  supplierId?: number,
 ): void {
   const store = getStore();
   for (const item of items) {
@@ -320,6 +548,12 @@ export function applyMockInvoiceItems(
     if (prod) {
       prod.quantity += item.quantity;
       prod.cost = item.unitCost;
+      if (item.batchNo?.trim()) prod.batchNo = item.batchNo.trim();
+      if (item.expiryDate?.trim()) prod.expiryDate = item.expiryDate.trim();
+      if (supplierId) {
+        if (!prod.supplierId) prod.supplierId = supplierId;
+        prod.supplierIds = Array.from(new Set([...(prod.supplierIds ?? []), supplierId]));
+      }
     }
   }
   saveStore();

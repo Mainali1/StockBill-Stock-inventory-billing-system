@@ -127,6 +127,7 @@ const dashboardMock: MockModule = {
           category: p.category,
           quantity: p.quantity,
           reorderLevel: p.reorderLevel,
+          unit: p.unit ?? "pcs",
           supplierId: isCashier ? null : p.supplierId,
           supplierName: isCashier ? null : supName,
         };

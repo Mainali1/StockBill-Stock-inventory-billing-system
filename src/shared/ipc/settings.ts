@@ -51,9 +51,13 @@ export interface AuditLogDto {
   createdAt: string;
 }
 
+export type WindowMode = "windowed" | "bordered" | "borderless";
+
 export interface SettingsChannels {
   "settings:get": { in: void; out: ShopSettingsDto };
   "settings:save": { in: ShopSettingsDto; out: ShopSettingsDto };
+  "window:getMode": { in: void; out: { mode: WindowMode } };
+  "window:setMode": { in: { mode: WindowMode }; out: { mode: WindowMode } };
   "staff:list": { in: void; out: StaffUserDto[] };
   "staff:create": {
     in: { username: string; password: string; role: UserRole };

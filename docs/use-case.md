@@ -9,11 +9,11 @@ flowchart LR
 
     uc1(["Set up shop (AUTH-1)"])
     uc2(["Sign in (AUTH-2, AUTH-3)"])
-    uc3(["Manage products, batches & barcode labels (INV-1 to INV-7)"])
-    uc4(["Manage suppliers (SUP-1, SUP-2, SUP-5)"])
-    uc5(["Record supplier invoice & restock orders (SUP-3, DASH-7)"])
+    uc3(["Manage products, alerts, batches & barcode labels (INV-1 to INV-9)"])
+    uc4(["Manage suppliers & multi-item links (SUP-1, SUP-2, SUP-5, SUP-7)"])
+    uc5(["Record supplier invoice & restock orders (SUP-3, SUP-6, DASH-7)"])
     uc6(["Record supplier payment (SUP-4)"])
-    uc7(["Record sales, split pay, park bills & print PDFs (SAL-1, SAL-2, SAL-6, SAL-7)"])
+    uc7(["Record sales, barcode scan, split pay & PDFs (SAL-1, SAL-2, SAL-6, SAL-7, SAL-9)"])
     uc8(["Review, return & credit note sales (SAL-3, SAL-4, SAL-8)"])
     uc9(["Open/close cash shifts & print Z-Reports (ZREP-1)"])
     uc10(["Manage customer Khata, aging & statements (CUS-1)"])
@@ -23,6 +23,7 @@ flowchart LR
     uc14(["Manage staff roles & view audit logs (RBAC-1 to RBAC-7, AUD-1)"])
     uc15(["Configure & restore automated SQLite backups (BKP-1 to BKP-8)"])
     uc16(["Check & install GitHub updates (UPD-1 to UPD-6)"])
+    uc17(["Switch windowed, bordered & borderless display modes (WIN-1)"])
 
     owner --- uc1
     owner --- uc2
@@ -40,6 +41,7 @@ flowchart LR
     owner --- uc14
     owner --- uc15
     owner --- uc16
+    owner --- uc17
 
     clerk --- uc2
     clerk --- uc7
@@ -48,6 +50,7 @@ flowchart LR
     clerk --- uc10
     clerk --- uc11
     clerk --- uc12
+    clerk --- uc17
 ```
 
 Mermaid has no native use-case notation, so this flowchart follows the standard layout: actors on

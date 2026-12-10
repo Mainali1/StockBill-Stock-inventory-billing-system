@@ -605,3 +605,149 @@ describe("SUP-5 requirement tests", () => {
     expect(detail.due).toBe(650);
   });
 });
+
+describe("SUP-6 requirement tests", () => {
+  it("SUP-6: saves optional batch_no and expiry_date on invoice lines and updates product batch/expiry transactionally", () => {
+    const db = openDatabase(":memory:");
+    const supp = suppliersAdminRepo.saveSupplier(db, {
+      name: "Himalayan Pharma",
+      contactName: null,
+      phone: null,
+      address: null,
+      supplies: "Health",
+    });
+
+    db.prepare(`
+      INSERT INTO products (name, code, category, unit, cost, price, quantity, reorder_level, archived)
+      VALUES ('Vitamin C Box', 'VITC', 'Health', 'box', 10000, 15000, 0, 5, 0)
+    `).run();
+    const prod = db.prepare("SELECT id FROM products WHERE code = 'VITC'").get() as { id: number };
+
+    const inv = supplierInvoicesRepo.createInvoice(db, {
+      supplierId: supp.id,
+      invoiceNo: "HP-BATCH-1",
+      invoiceDate: "2026-11-05",
+      items: [
+        {
+          productId: prod.id,
+          quantity: 12,
+          unitCost: 10500,
+          batchNo: "B-2026-NOV",
+          expiryDate: "2028-11-01",
+        },
+      ],
+      paidNow: 0,
+    });
+
+    expect(inv.items[0]).toMatchObject({
+      productId: prod.id,
+      unit: "box",
+      batchNo: "B-2026-NOV",
+      expiryDate: "2028-11-01",
+    });
+
+    const prodAfter = db
+      .prepare("SELECT quantity, cost, batch_no, expiry_date FROM products WHERE id = ?")
+      .get(prod.id) as {
+      quantity: number;
+      cost: number;
+      batch_no: string | null;
+      expiry_date: string | null;
+    };
+    expect(prodAfter.quantity).toBe(12);
+    expect(prodAfter.cost).toBe(10500);
+    expect(prodAfter.batch_no).toBe("B-2026-NOV");
+    expect(prodAfter.expiry_date).toBe("2028-11-01");
+
+    expect(() => {
+      supplierInvoicesRepo.createInvoice(db, {
+        supplierId: supp.id,
+        invoiceNo: "HP-BAD-EXP",
+        invoiceDate: "2026-11-06",
+        items: [
+          {
+            productId: prod.id,
+            quantity: 2,
+            unitCost: 10500,
+            batchNo: "B-ERR",
+            expiryDate: "invalid-date",
+          },
+        ],
+        paidNow: 0,
+      });
+    }).toThrow("Enter a valid expiry date (YYYY-MM-DD).");
+  });
+});
+
+import * as inventoryRepo from "../db/repositories/inventory";
+
+describe("SUP-7 requirement tests", () => {
+  it("SUP-7: a supplier can supply multiple products and setSupplierProducts prevents orphaning products", () => {
+    const db = openDatabase(":memory:");
+    const s1 = suppliersAdminRepo.saveSupplier(db, {
+      name: "Multi Wholesale",
+      contactName: null,
+      phone: null,
+      address: null,
+      supplies: "Mixed",
+    });
+    const s2 = suppliersAdminRepo.saveSupplier(db, {
+      name: "Backup Distributor",
+      contactName: null,
+      phone: null,
+      address: null,
+      supplies: "Mixed",
+    });
+
+    const p1 = inventoryRepo.saveProduct(db, {
+      name: "Product Alpha",
+      code: "A1",
+      category: "Grocery",
+      supplierId: s1.id,
+      cost: 1000,
+      price: 1500,
+      quantity: 10,
+      reorderLevel: 2,
+    }).product;
+    const p2 = inventoryRepo.saveProduct(db, {
+      name: "Product Beta",
+      code: "B1",
+      category: "Grocery",
+      supplierId: s2.id,
+      cost: 2000,
+      price: 2500,
+      quantity: 12,
+      reorderLevel: 3,
+    }).product;
+
+    // Assign both products to s1
+    const updatedS1 = suppliersAdminRepo.setSupplierProducts(db, s1.id, [p1.id, p2.id]);
+    expect(updatedS1.suppliedProducts?.map((p) => p.name).sort()).toEqual([
+      "Product Alpha",
+      "Product Beta",
+    ]);
+
+    const summaryList = suppliersAdminRepo.listSuppliers(db, {});
+    expect(summaryList.suppliers.find((s) => s.id === s1.id)?.suppliedCount).toBe(2);
+
+    // Inventory filter by s1 now returns both p1 and p2
+    expect(inventoryRepo.list(db, { supplierId: s1.id }).map((p) => p.name).sort()).toEqual([
+      "Product Alpha",
+      "Product Beta",
+    ]);
+
+    // Refuses removing p1's only remaining supplier
+    expect(() =>
+      suppliersAdminRepo.setSupplierProducts(db, s1.id, [p2.id]),
+    ).toThrow(/must keep at least one supplier/i);
+
+    // Link s2 to p1, then unlinking p1 from s1 succeeds and promotes s2 to primary
+    suppliersAdminRepo.setSupplierProducts(db, s2.id, [p1.id, p2.id]);
+    const afterUnlink = suppliersAdminRepo.setSupplierProducts(db, s1.id, [p2.id]);
+    expect(afterUnlink.suppliedProducts?.map((p) => p.id)).toEqual([p2.id]);
+    const p1Dto = inventoryRepo.getProductDtoById(db, p1.id);
+    expect(p1Dto?.supplierId).toBe(s2.id);
+  });
+});
+
+

@@ -240,5 +240,196 @@ describe("InventoryPage component tests", () => {
     printSpy.mockRestore();
     document.body.classList.remove("printing-labels");
   });
+
+  it("INV-8: shows KPI summary, live margin preview, Auto SKU, inline + New supplier creation, and Stock movement ledger", async () => {
+    const callSpy = vi.spyOn(api, "call").mockImplementation(
+      <C extends ChannelName>(channel: C, payload?: unknown): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "inventory:list") {
+          return Promise.resolve(dummyProducts as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "inventory:categories") {
+          return Promise.resolve(["Grocery"] as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "suppliers:listActive") {
+          return Promise.resolve([{ id: 1, name: "Koshi Wholesale" }] as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "suppliers:save") {
+          const input = payload as { name: string };
+          return Promise.resolve({
+            id: 2,
+            name: input.name,
+            contactName: null,
+            phone: null,
+            address: null,
+            supplies: null,
+            due: 0,
+            invoices: [],
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "inventory:movements") {
+          return Promise.resolve([
+            {
+              id: "purchase-1",
+              type: "PURCHASE",
+              delta: 10,
+              unitCostOrPrice: 98000,
+              reference: "INV-900",
+              note: "Koshi Wholesale",
+              occurredAt: "2026-11-01 00:00",
+            },
+          ] as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "auth:status") {
+          return Promise.resolve({
+            hasUser: true,
+            signedIn: true,
+            username: "admin",
+            role: "owner",
+            shopName: "Demo Mart",
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      },
+    );
+
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <InventoryPage />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("SKUs")).toBeInTheDocument();
+      expect(screen.getByText("Retail value")).toBeInTheDocument();
+    });
+
+    // Open Edit for Basmati rice 5kg -> loads movement ledger & margin preview
+    const editBtns = screen.getAllByRole("button", { name: "Edit" });
+    fireEvent.click(editBtns[0]!);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Profit\/unit: Rs\. 170\.00/i)).toBeInTheDocument();
+      expect(screen.getByText("Stock movement ledger")).toBeInTheDocument();
+      expect(screen.getByText("INV-900")).toBeInTheDocument();
+    });
+
+    // Generate Auto SKU while keeping dirty form edits
+    const codeInput = screen.getByDisplayValue("RICE5") as HTMLInputElement;
+    fireEvent.click(screen.getByRole("button", { name: "Auto generate code" }));
+    expect(codeInput.value).not.toBe("RICE5");
+
+    // Quick-create supplier inline without losing edits
+    fireEvent.click(screen.getByRole("button", { name: "Add new supplier" }));
+    const suppDialog = await screen.findByRole("dialog", { name: /Quick add supplier/i });
+    const suppNameInput = suppDialog.querySelector("input") as HTMLInputElement;
+    fireEvent.change(suppNameInput, { target: { value: "Mechi Traders" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create supplier" }));
+
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith(
+        "suppliers:save",
+        expect.objectContaining({ name: "Mechi Traders" }),
+      );
+      expect(screen.queryByRole("dialog", { name: /Quick add supplier/i })).not.toBeInTheDocument();
+    });
+  });
+
+  it("INV-9: shows alert notification banner, NEAR REORDER row stamp, filter chips, and blocks adding item without a supplier", async () => {
+    const nearingProduct: ProductDto = {
+      id: 12,
+      name: "Oats 1kg",
+      code: "OAT1",
+      category: "Grocery",
+      supplierId: 1,
+      supplierName: "Koshi Wholesale",
+      cost: 12000,
+      price: 15000,
+      quantity: 12,
+      reorderLevel: 10,
+      status: "IN_STOCK",
+      alertLevel: "NEARING",
+    };
+
+    const callSpy = vi.spyOn(api, "call").mockImplementation(
+      <C extends ChannelName>(channel: C, payload?: unknown): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "inventory:list") {
+          const f = (payload ?? {}) as { stockAlert?: string };
+          if (f.stockAlert === "nearing") {
+            return Promise.resolve([nearingProduct] as unknown as IpcChannels[C]["out"]);
+          }
+          return Promise.resolve([...dummyProducts, nearingProduct] as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "inventory:alertSummary") {
+          return Promise.resolve({
+            outCount: 1,
+            lowCount: 0,
+            nearingCount: 1,
+            totalAlerts: 2,
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "inventory:categories") {
+          return Promise.resolve(["Grocery"] as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "suppliers:listActive") {
+          return Promise.resolve([{ id: 1, name: "Koshi Wholesale" }] as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "auth:status") {
+          return Promise.resolve({
+            hasUser: true,
+            signedIn: true,
+            username: "admin",
+            role: "owner",
+            shopName: "Demo Mart",
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      },
+    );
+
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <InventoryPage />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Low stock alert notification")).toBeInTheDocument();
+      expect(screen.getByText("NEAR REORDER")).toBeInTheDocument();
+      expect(screen.getByText(/\+2 above reorder/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Nearing reorder/i }));
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith(
+        "inventory:list",
+        expect.objectContaining({ stockAlert: "nearing" }),
+      );
+    });
+
+    // Click Add product, clear supplier selection, attempt save -> blocked client-side
+    fireEvent.click(screen.getByRole("button", { name: "Add product" }));
+    const supplierSelect = screen.getByLabelText("Primary supplier") as HTMLSelectElement;
+    fireEvent.change(supplierSelect, { target: { value: "" } });
+    fireEvent.change(screen.getByPlaceholderText(/basmati rice 5kg/i), {
+      target: { value: "No Supplier Test" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Category"), {
+      target: { value: "Grocery" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Supplier is required. Add or select a supplier first."),
+      ).toBeInTheDocument();
+    });
+    expect(callSpy).not.toHaveBeenCalledWith("inventory:save", expect.anything());
+  });
 });
+
+
 

@@ -1,6 +1,7 @@
 import type {
   InvoiceDto,
   InvoiceInput,
+  SuppliedProductDto,
   SupplierDetailDto,
   SupplierInput,
   SupplierSummaryDto,
@@ -8,7 +9,7 @@ import type {
 import type { MockModule } from "../mockApi";
 import { requireOwnerRole } from "./auth";
 import { applyMockInvoiceItems } from "./inventory";
-import { getStore, saveStore, type StoreSupplier } from "./store";
+import { getStore, saveStore, type StoreProduct, type StoreSupplier } from "./store";
 
 function calculateDue(s: StoreSupplier): number {
   return s.invoices.reduce((acc, inv) => acc + (inv.total - inv.paidAmount), 0);
@@ -18,6 +19,31 @@ function getLastInvoiceDate(s: StoreSupplier): string | null {
   if (s.invoices.length === 0) return null;
   const sorted = [...s.invoices].sort((a, b) => b.invoiceDate.localeCompare(a.invoiceDate));
   return sorted[0]?.invoiceDate ?? null;
+}
+
+function productBelongsToSupplier(p: StoreProduct, supplierId: number): boolean {
+  if (p.archived) return false;
+  if (p.supplierId === supplierId) return true;
+  return Array.isArray(p.supplierIds) && p.supplierIds.includes(supplierId);
+}
+
+function getSuppliedProducts(supplierId: number): SuppliedProductDto[] {
+  const store = getStore();
+  return store.products
+    .filter((p) => productBelongsToSupplier(p, supplierId))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }))
+    .map((p) => ({
+      id: p.id,
+      name: p.name,
+      code: p.code,
+      category: p.category,
+      cost: p.cost,
+      price: p.price,
+      quantity: p.quantity,
+      reorderLevel: p.reorderLevel,
+      unit: p.unit ?? "pcs",
+      isPrimary: p.supplierId === supplierId,
+    }));
 }
 
 function getSupplierDetailInternal(id: number): SupplierDetailDto {
@@ -38,6 +64,7 @@ function getSupplierDetailInternal(id: number): SupplierDetailDto {
       const d = b.invoiceDate.localeCompare(a.invoiceDate);
       return d !== 0 ? d : b.id - a.id;
     }),
+    suppliedProducts: getSuppliedProducts(s.id),
   };
 }
 
@@ -56,7 +83,7 @@ const suppliersMock: MockModule = {
     const store = getStore();
     return store.products
       .filter((p) => !p.archived)
-      .map((p) => ({ id: p.id, name: p.name, code: p.code, cost: p.cost }))
+      .map((p) => ({ id: p.id, name: p.name, code: p.code, cost: p.cost, unit: p.unit ?? "pcs" }))
       .sort((a, b) => a.name.localeCompare(b.name));
   },
 
@@ -79,6 +106,7 @@ const suppliersMock: MockModule = {
       supplies: s.supplies,
       lastInvoiceDate: getLastInvoiceDate(s),
       due: calculateDue(s),
+      suppliedCount: getSuppliedProducts(s.id).length,
     }));
     summaries.sort((a, b) => a.name.localeCompare(b.name));
     const totalDue = summaries.reduce((acc, s) => acc + s.due, 0);
@@ -147,7 +175,8 @@ const suppliersMock: MockModule = {
     const input = payload as { id: number };
     const s = store.suppliers.find((x) => x.id === input.id && !x.archived);
     if (!s) throw { code: "NOT_FOUND", message: "Supplier not found." };
-    if (s.invoices.length > 0) {
+    const hasLinkedProducts = store.products.some((p) => productBelongsToSupplier(p, s.id));
+    if (s.invoices.length > 0 || hasLinkedProducts) {
       s.archived = true;
       saveStore();
       return { result: "archived" };
@@ -156,6 +185,46 @@ const suppliersMock: MockModule = {
       saveStore();
       return { result: "deleted" };
     }
+  },
+
+  "suppliers:setProducts": (payload: unknown) => {
+    requireOwnerRole();
+    const store = getStore();
+    const input = payload as { supplierId: number; productIds: number[] };
+    const s = store.suppliers.find((x) => x.id === input.supplierId && !x.archived);
+    if (!s) throw { code: "NOT_FOUND", message: "Supplier not found." };
+    const desired = new Set(input.productIds);
+
+    for (const pid of desired) {
+      const p = store.products.find((prod) => prod.id === pid && !prod.archived);
+      if (!p) throw { code: "NOT_FOUND", message: "Product not found." };
+    }
+
+    for (const p of store.products) {
+      if (p.archived) continue;
+      const currentlyLinked = productBelongsToSupplier(p, s.id);
+      if (currentlyLinked && !desired.has(p.id)) {
+        const remaining = (p.supplierIds ?? []).filter(
+          (sid) => sid !== s.id && store.suppliers.some((sup) => sup.id === sid && !sup.archived),
+        );
+        if (remaining.length === 0) {
+          throw {
+            code: "RULE",
+            message: `${p.name} must keep at least one supplier.`,
+          };
+        }
+        p.supplierIds = remaining;
+        if (p.supplierId === s.id) {
+          p.supplierId = remaining[0] ?? null;
+        }
+      } else if (desired.has(p.id)) {
+        p.supplierIds = Array.from(new Set([...(p.supplierIds ?? []), s.id]));
+        if (!p.supplierId) p.supplierId = s.id;
+      }
+    }
+
+    saveStore();
+    return getSupplierDetailInternal(s.id);
   },
 
   "invoices:create": (payload: unknown) => {
@@ -213,11 +282,14 @@ const suppliersMock: MockModule = {
           productName: prod?.name ?? "Unknown",
           quantity: it.quantity,
           unitCost: it.unitCost,
+          unit: prod?.unit ?? "pcs",
+          batchNo: it.batchNo?.trim() || null,
+          expiryDate: it.expiryDate?.trim() || null,
         };
       }),
     };
     s.invoices.unshift(newInvoice);
-    applyMockInvoiceItems(input.items);
+    applyMockInvoiceItems(input.items, s.id);
     saveStore();
     return newInvoice;
   },

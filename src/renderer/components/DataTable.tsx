@@ -14,6 +14,7 @@ export interface DataTableProps<T> {
   rowKey: (row: T) => string | number;
   onRowClick?: (row: T) => void;
   selectedKey?: string | number | null;
+  rowStyle?: (row: T) => React.CSSProperties | undefined;
   emptyTitle?: string;
   emptyHint?: string;
 }
@@ -24,6 +25,7 @@ export function DataTable<T>({
   rowKey,
   onRowClick,
   selectedKey,
+  rowStyle,
   emptyTitle = "No data",
   emptyHint,
 }: DataTableProps<T>): React.JSX.Element {
@@ -67,6 +69,7 @@ export function DataTable<T>({
             const key = rowKey(row);
             const isSelected =
               selectedKey !== undefined && selectedKey !== null && selectedKey === key;
+            const customStyle = rowStyle ? rowStyle(row) : undefined;
             return (
               <tr
                 key={key}
@@ -75,6 +78,7 @@ export function DataTable<T>({
                   borderBottom: "var(--border-thin) solid var(--rule)",
                   cursor: onRowClick ? "pointer" : "default",
                   background: isSelected ? "var(--paper-hi)" : "transparent",
+                  ...customStyle,
                 }}
               >
                 {columns.map((col, idx) => (

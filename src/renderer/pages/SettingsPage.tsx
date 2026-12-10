@@ -6,6 +6,7 @@ import type {
   AutoBackupStateDto,
   ShopSettingsDto,
   StaffUserDto,
+  WindowMode,
 } from "@shared/ipc/settings";
 import type { UpdateStateDto } from "@shared/ipc/updater";
 import { call } from "../api";
@@ -93,17 +94,20 @@ export function SettingsPage(): React.JSX.Element {
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updaterError, setUpdaterError] = useState<string | null>(null);
+  const [windowMode, setWindowMode] = useState<WindowMode>("windowed");
+  const [savingWindowMode, setSavingWindowMode] = useState(false);
 
   const loadAll = useCallback(async () => {
     try {
       setLoading(true);
-      const [status, s, users, backupState, updater, logs] = await Promise.all([
+      const [status, s, users, backupState, updater, logs, winMode] = await Promise.all([
         call("auth:status", undefined),
         call("settings:get", undefined),
         call("staff:list", undefined),
         call("backup:getAutoConfig", undefined).catch(() => null),
         call("updater:getState", undefined).catch(() => null),
         call("audit:list", { limit: 150 }).catch(() => []),
+        call("window:getMode", undefined).catch(() => null),
       ]);
       if (status?.role) setRole(status.role);
       if (status?.username) setCurrentUsername(status.username);
@@ -118,6 +122,14 @@ export function SettingsPage(): React.JSX.Element {
       if (Array.isArray(logs)) {
         setAuditLogs(logs);
       }
+      if (
+        winMode &&
+        (winMode.mode === "windowed" ||
+          winMode.mode === "bordered" ||
+          winMode.mode === "borderless")
+      ) {
+        setWindowMode(winMode.mode);
+      }
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Failed to load settings.");
     } finally {
@@ -130,16 +142,34 @@ export function SettingsPage(): React.JSX.Element {
   }, [loadAll]);
 
   useEffect(() => {
-    if (updateState.status !== "DOWNLOADING") return;
+    const onWindowModeEvent = (evt: Event) => {
+      const detail = (evt as CustomEvent<WindowMode>).detail;
+      if (detail === "windowed" || detail === "bordered" || detail === "borderless") {
+        setWindowMode(detail);
+      }
+    };
+    window.addEventListener("stockbill:window-mode", onWindowModeEvent);
+    return () => window.removeEventListener("stockbill:window-mode", onWindowModeEvent);
+  }, []);
+
+  useEffect(() => {
+    if (updateState.status !== "DOWNLOADING" && updateState.status !== "CHECKING") return;
     const timer = setInterval(() => {
       call("updater:getState", undefined)
         .then((next) => {
-          if (next) setUpdateState(next);
+          if (next) {
+            setUpdateState(next);
+            if (next.status === "DOWNLOADED") {
+              success(`Update v${next.latestVersion} is ready to install.`);
+            } else if (next.status === "ERROR" && next.error) {
+              setUpdaterError(next.error);
+            }
+          }
         })
         .catch(() => {});
-    }, 1200);
+    }, 400);
     return () => clearInterval(timer);
-  }, [updateState.status]);
+  }, [updateState.status, success]);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -430,6 +460,30 @@ export function SettingsPage(): React.JSX.Element {
     if (bytes < 1024) return `${bytes} B`;
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  };
+
+  const handleSelectWindowMode = async (mode: WindowMode) => {
+    setSavingWindowMode(true);
+    try {
+      const res = await call("window:setMode", { mode });
+      const applied: WindowMode =
+        res && (res.mode === "windowed" || res.mode === "bordered" || res.mode === "borderless")
+          ? res.mode
+          : mode;
+      setWindowMode(applied);
+      window.dispatchEvent(new CustomEvent("stockbill:window-mode", { detail: applied }));
+      const label =
+        applied === "borderless"
+          ? "Borderless screen"
+          : applied === "bordered"
+            ? "Bordered maximized window"
+            : "Windowed screen";
+      success(`Display mode set to ${label}.`);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Could not change window mode.");
+    } finally {
+      setSavingWindowMode(false);
+    }
   };
 
   return (
@@ -1032,6 +1086,85 @@ export function SettingsPage(): React.JSX.Element {
             </Panel>
           </div>
           <div style={{ marginTop: "var(--space-6)" }}>
+            <Panel title="Window & display mode">
+              <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
+                <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                  Choose how StockBill opens and fills the screen. You can also toggle Borderless mode anytime with{" "}
+                  <span style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>F11</span> or the top bar switcher.
+                </div>
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                    gap: "var(--space-3)",
+                  }}
+                >
+                  {(
+                    [
+                      {
+                        mode: "windowed",
+                        title: "Windowed screen",
+                        desc: "Standard resizable desktop window (1280 × 900) with window controls.",
+                      },
+                      {
+                        mode: "bordered",
+                        title: "Bordered screen",
+                        desc: "Maximized window keeping the OS title bar, borders, and taskbar visible.",
+                      },
+                      {
+                        mode: "borderless",
+                        title: "Borderless screen",
+                        desc: "Full-screen POS view without window chrome or top menu bar.",
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const active = windowMode === opt.mode;
+                    return (
+                      <button
+                        key={opt.mode}
+                        type="button"
+                        disabled={savingWindowMode}
+                        aria-pressed={active}
+                        onClick={() => void handleSelectWindowMode(opt.mode)}
+                        style={{
+                          textAlign: "left",
+                          padding: "var(--space-3)",
+                          border: active
+                            ? "var(--border-thick) solid var(--ink)"
+                            : "var(--border-thin) solid var(--rule)",
+                          background: active ? "var(--paper-hi)" : "var(--paper)",
+                          color: "var(--ink)",
+                          cursor: savingWindowMode ? "wait" : "pointer",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "var(--space-1)",
+                          minHeight: "76px",
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: "var(--space-2)",
+                          }}
+                        >
+                          <span style={{ fontWeight: 700, fontSize: "var(--text-sm)" }}>
+                            {opt.title}
+                          </span>
+                          {active && <Stamp kind="paid">ACTIVE</Stamp>}
+                        </div>
+                        <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                          {opt.desc}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </Panel>
+          </div>
+          <div style={{ marginTop: "var(--space-6)" }}>
             <Panel title="Application updates (GitHub Releases)">
               <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-4)" }}>
                 <div
@@ -1178,9 +1311,24 @@ export function SettingsPage(): React.JSX.Element {
                             View release on GitHub
                           </a>
                         )}
-                        {!updateState.canAutoInstall && updateState.status === "AVAILABLE" && (
+                        {updateState.downloadUrl && (
+                          <a
+                            href={updateState.downloadUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{
+                              fontSize: "var(--text-xs)",
+                              color: "var(--ink)",
+                              fontWeight: 600,
+                              textDecoration: "underline",
+                            }}
+                          >
+                            Direct installer download
+                          </a>
+                        )}
+                        {updateState.autoInstallNote && (
                           <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                            One-click in-app install is active in packaged desktop builds; use the release link above in dev/browser mode.
+                            {updateState.autoInstallNote}
                           </span>
                         )}
                       </div>

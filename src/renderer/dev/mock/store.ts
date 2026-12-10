@@ -3,7 +3,7 @@ import type { CustomerPaymentDto } from "@shared/ipc/customers";
 import type { ExpenseDto } from "@shared/ipc/expenses";
 import type { StockAdjustmentDto } from "@shared/ipc/inventory";
 import type { PaymentMethod, SaleBillDto, SaleReturnDto, SaleRowDto } from "@shared/ipc/sales";
-import type { AuditLogDto, AutoBackupStateDto, ShopSettingsDto } from "@shared/ipc/settings";
+import type { AuditLogDto, AutoBackupStateDto, ShopSettingsDto, WindowMode } from "@shared/ipc/settings";
 import type { CashShiftDto } from "@shared/ipc/shifts";
 import type { InvoiceDto } from "@shared/ipc/suppliers";
 import type { UpdaterConfigDto } from "@shared/ipc/updater";
@@ -11,6 +11,7 @@ import { DEFAULT_RETENTION_COUNT } from "../../../main/domain/backup";
 import { DEFAULT_LOW_STOCK_THRESHOLD } from "../../../main/domain/dashboard";
 import { nowDbDateTime, todayDb } from "../../../main/domain/dates";
 import { DEFAULT_GITHUB_OWNER, DEFAULT_GITHUB_REPO } from "../../../main/domain/updater";
+import { DEFAULT_WINDOW_MODE } from "../../../main/domain/windowMode";
 
 export interface StoreUser {
   id: number;
@@ -26,12 +27,14 @@ export interface StoreProduct {
   code: string | null;
   category: string;
   supplierId: number | null;
+  supplierIds?: number[];
   cost: number;
   price: number;
   quantity: number;
   reorderLevel: number;
   batchNo?: string | null;
   expiryDate?: string | null;
+  unit?: string;
   archived: boolean;
 }
 
@@ -88,6 +91,7 @@ export interface StoreState {
   backupSnapshots: Record<string, string>;
   autoBackup: AutoBackupStateDto;
   updaterConfig: UpdaterConfigDto;
+  windowMode: WindowMode;
   lowStockThreshold: number;
   nextIds: {
     user: number;
@@ -155,19 +159,22 @@ export function createSeedState(): StoreState {
   const expYear = shiftDateStr(today, 300);
 
   const products: StoreProduct[] = [
-    { id: 1, name: "Basmati Rice 5kg", code: "RICE5", category: "Grocery", supplierId: 1, cost: 98000, price: 115000, quantity: 24, reorderLevel: 10, batchNo: "B-26A", expiryDate: expYear, archived: false },
-    { id: 2, name: "Lentils 1kg", code: "LENT1", category: "Grocery", supplierId: 1, cost: 14000, price: 17000, quantity: 35, reorderLevel: 15, batchNo: "L-09", expiryDate: expQuarter, archived: false },
-    { id: 3, name: "Wheat Flour 5kg", code: "FLR5", category: "Grocery", supplierId: 1, cost: 52000, price: 60000, quantity: 18, reorderLevel: 8, batchNo: "WF-14", expiryDate: expSoon, archived: false },
-    { id: 4, name: "Sunflower Oil 1L", code: "OIL1", category: "Grocery", supplierId: 2, cost: 27000, price: 32000, quantity: 4, reorderLevel: 12, batchNo: "OIL-22", expiryDate: expQuarter, archived: false },
-    { id: 5, name: "Tea 250g", code: "TEA250", category: "Grocery", supplierId: 3, cost: 23500, price: 28000, quantity: 2, reorderLevel: 8, batchNo: "TEA-03", expiryDate: expYear, archived: false },
-    { id: 6, name: "Sugar 1kg", code: "SUG1", category: "Grocery", supplierId: 3, cost: 9500, price: 11000, quantity: 60, reorderLevel: 20, batchNo: null, expiryDate: null, archived: false },
-    { id: 7, name: "Salt 1kg", code: "SALT1", category: "Grocery", supplierId: 3, cost: 2200, price: 2800, quantity: 0, reorderLevel: 15, batchNo: null, expiryDate: null, archived: false },
-    { id: 8, name: "Notebook A4", code: "NB04", category: "Stationery", supplierId: 4, cost: 7200, price: 9000, quantity: 5, reorderLevel: 15, batchNo: null, expiryDate: null, archived: false },
-    { id: 9, name: "Ballpoint Pen Pack", code: "PEN10", category: "Stationery", supplierId: 4, cost: 4500, price: 6000, quantity: 40, reorderLevel: 12, batchNo: null, expiryDate: null, archived: false },
-    { id: 10, name: "Marker Set", code: "MRK4", category: "Stationery", supplierId: 4, cost: 12000, price: 16000, quantity: 22, reorderLevel: 6, batchNo: null, expiryDate: null, archived: false },
-    { id: 11, name: "Soap Bar", code: "SOAP1", category: "Household", supplierId: 5, cost: 3600, price: 4500, quantity: 80, reorderLevel: 25, batchNo: null, expiryDate: null, archived: false },
-    { id: 12, name: "Detergent Powder 1kg", code: "DET1", category: "Household", supplierId: 5, cost: 13000, price: 16000, quantity: 14, reorderLevel: 10, batchNo: null, expiryDate: null, archived: false },
-  ];
+    { id: 1, name: "Basmati Rice 5kg", code: "RICE5", category: "Grocery", supplierId: 1, cost: 98000, price: 115000, quantity: 24, reorderLevel: 10, batchNo: "B-26A", expiryDate: expYear, unit: "bag", archived: false },
+    { id: 2, name: "Lentils 1kg", code: "LENT1", category: "Grocery", supplierId: 1, cost: 14000, price: 17000, quantity: 35, reorderLevel: 15, batchNo: "L-09", expiryDate: expQuarter, unit: "kg", archived: false },
+    { id: 3, name: "Wheat Flour 5kg", code: "FLR5", category: "Grocery", supplierId: 1, cost: 52000, price: 60000, quantity: 18, reorderLevel: 8, batchNo: "WF-14", expiryDate: expSoon, unit: "bag", archived: false },
+    { id: 4, name: "Sunflower Oil 1L", code: "OIL1", category: "Grocery", supplierId: 2, cost: 27000, price: 32000, quantity: 4, reorderLevel: 12, batchNo: "OIL-22", expiryDate: expQuarter, unit: "L", archived: false },
+    { id: 5, name: "Tea 250g", code: "TEA250", category: "Grocery", supplierId: 3, cost: 23500, price: 28000, quantity: 2, reorderLevel: 8, batchNo: "TEA-03", expiryDate: expYear, unit: "pack", archived: false },
+    { id: 6, name: "Sugar 1kg", code: "SUG1", category: "Grocery", supplierId: 3, cost: 9500, price: 11000, quantity: 60, reorderLevel: 20, batchNo: null, expiryDate: null, unit: "kg", archived: false },
+    { id: 7, name: "Salt 1kg", code: "SALT1", category: "Grocery", supplierId: 3, cost: 2200, price: 2800, quantity: 0, reorderLevel: 15, batchNo: null, expiryDate: null, unit: "pack", archived: false },
+    { id: 8, name: "Notebook A4", code: "NB04", category: "Stationery", supplierId: 4, cost: 7200, price: 9000, quantity: 5, reorderLevel: 15, batchNo: null, expiryDate: null, unit: "pcs", archived: false },
+    { id: 9, name: "Ballpoint Pen Pack", code: "PEN10", category: "Stationery", supplierId: 4, cost: 4500, price: 6000, quantity: 40, reorderLevel: 12, batchNo: null, expiryDate: null, unit: "pack", archived: false },
+    { id: 10, name: "Marker Set", code: "MRK4", category: "Stationery", supplierId: 4, cost: 12000, price: 16000, quantity: 22, reorderLevel: 6, batchNo: null, expiryDate: null, unit: "box", archived: false },
+    { id: 11, name: "Soap Bar", code: "SOAP1", category: "Household", supplierId: 5, cost: 3600, price: 4500, quantity: 80, reorderLevel: 25, batchNo: null, expiryDate: null, unit: "pcs", archived: false },
+    { id: 12, name: "Detergent Powder 1kg", code: "DET1", category: "Household", supplierId: 5, cost: 13000, price: 16000, quantity: 14, reorderLevel: 10, batchNo: null, expiryDate: null, unit: "pack", archived: false },
+  ].map((p) => ({
+    ...p,
+    supplierIds: p.supplierId ? [p.supplierId] : [],
+  }));
 
   const suppliers: StoreSupplier[] = [
     {
@@ -508,6 +515,7 @@ export function createSeedState(): StoreState {
     backupSnapshots: {},
     autoBackup: createDefaultAutoBackupState(),
     updaterConfig: createDefaultUpdaterConfig(),
+    windowMode: DEFAULT_WINDOW_MODE,
     lowStockThreshold: DEFAULT_LOW_STOCK_THRESHOLD,
     nextIds: {
       user: 3,
@@ -540,10 +548,25 @@ function hydrateStoreDefaults(state: StoreState): StoreState {
   if (typeof state.lowStockThreshold !== "number" || !Number.isFinite(state.lowStockThreshold)) {
     state.lowStockThreshold = DEFAULT_LOW_STOCK_THRESHOLD;
   }
+  if (
+    state.windowMode !== "windowed" &&
+    state.windowMode !== "bordered" &&
+    state.windowMode !== "borderless"
+  ) {
+    state.windowMode = DEFAULT_WINDOW_MODE;
+  }
   if (!state.nextIds.returnId) state.nextIds.returnId = 1;
   if (!state.nextIds.expense) state.nextIds.expense = state.expenses.length + 1;
   if (!state.nextIds.shift) state.nextIds.shift = state.cashShifts.length + 1;
   if (!state.nextIds.audit) state.nextIds.audit = state.auditLogs.length + 1;
+  for (const p of state.products) {
+    if (!p.unit) p.unit = "pcs";
+    if (!Array.isArray(p.supplierIds)) {
+      p.supplierIds = p.supplierId ? [p.supplierId] : [];
+    } else if (p.supplierId && !p.supplierIds.includes(p.supplierId)) {
+      p.supplierIds = [p.supplierId, ...p.supplierIds];
+    }
+  }
   return state;
 }
 

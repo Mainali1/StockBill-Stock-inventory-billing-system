@@ -8,8 +8,10 @@ import { getSessionRole } from "../session";
 const listInputSchema = z.object({
   search: z.string().optional(),
   category: z.string().nullable().optional(),
+  supplierId: z.number().int().positive().nullable().optional(),
   lowOnly: z.boolean().optional(),
   expiringOnly: z.boolean().optional(),
+  stockAlert: z.enum(["all", "alerts", "out", "low", "nearing"]).optional(),
 });
 
 const productInputSchema = z.object({
@@ -18,12 +20,14 @@ const productInputSchema = z.object({
   code: z.string().nullable().optional(),
   category: z.string(),
   supplierId: z.number().int().positive().nullable().optional(),
+  supplierIds: z.array(z.number().int().positive()).optional(),
   cost: z.number(),
   price: z.number(),
   quantity: z.number(),
   reorderLevel: z.number(),
   batchNo: z.string().nullable().optional(),
   expiryDate: z.string().nullable().optional(),
+  unit: z.string().max(16).optional(),
 });
 
 const deleteInputSchema = z.object({
@@ -47,8 +51,12 @@ const importCsvSchema = z.object({
       price: z.number().int().nonnegative(),
       quantity: z.number().int().nonnegative(),
       reorderLevel: z.number().int().nonnegative(),
+      unit: z.string().max(16).optional(),
+      supplierId: z.number().int().positive().nullable().optional(),
+      supplierName: z.string().max(100).nullable().optional(),
     }),
   ),
+  defaultSupplierId: z.number().int().positive().nullable().optional(),
 });
 
 export function register(_db: BetterSqlite3.Database): void {
@@ -58,6 +66,10 @@ export function register(_db: BetterSqlite3.Database): void {
       return items.map((item) => ({ ...item, cost: 0 }));
     }
     return items;
+  });
+
+  handle("inventory:alertSummary", z.void(), { auth: true }, async (_input, ctx) => {
+    return inventoryRepo.getAlertSummary(ctx.db);
   });
 
   handle("inventory:categories", z.void(), { auth: true }, async (_input, ctx) => {
@@ -73,8 +85,10 @@ export function register(_db: BetterSqlite3.Database): void {
         ...input,
         code: input.code ?? null,
         supplierId: input.supplierId ?? null,
+        supplierIds: input.supplierIds,
         batchNo: input.batchNo ?? null,
         expiryDate: input.expiryDate ?? null,
+        unit: input.unit,
       });
       recordAuditSafe(ctx.db, ctx.session, {
         action: input.id ? "PRODUCT_UPDATED" : "PRODUCT_CREATED",
@@ -131,11 +145,21 @@ export function register(_db: BetterSqlite3.Database): void {
   );
 
   handle(
+    "inventory:movements",
+    z.object({ productId: z.number().int().positive() }),
+    { auth: true },
+    async (input, ctx) => {
+      const includePurchaseCost = getSessionRole(ctx.session) === "owner";
+      return inventoryRepo.listStockMovements(ctx.db, input.productId, { includePurchaseCost });
+    },
+  );
+
+  handle(
     "inventory:importCsv",
     importCsvSchema,
     { auth: true, roles: ["owner"] },
     async (input, ctx) => {
-      const res = inventoryRepo.importProductsCsv(ctx.db, input.rows);
+      const res = inventoryRepo.importProductsCsv(ctx.db, input.rows, input.defaultSupplierId);
       recordAuditSafe(ctx.db, ctx.session, {
         action: "INVENTORY_CSV_IMPORT",
         entityType: "product",

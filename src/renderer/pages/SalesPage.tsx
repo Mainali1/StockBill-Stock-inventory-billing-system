@@ -100,6 +100,10 @@ export function SalesPage(): React.JSX.Element {
   const [categories, setCategories] = useState<string[]>([]);
   const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [barcodeInput, setBarcodeInput] = useState("");
+  const [scanStatus, setScanStatus] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [scanningBusy, setScanningBusy] = useState(false);
+  const barcodeInputRef = useRef<HTMLInputElement | null>(null);
 
   // Commercial POS checkout state
   const [customers, setCustomers] = useState<CustomerOption[]>([]);
@@ -260,47 +264,187 @@ export function SalesPage(): React.JSX.Element {
     setWhenInput(dbToInput(nowDbDateTime()));
   };
 
-  const handleAddToCart = (product: SalePickerProductDto) => {
-    if (product.quantity <= 0) return;
-    setRuleError(null);
-    setLines((prev) => {
-      const existing = prev.find((l) => l.productId === product.id);
-      if (existing) {
-        if (existing.quantity >= product.quantity) return prev;
-        return prev.map((l) =>
-          l.productId === product.id ? { ...l, quantity: l.quantity + 1 } : l,
-        );
+  const handleAddToCart = useCallback(
+    (product: SalePickerProductDto): "added" | "out" | "max" => {
+      if (product.quantity <= 0) {
+        return "out";
       }
-      return [
-        ...prev,
-        {
-          productId: product.id,
-          productName: product.name,
-          quantity: 1,
-          maxStock: product.quantity,
-          unitPricePaisa: product.price,
-          unitPriceRupees: paisaToRupeesString(product.price),
-        },
-      ];
-    });
+      const existingLine = lines.find((l) => l.productId === product.id);
+      if (existingLine && existingLine.quantity >= product.quantity) {
+        return "max";
+      }
+      setRuleError(null);
+      setLines((prev) => {
+        const existing = prev.find((l) => l.productId === product.id);
+        if (existing) {
+          if (existing.quantity >= product.quantity) return prev;
+          return prev.map((l) =>
+            l.productId === product.id ? { ...l, quantity: l.quantity + 1 } : l,
+          );
+        }
+        return [
+          ...prev,
+          {
+            productId: product.id,
+            productName: product.name,
+            quantity: 1,
+            maxStock: product.quantity,
+            unitPricePaisa: product.price,
+            unitPriceRupees: paisaToRupeesString(product.price),
+          },
+        ];
+      });
+      return "added";
+    },
+    [lines],
+  );
+
+  const handleBarcodeScan = useCallback(
+    async (rawCode: string): Promise<void> => {
+      const code = rawCode.trim();
+      if (!code || scanningBusy) return;
+      const needle = code.toLowerCase();
+
+      setScanningBusy(true);
+      try {
+        const res = await call("sales:picker", { search: code, category: null });
+        const fetched = res?.products ?? products;
+        let target = fetched.find((p) => p.code && p.code.toLowerCase() === needle);
+        if (!target && fetched.length === 1) {
+          const single = fetched[0];
+          if (single && (!single.code || single.code.toLowerCase() === needle)) {
+            target = single;
+          }
+        }
+
+        if (!target) {
+          const msg = `No product found for barcode "${code}".`;
+          setScanStatus({ tone: "error", text: msg });
+          toastError(msg);
+          return;
+        }
+
+        const outcome = handleAddToCart(target);
+        if (outcome === "out") {
+          const msg = `${target.name} is out of stock (code ${target.code ?? code}).`;
+          setScanStatus({ tone: "error", text: msg });
+          toastError(msg);
+          return;
+        }
+        if (outcome === "max") {
+          const msg = `Max available stock (${target.quantity}) of ${target.name} already in bill.`;
+          setScanStatus({ tone: "error", text: msg });
+          toastError(msg);
+          return;
+        }
+
+        const msg = `Scanned ${target.code ?? code} — Added ${target.name} to bill.`;
+        setScanStatus({ tone: "ok", text: msg });
+        toast.success(`Added ${target.name}`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Barcode scan lookup failed.";
+        setScanStatus({ tone: "error", text: msg });
+        toastError(msg);
+      } finally {
+        setBarcodeInput("");
+        setScanningBusy(false);
+        barcodeInputRef.current?.focus();
+      }
+    },
+    [products, scanningBusy, handleAddToCart, toast, toastError],
+  );
+
+  const handleBarcodeFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void handleBarcodeScan(barcodeInput);
   };
+
+  // Global USB HID wedge capture & F2 shortcut to focus barcode input
+  const wedgeBufferRef = useRef("");
+  const wedgeLastTimeRef = useRef(0);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "F2") {
+        e.preventDefault();
+        barcodeInputRef.current?.focus();
+        barcodeInputRef.current?.select();
+        return;
+      }
+
+      if (editingSale || returningBill || shiftModalOpen || activeReceipt || activeCreditNote) {
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (
+        tag === "input" ||
+        tag === "textarea" ||
+        tag === "select" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+
+      const now = Date.now();
+      if (e.key === "Enter") {
+        if (wedgeBufferRef.current.length >= 3 && now - wedgeLastTimeRef.current < 120) {
+          e.preventDefault();
+          const code = wedgeBufferRef.current;
+          wedgeBufferRef.current = "";
+          void handleBarcodeScan(code);
+        } else {
+          wedgeBufferRef.current = "";
+        }
+        return;
+      }
+
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (now - wedgeLastTimeRef.current > 80) {
+          wedgeBufferRef.current = "";
+        }
+        wedgeBufferRef.current += e.key;
+        wedgeLastTimeRef.current = now;
+      } else if (e.key !== "Shift") {
+        wedgeBufferRef.current = "";
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    editingSale,
+    returningBill,
+    shiftModalOpen,
+    activeReceipt,
+    activeCreditNote,
+    handleBarcodeScan,
+  ]);
 
   const handleBarcodeEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key !== "Enter") return;
     const query = search.trim().toLowerCase();
     if (!query) return;
 
-    const exactCode = products.find(
-      (p) => p.code && p.code.toLowerCase() === query && p.quantity > 0,
-    );
+    const exactCode = products.find((p) => p.code && p.code.toLowerCase() === query);
     const inStockMatches = products.filter((p) => p.quantity > 0);
     const target = exactCode ?? (inStockMatches.length === 1 ? inStockMatches[0] : undefined);
 
     if (target) {
       e.preventDefault();
-      handleAddToCart(target);
-      setSearch("");
-      toast.success(`Added ${target.name}`);
+      const outcome = handleAddToCart(target);
+      if (outcome === "added") {
+        setSearch("");
+        toast.success(`Added ${target.name}`);
+      } else if (outcome === "out") {
+        toastError(`${target.name} is out of stock.`);
+      } else {
+        toastError(`Max available stock (${target.quantity}) already in bill.`);
+      }
+    } else {
+      e.preventDefault();
+      void handleBarcodeScan(search.trim()).then(() => setSearch(""));
     }
   };
 
@@ -596,6 +740,7 @@ export function SalesPage(): React.JSX.Element {
       setSplitCreditRupees("");
       setSelectedCustomerId(null);
       await Promise.all([loadProducts(), loadDaySales(datePart)]);
+      window.dispatchEvent(new CustomEvent("stockbill:inventory-updated"));
     } catch (err) {
       if (err instanceof ApiCallError) {
         if (err.code === "RULE" || err.code === "VALIDATION") {
@@ -703,6 +848,7 @@ export function SalesPage(): React.JSX.Element {
       toast.success("Sale updated.");
       setEditingSale(null);
       await Promise.all([loadProducts(), loadDaySales(datePart)]);
+      window.dispatchEvent(new CustomEvent("stockbill:inventory-updated"));
     } catch (err) {
       if (err instanceof ApiCallError) {
         setEditError(err.message);
@@ -721,6 +867,7 @@ export function SalesPage(): React.JSX.Element {
       toast.success("Sale deleted. Stock restored.");
       setDeletingSaleId(null);
       await Promise.all([loadProducts(), loadDaySales(datePart)]);
+      window.dispatchEvent(new CustomEvent("stockbill:inventory-updated"));
     } catch (err) {
       if (err instanceof ApiCallError) {
         toast.error(err.message);
@@ -777,6 +924,7 @@ export function SalesPage(): React.JSX.Element {
       toast.success(`Return ${createdReturn.returnNo} recorded. Stock restored.`);
       setReturningBill(null);
       await Promise.all([loadProducts(), loadDaySales(datePart)]);
+      window.dispatchEvent(new CustomEvent("stockbill:inventory-updated"));
       setActiveReceipt(null);
       setActiveCreditNote(createdReturn);
     } catch (err) {
@@ -925,7 +1073,7 @@ export function SalesPage(): React.JSX.Element {
             color: p.quantity <= 0 ? "var(--red)" : "inherit",
           }}
         >
-          {p.quantity <= 0 ? "Out" : p.quantity}
+          {p.quantity <= 0 ? "Out" : `${p.quantity} ${p.unit ?? "pcs"}`}
         </span>
       ),
     },
@@ -990,10 +1138,67 @@ export function SalesPage(): React.JSX.Element {
             marginBottom: "var(--space-8)",
           }}
         >
-          {/* Left column: Product picker */}
-          <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-4)" }}>
+          {/* Left column: Barcode scanner + Product picker */}
+          <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
+            <form
+              onSubmit={handleBarcodeFormSubmit}
+              style={{
+                border: "var(--border-thin) solid var(--ink)",
+                background: "var(--paper-hi)",
+                padding: "var(--space-3)",
+                display: "flex",
+                flexDirection: "column",
+                gap: "var(--space-2)",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "var(--space-2)" }}>
+                <label
+                  htmlFor="sales-barcode-input"
+                  style={{
+                    fontSize: "var(--text-xs)",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.06em",
+                    fontWeight: 700,
+                    color: "var(--ink-soft)",
+                  }}
+                >
+                  Barcode scanner (F2)
+                </label>
+                <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                  USB scanner or type SKU + Enter
+                </span>
+              </div>
+              <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                <TextInput
+                  ref={barcodeInputRef}
+                  id="sales-barcode-input"
+                  aria-label="Barcode scanner"
+                  mono
+                  placeholder="Scan barcode or enter product code..."
+                  value={barcodeInput}
+                  onChange={(e) => setBarcodeInput(e.target.value)}
+                  style={{ flex: 1 }}
+                />
+                <Button type="submit" variant="primary" disabled={scanningBusy || !barcodeInput.trim()}>
+                  {scanningBusy ? "Adding..." : "Scan add"}
+                </Button>
+              </div>
+              {scanStatus && (
+                <div
+                  role={scanStatus.tone === "error" ? "alert" : "status"}
+                  style={{
+                    fontSize: "var(--text-xs)",
+                    color: scanStatus.tone === "error" ? "var(--red)" : "var(--green)",
+                    fontWeight: 600,
+                  }}
+                >
+                  {scanStatus.text}
+                </div>
+              )}
+            </form>
+
             <TextInput
-              placeholder="Scan barcode or search product / code (Enter to quick-add)"
+              placeholder="Search products by name or code"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={handleBarcodeEnter}

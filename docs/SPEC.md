@@ -9,9 +9,10 @@ All money columns are INTEGER paisa. All `*_at`/`*_date` text columns follow the
 | Table | Columns and constraints |
 |---|---|
 | `users` | id PK, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'owner' CHECK(role IN ('owner', 'cashier')), active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)), created_at TEXT NOT NULL |
-| `settings` | key TEXT PK, value TEXT NOT NULL. Keys include `shop_name`, `low_stock_threshold`, backup schedule/directory settings, and GitHub Releases updater settings |
+| `settings` | key TEXT PK, value TEXT NOT NULL. Keys include `shop_name`, `low_stock_threshold`, `window_mode`, backup schedule/directory settings, and GitHub Releases updater settings |
 | `suppliers` | id PK, name TEXT UNIQUE NOT NULL, contact_name TEXT, phone TEXT, address TEXT, supplies TEXT, archived INTEGER NOT NULL DEFAULT 0 |
-| `products` | id PK, name TEXT NOT NULL, code TEXT UNIQUE NULL, category TEXT NOT NULL, supplier_id INTEGER NULL FK suppliers, cost INTEGER NOT NULL CHECK(cost>=0), price INTEGER NOT NULL CHECK(price>=0), quantity INTEGER NOT NULL CHECK(quantity>=0), reorder_level INTEGER NOT NULL CHECK(reorder_level>=0), batch_no TEXT NULL, expiry_date TEXT NULL, archived INTEGER NOT NULL DEFAULT 0 |
+| `products` | id PK, name TEXT NOT NULL, code TEXT UNIQUE NULL, category TEXT NOT NULL, supplier_id INTEGER NULL FK suppliers, cost INTEGER NOT NULL CHECK(cost>=0), price INTEGER NOT NULL CHECK(price>=0), quantity INTEGER NOT NULL CHECK(quantity>=0), reorder_level INTEGER NOT NULL CHECK(reorder_level>=0), batch_no TEXT NULL, expiry_date TEXT NULL, unit TEXT NOT NULL DEFAULT 'pcs', archived INTEGER NOT NULL DEFAULT 0 |
+| `supplier_products` | supplier_id INTEGER NOT NULL FK suppliers ON DELETE CASCADE, product_id INTEGER NOT NULL FK products ON DELETE CASCADE, PRIMARY KEY (supplier_id, product_id) |
 | `stock_adjustments` | id PK, product_id INTEGER NOT NULL FK products, delta INTEGER NOT NULL CHECK(delta<>0), reason TEXT NOT NULL CHECK(reason IN ('DAMAGED','EXPIRED','RETURN','COUNT_CORRECTION')), note TEXT NULL, actor_username TEXT NULL, created_at TEXT NOT NULL |
 | `customers` | id PK, name TEXT NOT NULL, phone TEXT NULL, address TEXT NULL, notes TEXT NULL, archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL |
 | `customer_payments` | id PK, customer_id INTEGER NOT NULL FK customers, amount INTEGER NOT NULL CHECK(amount>0), note TEXT NULL, paid_at TEXT NOT NULL |
@@ -21,13 +22,13 @@ All money columns are INTEGER paisa. All `*_at`/`*_date` text columns follow the
 | `sale_return_items` | id PK, return_id INTEGER NOT NULL FK sale_returns, product_id INTEGER NOT NULL FK products, quantity INTEGER NOT NULL CHECK(quantity>0), unit_price INTEGER NOT NULL |
 | `sales` | id PK, product_id FK products NOT NULL, quantity INTEGER NOT NULL CHECK(quantity>0), unit_price INTEGER NOT NULL, unit_cost INTEGER NOT NULL, sold_at TEXT NOT NULL, bill_no TEXT NULL |
 | `supplier_invoices` | id PK, supplier_id FK NOT NULL, invoice_no TEXT NOT NULL, invoice_date TEXT NOT NULL (date only), total INTEGER NOT NULL, paid_amount INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, UNIQUE(supplier_id, invoice_no), CHECK(paid_amount<=total) |
-| `supplier_invoice_items` | id PK, invoice_id FK NOT NULL, product_id FK NOT NULL, quantity INTEGER NOT NULL CHECK(quantity>0), unit_cost INTEGER NOT NULL |
+| `supplier_invoice_items` | id PK, invoice_id FK NOT NULL, product_id FK NOT NULL, quantity INTEGER NOT NULL CHECK(quantity>0), unit_cost INTEGER NOT NULL, batch_no TEXT NULL, expiry_date TEXT NULL |
 | `supplier_payments` | id PK, supplier_id FK NOT NULL, amount INTEGER NOT NULL CHECK(amount>0), paid_at TEXT NOT NULL |
 | `expenses` | id PK, expense_date TEXT NOT NULL (YYYY-MM-DD), category TEXT NOT NULL, description TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount>0), created_by TEXT NULL, created_at TEXT NOT NULL |
 | `cash_shifts` | id PK, opened_by TEXT NOT NULL, opened_at TEXT NOT NULL, opening_cash INTEGER NOT NULL, closed_by TEXT NULL, closed_at TEXT NULL, expected_cash INTEGER NULL, counted_cash INTEGER NULL, variance INTEGER NULL, qr_total INTEGER NULL, credit_total INTEGER NULL, cash_refunds INTEGER NULL, notes TEXT NULL, status TEXT NOT NULL DEFAULT 'OPEN' |
 | `audit_logs` | id PK, actor_username TEXT NOT NULL, actor_role TEXT NOT NULL, action TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NULL, summary TEXT NOT NULL, created_at TEXT NOT NULL |
 
-Indexes: `sales(sold_at)`, `sales(product_id)`, `products(name)`, `supplier_invoices(supplier_id, invoice_date)`, `sale_bills(sold_at)`, `sale_bills(customer_id)`, `sale_returns(bill_id)`, `stock_adjustments(product_id)`, `expenses(expense_date)`, `cash_shifts(status)`, `audit_logs(created_at)`.
+Indexes: `sales(sold_at)`, `sales(product_id)`, `products(name)`, `supplier_products(product_id)`, `supplier_invoices(supplier_id, invoice_date)`, `sale_bills(sold_at)`, `sale_bills(customer_id)`, `sale_returns(bill_id)`, `stock_adjustments(product_id)`, `expenses(expense_date)`, `cash_shifts(status)`, `audit_logs(created_at)`.
 
 Derived values (never stored): product status, supplier due, customer Khata due (`credit + split credit - payments - credit note returns`), invoice status (PAID when paid_amount = total, else DUE), live shift drawer balance, and net profit (`gross_profit - operating_expenses`).
 
@@ -42,19 +43,23 @@ Derived values (never stored): product status, supplier due, customer Khata due 
 
 ### Inventory
 - **INV-1** List products (not archived) with search by name or code (case-insensitive, substring), category chips derived from data, and a "Low stock only" chip.
-- **INV-2** Create and edit a product: name required; code optional but unique; category required (free text, suggest existing ones); supplier optional; cost, price, quantity, reorder level are non-negative integers or decimals as appropriate (money in rupees with up to 2 decimals, quantities whole numbers). Validation errors show inline.
+- **INV-2** Create and edit a product: name required; code optional but unique; category required (free text, suggest existing ones); an active primary supplier is required before adding or importing new items; cost, price, quantity, reorder level are non-negative integers or decimals as appropriate (money in rupees with up to 2 decimals, quantities whole numbers). Validation errors show inline.
 - **INV-3** Status: OUT when quantity = 0; LOW when 0 < quantity <= reorder_level; otherwise IN STOCK.
 - **INV-4** Delete: if the product has any sales or supplier invoice items, it is archived instead and the user is told; otherwise it is removed. Archived products never appear in lists or pickers.
 - **INV-5** Saving a price lower than cost shows a non-blocking warning.
 - **INV-6** Track optional batch numbers and expiry dates (`batch_no`, `expiry_date`), filter expiring/expired stock (`EXPIRED` / `EXPIRING SOON`), and persist SQLite stock adjustments and bulk CSV product imports.
 - **INV-7** Generate and print A4 sticker sheets with SVG barcodes, SKUs, retail prices, and batch/expiry metadata via `window.print()`.
+- **INV-8** Track product units of measure (`unit`), view unified chronological stock movement ledgers (`inventory:movements` across purchases, sales, returns, adjustments with cost redaction for Desk Clerks), preview margin/profit metrics, export active inventory CSVs, and create new suppliers inline without leaving the product form.
+- **INV-9** Display a live low-stock alert notification badge on `NavBar` and summary alert banner on `InventoryPage`, highlight items nearing their reorder threshold (`0 < quantity - reorder_level <= max(2, ceil(reorder_level * 0.25))`), and provide dedicated threshold filter chips (`All alerts`, `Out of stock`, `Low stock only`, `Nearing reorder`).
 
 ### Suppliers and supplier invoices
 - **SUP-1** Create and edit suppliers (name required and unique). Archive instead of delete when invoices exist.
-- **SUP-2** Supplier list shows name, supplies, last invoice date, and due (sum of total minus paid_amount over its invoices). A footer shows total dues across suppliers. Search by supplier name or supplies text.
+- **SUP-2** Supplier list shows name, supplies (with supplied item count), last invoice date, and due (sum of total minus paid_amount over its invoices). A footer shows total dues across suppliers. Search by supplier name or supplies text.
 - **SUP-3** Create a supplier invoice: supplier, supplier's own invoice number (typed, required, unique per supplier), invoice date, at least one item (product, whole quantity > 0, unit cost >= 0), and an optional amount paid now (0 to total). Total is computed from the items. In one transaction: insert the invoice and items, add each quantity to the product's stock, set each product's cost to that item's unit cost, and set paid_amount.
 - **SUP-4** Record a payment against a supplier: amount > 0 and <= its total due. It is applied to the oldest unpaid invoices first (by invoice_date, then id), possibly part-paying the last one, and a `supplier_payments` row is written, all in one transaction.
-- **SUP-5** The supplier detail panel shows contact info, balance due, and invoice history (invoice number, date, total, PAID/DUE stamp) where each row expands to its items.
+- **SUP-5** The supplier detail panel shows contact info, balance due, supplied items, and invoice history (invoice number, date, total, PAID/DUE stamp) where each row expands to its items.
+- **SUP-6** Allow quick-creating products for a chosen supplier directly inside supplier purchase invoices (`New invoice`), capture optional line batch numbers and expiry dates that update product records transactionally, and print supplier purchase invoices via `window.print()`.
+- **SUP-7** Support many-to-many supplier-product assignments (`supplier_products`) so a supplier can supply multiple inventory items and items can link to additional suppliers, with assignment checklists in Suppliers/Inventory, automatic invoice linking, and orphan protection preventing unlinking a product's last supplier.
 
 ### Sales
 - **SAL-1** The Sales screen has a date-time field (HTML `datetime-local`, local time) that defaults to the current moment and can be set to any past or future moment. Product picker with search by name or code and category chips. Adding a product creates an entry line with quantity (default 1, adjustable with minus/plus and typing) and unit price (defaults to the product price, editable).
@@ -65,6 +70,7 @@ Derived values (never stored): product status, supplier due, customer Khata due 
 - **SAL-6** Generate and print a professional A4 PDF invoice (and switchable 80mm thermal receipt) via `window.print()` for the current transaction (`PROFORMA INVOICE`) or any saved bill (`TAX INVOICE`), showing shop letterhead, PAN/VAT, customer details, itemized ledger, discount/VAT totals, and signatory lines.
 - **SAL-7** Park and resume incomplete bills locally (`localStorage`) and accept split tender payments (`SPLIT`) combining Cash, QR, and Credit amounts validated against the bill total.
 - **SAL-8** Process partial or full sales returns against saved bills in one SQLite transaction, restocking returned items, guarding against returning more than sold, reducing Khata due for credit notes, and printing Credit Notes.
+- **SAL-9** Provide a dedicated barcode scanner input handler (`F2`) and USB HID keyboard-wedge burst listener on Sales that immediately resolves scanned barcodes/SKUs via `sales:picker`, increments the active bill line, and surfaces clear in-stock, out-of-stock, or unknown-code status feedback.
 
 ### Customers (Khata)
 - **CUS-1** Manage customer credit ledgers (`customers`, `customer_payments`), track overdue aging buckets (`0-15d`, `16-30d`, `30+d`) on unpaid bills, and print date-range A4 Khata account statements via `window.print()`.
@@ -129,6 +135,9 @@ Derived values (never stored): product status, supplier due, customer Khata due 
 - **UPD-4** Enforce authentication and owner role for updater configuration, check, download, and install IPC handlers.
 - **UPD-5** Query GitHub Releases (`electron-updater` / GitHub API), detect newer versions, handle up-to-date states, and handle 404 or network failures cleanly.
 - **UPD-6** Provide Settings UI (and in-app update banner) for owners to configure the GitHub Releases feed, check for updates, download installers, and trigger restart-and-install.
+
+### Window & Display Mode
+- **WIN-1** Support switching between Windowed, Bordered maximized, and Borderless fullscreen (`F11`) display modes via `NavBar`, `Settings`, and authenticated main-process IPC (`window:getMode`, `window:setMode`), persisting the selection in `settings`.
 
 ## 3. Screens and visual language
 

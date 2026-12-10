@@ -172,4 +172,162 @@ describe("ipc/updater", () => {
       expect(res4.data.error).toBe("Offline");
     }
   });
+
+  it("UPD-5: falls back to GitHub API when native channel metadata is missing and downloads via stream", async () => {
+    const db = createFakeSettingsDb(new Map());
+    const os = await import("node:os");
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "stockbill-upd-test-"));
+
+    const events = new Map<string, (...args: unknown[]) => void>();
+    const fakeUpdater = {
+      autoDownload: true,
+      autoInstallOnAppQuit: true,
+      setFeedURL: vi.fn(),
+      on: vi.fn((ev: string, cb: (...args: unknown[]) => void) => {
+        events.set(ev, cb);
+      }),
+      checkForUpdates: vi.fn(async () => {
+        throw new Error("ERR_UPDATER_CHANNEL_FILE_NOT_FOUND: Cannot find latest.yml");
+      }),
+      downloadUpdate: vi.fn(async () => undefined),
+      quitAndInstall: vi.fn(),
+    };
+
+    const apiAndAssetFetch = vi.fn(async (url: string) => {
+      if (url.includes("/releases/latest")) {
+        return new Response(
+          JSON.stringify({
+            tag_name: "v1.4.0",
+            name: "StockBill v1.4.0",
+            body: "Updater & inventory fixes",
+            published_at: "2026-06-01T10:00:00Z",
+            html_url: "https://github.com/Mainali1/StockBill-Stock-inventory-billing-system/releases/tag/v1.4.0",
+            assets: [
+              {
+                name: "StockBill-1.4.0-win-x64.exe",
+                browser_download_url: "https://github.com/Mainali1/StockBill-Stock-inventory-billing-system/releases/download/v1.4.0/StockBill-1.4.0-win-x64.exe",
+              },
+              {
+                name: "StockBill-1.4.0-win-x64.exe.blockmap",
+                browser_download_url: "https://github.com/Mainali1/StockBill-Stock-inventory-billing-system/releases/download/v1.4.0/StockBill-1.4.0-win-x64.exe.blockmap",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("EXE-PAYLOAD", { status: 200, headers: { "content-length": "11" } });
+    }) as unknown as typeof fetch;
+
+    const spawned: string[] = [];
+    let didQuit = false;
+    const deps = {
+      fetchFn: apiAndAssetFetch,
+      getCurrentVersion: () => "1.2.0",
+      isPackaged: () => true,
+      platform: "win32" as NodeJS.Platform,
+      tempDir: tmpBase,
+      createAutoUpdater: () => fakeUpdater as unknown as ReturnType<NonNullable<import("../updater/service").UpdaterDeps["createAutoUpdater"]>>,
+      spawnInstaller: (filePath: string) => {
+        spawned.push(filePath);
+      },
+      quitApp: () => {
+        didQuit = true;
+      },
+    };
+
+    const { checkForUpdates, downloadUpdate, getUpdateState, installUpdate, isUpdaterQuitting } =
+      await import("../updater/service");
+
+    const checked = await checkForUpdates(db, deps);
+    expect(checked.status).toBe("AVAILABLE");
+    expect(checked.latestVersion).toBe("1.4.0");
+    expect(checked.downloadUrl).toContain("StockBill-1.4.0-win-x64.exe");
+    expect(checked.downloadUrl).not.toContain(".blockmap");
+
+    const started = await downloadUpdate(db, deps);
+    expect(started.status).toBe("DOWNLOADING");
+
+    // Wait for background stream download to finish
+    let finalState = getUpdateState(db, deps);
+    for (let i = 0; i < 30 && finalState.status === "DOWNLOADING"; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+      finalState = getUpdateState(db, deps);
+    }
+    expect(finalState.status).toBe("DOWNLOADED");
+    expect(finalState.downloadProgress).toBe(100);
+
+    const installRes = await installUpdate(db, deps);
+    expect(installRes).toEqual({ installing: true });
+    expect(isUpdaterQuitting()).toBe(true);
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]).toContain("StockBill-1.4.0-win-x64.exe");
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(didQuit).toBe(true);
+
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  });
+
+  it("UPD-6: disables Windows code-signature rejection for unsigned releases and calls quitAndInstall natively", async () => {
+    const db = createFakeSettingsDb(new Map());
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const fakeUpdater = {
+      autoDownload: true,
+      autoInstallOnAppQuit: true,
+      disableWebInstaller: false,
+      allowDowngrade: true,
+      verifyUpdateCodeSignature: vi.fn(async () => "Invalid signature") as unknown as () => Promise<string | null>,
+      setFeedURL: vi.fn(),
+      on: vi.fn((ev: string, cb: (...args: unknown[]) => void) => {
+        listeners.set(ev, cb);
+      }),
+      checkForUpdates: vi.fn(async () => ({
+        updateInfo: {
+          version: "1.5.0",
+          releaseName: "v1.5.0",
+          releaseDate: "2026-06-05",
+          releaseNotes: "Signed-free release",
+        },
+      })),
+      downloadUpdate: vi.fn(async () => {
+        listeners.get("download-progress")?.({ percent: 55 });
+        listeners.get("update-downloaded")?.({ version: "1.5.0" });
+      }),
+      quitAndInstall: vi.fn(),
+    };
+
+    const deps = {
+      fetchFn: vi.fn(async () => new Response("{}", { status: 404 })) as unknown as typeof fetch,
+      getCurrentVersion: () => "1.4.0",
+      isPackaged: () => true,
+      platform: "win32" as NodeJS.Platform,
+      createAutoUpdater: () => fakeUpdater as unknown as ReturnType<NonNullable<import("../updater/service").UpdaterDeps["createAutoUpdater"]>>,
+    };
+
+    const { checkForUpdates, downloadUpdate, getUpdateState, installUpdate, isUpdaterQuitting } =
+      await import("../updater/service");
+
+    const checked = await checkForUpdates(db, deps);
+    expect(checked.status).toBe("AVAILABLE");
+    expect(await fakeUpdater.verifyUpdateCodeSignature()).toBeNull();
+    expect(fakeUpdater.autoDownload).toBe(false);
+    expect(fakeUpdater.autoInstallOnAppQuit).toBe(false);
+
+    await downloadUpdate(db, deps);
+    let state = getUpdateState(db, deps);
+    for (let i = 0; i < 20 && state.status === "DOWNLOADING"; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+      state = getUpdateState(db, deps);
+    }
+    expect(state.status).toBe("DOWNLOADED");
+
+    await installUpdate(db, deps);
+    expect(isUpdaterQuitting()).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fakeUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+  });
 });
+

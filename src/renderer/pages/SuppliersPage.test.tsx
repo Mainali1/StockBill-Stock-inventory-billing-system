@@ -288,5 +288,245 @@ describe("SuppliersPage component tests", () => {
     expect(screen.getByDisplayValue("6")).toBeInTheDocument();
     expect(screen.getByDisplayValue("980.00")).toBeInTheDocument();
   });
+
+  it("SUP-6: allows quick-creating a product with 0 initial stock inside New invoice when Inventory is empty and prints purchase invoice", async () => {
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+    const createdProducts: { id: number; name: string; code: string | null; cost: number; unit: string }[] = [];
+    const invoicePayloads: unknown[] = [];
+
+    const callSpy = vi.spyOn(api, "call").mockImplementation(
+      <C extends ChannelName>(channel: C, payload?: unknown): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "suppliers:list") {
+          return Promise.resolve({
+            suppliers: dummySuppliers,
+            totalDue: 4500000,
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "suppliers:get") {
+          return Promise.resolve(dummyDetail as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "suppliers:productOptions") {
+          return Promise.resolve(createdProducts as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "inventory:categories") {
+          return Promise.resolve(["Beverages"] as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "inventory:save") {
+          const input = payload as { name: string; code: string | null; cost: number; unit?: string };
+          const prod = {
+            id: 55,
+            name: input.name,
+            code: input.code,
+            category: "Beverages",
+            supplierId: 1,
+            supplierName: "Koshi Wholesale",
+            cost: input.cost,
+            price: 30000,
+            quantity: 0,
+            reorderLevel: 5,
+            unit: input.unit ?? "pcs",
+            status: "OUT" as const,
+          };
+          createdProducts.push({
+            id: prod.id,
+            name: prod.name,
+            code: prod.code,
+            cost: prod.cost,
+            unit: prod.unit,
+          });
+          return Promise.resolve({ product: prod, warnings: [] } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "invoices:create") {
+          invoicePayloads.push(payload);
+          return Promise.resolve(dummyDetail.invoices[0] as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      },
+    );
+
+    render(
+      <MemoryRouter initialEntries={["/suppliers"]}>
+        <ToastProvider>
+          <Routes>
+            <Route path="/suppliers" element={<SuppliersPage />} />
+          </Routes>
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    // Test printing an invoice from expanded history
+    await waitFor(() => {
+      expect(screen.getByText("KW-101")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Toggle details for KW-101" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Print invoice" }));
+    const printDialog = await screen.findByRole("dialog", { name: /Purchase Invoice Preview/i });
+    expect(printDialog).toHaveTextContent("PURCHASE INVOICE");
+    fireEvent.click(screen.getByRole("button", { name: "Print / Save PDF" }));
+    expect(printSpy).toHaveBeenCalledTimes(1);
+    expect(document.body.classList.contains("printing-supplier-invoice")).toBe(true);
+    printSpy.mockRestore();
+    document.body.classList.remove("printing-supplier-invoice");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    // Open New invoice when inventory has 0 products
+    fireEvent.click(screen.getByRole("button", { name: "New invoice" }));
+    expect(
+      await screen.findByText(/No products in Inventory yet\. Create a product below/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "+ Create new product" }));
+    const quickModal = await screen.findByRole("dialog", { name: /Create product for invoice/i });
+    const inputs = quickModal.querySelectorAll("input");
+    fireEvent.change(inputs[0]!, { target: { value: "Green Tea 100g" } });
+    fireEvent.change(inputs[5]!, { target: { value: "250" } });
+    fireEvent.change(inputs[6]!, { target: { value: "300" } });
+    fireEvent.click(screen.getByRole("button", { name: /Create & add to invoice/i }));
+
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith(
+        "inventory:save",
+        expect.objectContaining({
+          name: "Green Tea 100g",
+          supplierId: 1,
+          quantity: 0,
+        }),
+      );
+      expect(screen.getByPlaceholderText("Batch no. (optional)")).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByPlaceholderText("e.g. INV-1002"), {
+      target: { value: "KW-NEW-9" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Batch no. (optional)"), {
+      target: { value: "B-GT-1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save invoice" }));
+
+    await waitFor(() => {
+      expect(invoicePayloads.length).toBe(1);
+    });
+    expect(invoicePayloads[0]).toMatchObject({
+      invoiceNo: "KW-NEW-9",
+      items: [
+        expect.objectContaining({
+          productId: 55,
+          batchNo: "B-GT-1",
+        }),
+      ],
+    });
+  });
+
+  it("SUP-7: displays Supplied items section in detail panel and assigns multiple products via Assign items modal", async () => {
+    let assignedDetail: SupplierDetailDto = {
+      ...dummyDetail,
+      suppliedProducts: [
+        {
+          id: 1,
+          name: "Basmati Rice 5kg",
+          code: "RICE5",
+          category: "Grocery",
+          cost: 98000,
+          price: 115000,
+          quantity: 24,
+          reorderLevel: 10,
+          unit: "pcs",
+          isPrimary: true,
+        },
+      ],
+    };
+
+    const callSpy = vi.spyOn(api, "call").mockImplementation(
+      <C extends ChannelName>(channel: C, payload?: unknown): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "suppliers:list") {
+          return Promise.resolve({
+            suppliers: dummySuppliers.map((s) =>
+              s.id === 1
+                ? { ...s, suppliedCount: assignedDetail.suppliedProducts?.length ?? 0 }
+                : { ...s, suppliedCount: 0 },
+            ),
+            totalDue: 4500000,
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "suppliers:get") {
+          return Promise.resolve(assignedDetail as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "suppliers:productOptions") {
+          return Promise.resolve([
+            { id: 1, name: "Basmati Rice 5kg", code: "RICE5", cost: 98000, unit: "pcs" },
+            { id: 2, name: "Lentils 1kg", code: "LENTIL1", cost: 14000, unit: "pcs" },
+          ] as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "suppliers:setProducts") {
+          const input = payload as { supplierId: number; productIds: number[] };
+          assignedDetail = {
+            ...assignedDetail,
+            suppliedProducts: [
+              {
+                id: 1,
+                name: "Basmati Rice 5kg",
+                code: "RICE5",
+                category: "Grocery",
+                cost: 98000,
+                price: 115000,
+                quantity: 24,
+                reorderLevel: 10,
+                unit: "pcs",
+                isPrimary: true,
+              },
+              {
+                id: 2,
+                name: "Lentils 1kg",
+                code: "LENTIL1",
+                category: "Grocery",
+                cost: 14000,
+                price: 17000,
+                quantity: 12,
+                reorderLevel: 5,
+                unit: "pcs",
+                isPrimary: false,
+              },
+            ].filter((p) => input.productIds.includes(p.id)),
+          };
+          return Promise.resolve(assignedDetail as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      },
+    );
+
+    render(
+      <MemoryRouter initialEntries={["/suppliers"]}>
+        <ToastProvider>
+          <Routes>
+            <Route path="/suppliers" element={<SuppliersPage />} />
+          </Routes>
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Supplied items (1)")).toBeInTheDocument();
+      expect(screen.getByText("1 item")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Assign items" }));
+    const assignDialog = await screen.findByRole("dialog", {
+      name: /Assign supplied items — Koshi Wholesale/i,
+    });
+    const lentilsCheckbox = assignDialog.querySelectorAll('input[type="checkbox"]')[1] as HTMLInputElement;
+    fireEvent.click(lentilsCheckbox);
+    fireEvent.click(screen.getByRole("button", { name: "Save assigned items" }));
+
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith("suppliers:setProducts", {
+        supplierId: 1,
+        productIds: [1, 2],
+      });
+      expect(screen.getByText("Supplied items (2)")).toBeInTheDocument();
+      expect(screen.getByText("2 items")).toBeInTheDocument();
+    });
+  });
 });
+
+
 

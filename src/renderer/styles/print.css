@@ -25,7 +25,9 @@
   body.printing-labels .page-frame,
   body.printing-labels .navbar,
   body.printing-zreport .page-frame,
-  body.printing-zreport .navbar {
+  body.printing-zreport .navbar,
+  body.printing-supplier-invoice .page-frame,
+  body.printing-supplier-invoice .navbar {
     display: none !important;
   }
 
@@ -33,7 +35,8 @@
   body.printing-invoice .receipt-modal-backdrop,
   body.printing-statement .print-modal-backdrop,
   body.printing-labels .print-modal-backdrop,
-  body.printing-zreport .print-modal-backdrop {
+  body.printing-zreport .print-modal-backdrop,
+  body.printing-supplier-invoice .print-modal-backdrop {
     position: static !important;
     background: transparent !important;
     padding: 0 !important;
@@ -53,7 +56,8 @@
   body.printing-invoice .receipt-paper--invoice,
   body.printing-statement .print-sheet,
   body.printing-labels .print-sheet,
-  body.printing-zreport .print-sheet {
+  body.printing-zreport .print-sheet,
+  body.printing-supplier-invoice .print-sheet {
     border: none !important;
     box-shadow: none !important;
     width: 100% !important;
@@ -66,7 +70,8 @@
   }
 
   body.printing-invoice table thead,
-  body.printing-statement table thead {
+  body.printing-statement table thead,
+  body.printing-supplier-invoice table thead {
     display: table-header-group;
   }
 

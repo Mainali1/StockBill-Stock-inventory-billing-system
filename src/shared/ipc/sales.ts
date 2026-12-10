@@ -9,6 +9,7 @@ export interface SalePickerProductDto {
   category: string;
   quantity: number;
   price: number;
+  unit?: string;
 }
 
 export interface SaleLineInput {

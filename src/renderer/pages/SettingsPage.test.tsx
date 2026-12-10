@@ -250,4 +250,74 @@ describe("SettingsPage automated SQLite backup UI", () => {
       });
     });
   });
+
+  it("WIN-1: switches between Windowed, Bordered, and Borderless screen modes", async () => {
+    const calls: { channel: string; payload: unknown }[] = [];
+    const baseImpl = vi.spyOn(api, "call").mockImplementation(
+      (<C extends ChannelName>(channel: C, payload: unknown): Promise<IpcChannels[C]["out"]> => {
+        calls.push({ channel, payload });
+        if (channel === "auth:status") {
+          return Promise.resolve({
+            hasUser: true,
+            signedIn: true,
+            username: "admin",
+            role: "owner",
+            shopName: "Demo Mart",
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "settings:get") {
+          return Promise.resolve({
+            shopName: "Demo Mart",
+            address: "Main Bazaar",
+            phone: "9800000000",
+            panVatNo: "601234567",
+            defaultTaxRate: 13,
+            receiptFooter: "Thank you",
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "staff:list") {
+          return Promise.resolve([
+            { id: 1, username: "admin", role: "owner", active: true },
+          ] as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "window:getMode") {
+          return Promise.resolve({ mode: "windowed" } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "window:setMode") {
+          const input = payload as { mode: "windowed" | "bordered" | "borderless" };
+          return Promise.resolve({ mode: input.mode } as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      }) as typeof api.call,
+    );
+    expect(baseImpl).toBeDefined();
+
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <SettingsPage />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Window & display mode")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Bordered screen/i }));
+    await waitFor(() => {
+      expect(api.call).toHaveBeenCalledWith("window:setMode", { mode: "bordered" });
+    });
+
+    // NavBar quick switcher switches to Borderless and reflects pressed state
+    fireEvent.click(screen.getByRole("button", { name: "Borderless" }));
+    await waitFor(() => {
+      expect(api.call).toHaveBeenCalledWith("window:setMode", { mode: "borderless" });
+      expect(screen.getByRole("button", { name: /Borderless screen/i })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    });
+  });
 });
+

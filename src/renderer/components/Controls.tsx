@@ -122,9 +122,13 @@ export interface TextInputProps extends React.InputHTMLAttributes<HTMLInputEleme
   mono?: boolean;
 }
 
-export function TextInput({ mono, style, ...props }: TextInputProps): React.JSX.Element {
+export const TextInput = React.forwardRef<HTMLInputElement, TextInputProps>(function TextInput(
+  { mono, style, ...props },
+  ref,
+): React.JSX.Element {
   return (
     <input
+      ref={ref}
       {...props}
       style={{
         minHeight: "32px",
@@ -138,7 +142,7 @@ export function TextInput({ mono, style, ...props }: TextInputProps): React.JSX.
       }}
     />
   );
-}
+});
 
 export type SelectProps = React.SelectHTMLAttributes<HTMLSelectElement>;
 

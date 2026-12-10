@@ -2,15 +2,20 @@ import React, { useEffect, useState, useMemo, useRef, useCallback } from "react"
 import { useSearchParams } from "react-router-dom";
 import type { UserRole } from "@shared/ipc/auth";
 import type {
+  InventoryAlertSummaryDto,
   InventoryCsvRowInput,
   ProductDto,
   ProductInput,
   StockAdjustmentDto,
   StockAdjustmentReason,
+  StockAlertFilter,
+  StockMovementDto,
 } from "@shared/ipc/inventory";
+import { isNearingReorder, stockAlertLevel } from "../../main/domain/stock";
 import { ApiCallError, call } from "../api";
 import { DataTable, type Column } from "../components/DataTable";
 import { Panel } from "../components/Panel";
+import { StatCard } from "../components/StatCard";
 import { Stamp, type StampKind } from "../components/Stamp";
 import { Button, Chip, Field, TextInput, Select } from "../components/Controls";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -20,8 +25,22 @@ import { PageHeader } from "../components/PageHeader";
 import { PageFrame } from "../components/PageFrame";
 import { NavBar } from "../components/NavBar";
 import { useSession } from "../session";
-import { paisaToRupeesString, rupeesToPaisa, formatTable } from "../money";
+import { formatCard, paisaToRupeesString, rupeesToPaisa, formatTable } from "../money";
 import { todayDb } from "../dates";
+import { toCsv } from "../../main/domain/reports";
+
+const COMMON_UNITS = [
+  "pcs",
+  "kg",
+  "g",
+  "L",
+  "ml",
+  "box",
+  "pack",
+  "dozen",
+  "bag",
+  "bottle",
+] as const;
 
 interface SupplierOption {
   id: number;
@@ -33,7 +52,9 @@ interface ProductFormData {
   name: string;
   code: string;
   category: string;
+  unit: string;
   supplierId: number | null;
+  supplierIds: number[];
   costRupees: string;
   priceRupees: string;
   quantity: string;
@@ -46,7 +67,9 @@ const emptyFormData: ProductFormData = {
   name: "",
   code: "",
   category: "",
+  unit: "pcs",
   supplierId: null,
+  supplierIds: [],
   costRupees: "",
   priceRupees: "",
   quantity: "0",
@@ -107,15 +130,26 @@ export function InventoryPage(): React.JSX.Element {
   const isOwner = role === "owner";
 
   const [products, setProducts] = useState<ProductDto[]>([]);
+  const [alertSummary, setAlertSummary] = useState<InventoryAlertSummaryDto | null>(null);
   const [categories, setCategories] = useState<string[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const initialFilterParam = searchParams.get("filter");
+  const initialStockAlert: StockAlertFilter =
+    initialFilterParam === "alerts" ||
+    initialFilterParam === "out" ||
+    initialFilterParam === "low" ||
+    initialFilterParam === "nearing"
+      ? initialFilterParam
+      : "all";
+
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
-  const [lowOnly, setLowOnly] = useState(false);
+  const [selectedSupplierFilter, setSelectedSupplierFilter] = useState<number | null>(null);
+  const [stockAlertFilter, setStockAlertFilter] = useState<StockAlertFilter>(initialStockAlert);
   const [expiringOnly, setExpiringOnly] = useState(false);
 
   const [selectedProduct, setSelectedProduct] = useState<ProductDto | null>(null);
@@ -138,10 +172,20 @@ export function InventoryPage(): React.JSX.Element {
   const [adjustNote, setAdjustNote] = useState("");
   const [adjustError, setAdjustError] = useState<string | null>(null);
   const [adjustments, setAdjustments] = useState<StockAdjustmentDto[]>([]);
+  const [movements, setMovements] = useState<StockMovementDto[]>([]);
+
+  // Quick-create supplier modal
+  const [quickSupplierOpen, setQuickSupplierOpen] = useState(false);
+  const [quickSupplierName, setQuickSupplierName] = useState("");
+  const [quickSupplierPhone, setQuickSupplierPhone] = useState("");
+  const [quickSupplierSupplies, setQuickSupplierSupplies] = useState("");
+  const [quickSupplierError, setQuickSupplierError] = useState<string | null>(null);
+  const [quickSupplierSaving, setQuickSupplierSaving] = useState(false);
 
   // CSV bulk import modal
   const [csvOpen, setCsvOpen] = useState(false);
   const [csvText, setCsvText] = useState("");
+  const [csvDefaultSupplierId, setCsvDefaultSupplierId] = useState<number | null>(null);
   const [csvError, setCsvError] = useState<string | null>(null);
 
   // Printable barcode label modal
@@ -171,6 +215,7 @@ export function InventoryPage(): React.JSX.Element {
     try {
       const supps = await call("suppliers:listActive", undefined);
       setSuppliers(supps);
+      setCsvDefaultSupplierId((prev) => prev ?? (supps.length > 0 ? supps[0]!.id : null));
     } catch (err: unknown) {
       if (err instanceof ApiCallError && err.code === "FORBIDDEN") {
         return;
@@ -179,6 +224,17 @@ export function InventoryPage(): React.JSX.Element {
     }
   }, [toastError]);
 
+  const loadAlertSummary = useCallback(async () => {
+    try {
+      const summary = await call("inventory:alertSummary", undefined);
+      if (summary && typeof summary.totalAlerts === "number") {
+        setAlertSummary(summary);
+      }
+    } catch {
+      // Ignore alert summary fetch errors in partial mocks
+    }
+  }, []);
+
   const loadProducts = useCallback(async () => {
     try {
       setLoading(true);
@@ -186,17 +242,19 @@ export function InventoryPage(): React.JSX.Element {
       const list = await call("inventory:list", {
         search: debouncedSearch,
         category: selectedCategory,
-        lowOnly,
+        ...(selectedSupplierFilter !== null ? { supplierId: selectedSupplierFilter } : {}),
+        ...(stockAlertFilter !== "all" ? { stockAlert: stockAlertFilter } : {}),
         ...(expiringOnly ? { expiringOnly: true } : {}),
       });
       setProducts(list);
+      void loadAlertSummary();
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Failed to load inventory";
       setError(message);
     } finally {
       setLoading(false);
     }
-  }, [debouncedSearch, selectedCategory, lowOnly, expiringOnly]);
+  }, [debouncedSearch, selectedCategory, selectedSupplierFilter, stockAlertFilter, expiringOnly, loadAlertSummary]);
 
   useEffect(() => {
     loadCategories();
@@ -232,13 +290,29 @@ export function InventoryPage(): React.JSX.Element {
       .catch(() => {});
   }, []);
 
+  const loadMovements = useCallback((productId: number) => {
+    call("inventory:movements", { productId })
+      .then((res) => {
+        if (Array.isArray(res)) {
+          setMovements(res);
+        } else {
+          setMovements([]);
+        }
+      })
+      .catch(() => {
+        setMovements([]);
+      });
+  }, []);
+
   useEffect(() => {
     if (selectedProduct && !isNew) {
       loadAdjustments(selectedProduct.id);
+      loadMovements(selectedProduct.id);
     } else {
       setAdjustments([]);
+      setMovements([]);
     }
-  }, [selectedProduct, isNew, loadAdjustments]);
+  }, [selectedProduct, isNew, loadAdjustments, loadMovements]);
 
   const selectProductInternal = useCallback(
     (prod: ProductDto | null, brandNew: boolean) => {
@@ -247,17 +321,29 @@ export function InventoryPage(): React.JSX.Element {
       setFieldErrors({});
       setIsDirty(false);
       if (brandNew) {
+        const defaultSupId = suppliers.length === 1 ? suppliers[0]!.id : null;
         setFormData({
           ...emptyFormData,
           category: selectedCategory ?? (categories.length > 0 ? (categories[0] ?? "") : ""),
+          unit: "pcs",
+          supplierId: defaultSupId,
+          supplierIds: defaultSupId ? [defaultSupId] : [],
         });
       } else if (prod) {
+        const initialSupplierIds =
+          Array.isArray(prod.supplierIds) && prod.supplierIds.length > 0
+            ? prod.supplierIds
+            : prod.supplierId
+              ? [prod.supplierId]
+              : [];
         setFormData({
           id: prod.id,
           name: prod.name,
           code: prod.code ?? "",
           category: prod.category,
+          unit: prod.unit ?? "pcs",
           supplierId: prod.supplierId,
+          supplierIds: initialSupplierIds,
           costRupees: paisaToRupeesString(prod.cost),
           priceRupees: paisaToRupeesString(prod.price),
           quantity: String(prod.quantity),
@@ -267,24 +353,34 @@ export function InventoryPage(): React.JSX.Element {
         });
       }
     },
-    [categories, selectedCategory]
+    [categories, selectedCategory, suppliers]
   );
 
   useEffect(() => {
-    if (!adjustOpen && !csvOpen && !labelsOpen) return;
+    if (!adjustOpen && !csvOpen && !labelsOpen && !quickSupplierOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
+      if (quickSupplierOpen) setQuickSupplierOpen(false);
       if (adjustOpen) setAdjustOpen(false);
       if (csvOpen) setCsvOpen(false);
       if (labelsOpen) setLabelsOpen(false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [adjustOpen, csvOpen, labelsOpen]);
+  }, [adjustOpen, csvOpen, labelsOpen, quickSupplierOpen]);
 
-  // Handle URL query parameter ?product=<id>
+  // Handle URL query parameter ?product=<id> or ?filter=<stockAlert>
   useEffect(() => {
+    const filterParam = searchParams.get("filter");
+    if (
+      filterParam === "alerts" ||
+      filterParam === "out" ||
+      filterParam === "low" ||
+      filterParam === "nearing"
+    ) {
+      setStockAlertFilter(filterParam);
+    }
     if (!isOwner) return;
     const prodIdParam = searchParams.get("product");
     if (prodIdParam && products.length > 0) {
@@ -304,9 +400,18 @@ export function InventoryPage(): React.JSX.Element {
     selectProductInternal(prod, brandNew);
   };
 
-  const handleFieldChange = (field: keyof ProductFormData, value: string | number | null) => {
+  const handleFieldChange = (
+    field: keyof ProductFormData,
+    value: string | number | number[] | null,
+  ) => {
     setIsDirty(true);
-    setFormData((prev) => ({ ...prev, [field]: value }));
+    setFormData((prev) => {
+      const next = { ...prev, [field]: value };
+      if (field === "supplierId" && typeof value === "number" && value > 0) {
+        next.supplierIds = Array.from(new Set([value, ...prev.supplierIds]));
+      }
+      return next;
+    });
     if (fieldErrors[field]) {
       setFieldErrors((prev) => {
         const next = { ...prev };
@@ -316,19 +421,76 @@ export function InventoryPage(): React.JSX.Element {
     }
   };
 
-  // Warning when price < cost
-  const priceBelowCostWarning = useMemo(() => {
+  const toggleExtraSupplier = (sid: number) => {
+    setIsDirty(true);
+    setFormData((prev) => {
+      if (sid === prev.supplierId) return prev;
+      const exists = prev.supplierIds.includes(sid);
+      const nextIds = exists
+        ? prev.supplierIds.filter((id) => id !== sid)
+        : [...prev.supplierIds, sid];
+      return { ...prev, supplierIds: nextIds };
+    });
+  };
+
+  // Warning when price < cost & live profit/margin preview
+  const marginStats = useMemo(() => {
     try {
       const c = rupeesToPaisa(formData.costRupees);
       const p = rupeesToPaisa(formData.priceRupees);
-      if (p < c) {
-        return "Price is lower than cost. You will lose money on each sale.";
-      }
+      const profitPaisa = p - c;
+      const marginPct = p > 0 ? (profitPaisa / p) * 100 : null;
+      const markupPct = c > 0 ? (profitPaisa / c) * 100 : null;
+      return { cost: c, price: p, profitPaisa, marginPct, markupPct };
     } catch {
-      // Input is being edited or invalid
+      return null;
     }
-    return null;
   }, [formData.costRupees, formData.priceRupees]);
+
+  const priceBelowCostWarning =
+    marginStats && marginStats.price < marginStats.cost
+      ? "Price is lower than cost. You will lose money on each sale."
+      : null;
+
+  const handleAutoGenerateCode = () => {
+    const baseSource = (formData.name || formData.category || "SB")
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, "");
+    const prefix = (baseSource.slice(0, 4) || "ITEM").padEnd(3, "X");
+    const suffix = String(Math.floor(100 + Math.random() * 900));
+    handleFieldChange("code", `${prefix}-${suffix}`);
+  };
+
+  const handleSaveQuickSupplier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setQuickSupplierError(null);
+    const trimmedName = quickSupplierName.trim();
+    if (!trimmedName) {
+      setQuickSupplierError("Supplier name is required.");
+      return;
+    }
+    try {
+      setQuickSupplierSaving(true);
+      const saved = await call("suppliers:save", {
+        name: trimmedName,
+        contactName: null,
+        phone: quickSupplierPhone.trim() || null,
+        address: null,
+        supplies: quickSupplierSupplies.trim() || null,
+      });
+      await loadSuppliers();
+      handleFieldChange("supplierId", saved.id);
+      setQuickSupplierOpen(false);
+      setQuickSupplierName("");
+      setQuickSupplierPhone("");
+      setQuickSupplierSupplies("");
+      success(`Supplier "${saved.name}" created and selected.`);
+    } catch (err: unknown) {
+      setQuickSupplierError(err instanceof Error ? err.message : "Failed to save supplier.");
+    } finally {
+      setQuickSupplierSaving(false);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -346,6 +508,9 @@ export function InventoryPage(): React.JSX.Element {
     }
     if (!formData.category.trim()) {
       errors["category"] = "Category is required.";
+    }
+    if (!formData.supplierId || formData.supplierId <= 0) {
+      errors["supplierId"] = "Supplier is required. Add or select a supplier first.";
     }
 
     try {
@@ -383,12 +548,18 @@ export function InventoryPage(): React.JSX.Element {
       return;
     }
 
+    const supplierIds = formData.supplierId
+      ? Array.from(new Set([formData.supplierId, ...formData.supplierIds]))
+      : [];
+
     const payload: ProductInput = {
       id: isNew ? undefined : formData.id,
       name: formData.name.trim(),
       code: formData.code.trim() ? formData.code.trim() : null,
       category: formData.category.trim(),
-      supplierId: formData.supplierId || null,
+      unit: formData.unit.trim() || "pcs",
+      supplierId: formData.supplierId,
+      supplierIds,
       cost: costPaisa,
       price: pricePaisa,
       quantity: qty,
@@ -408,7 +579,9 @@ export function InventoryPage(): React.JSX.Element {
       setIsDirty(false);
       await loadCategories();
       await loadProducts();
+      window.dispatchEvent(new CustomEvent("stockbill:inventory-updated"));
       selectProductInternal(res.product, false);
+      loadMovements(res.product.id);
       setSearchParams({ product: String(res.product.id) });
     } catch (err: unknown) {
       if (err instanceof ApiCallError && err.fields) {
@@ -435,6 +608,7 @@ export function InventoryPage(): React.JSX.Element {
       setSearchParams({});
       await loadCategories();
       await loadProducts();
+      window.dispatchEvent(new CustomEvent("stockbill:inventory-updated"));
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to delete product.";
       toastError(msg);
@@ -462,8 +636,10 @@ export function InventoryPage(): React.JSX.Element {
       setAdjustNote("");
       success("Stock adjusted.");
       await loadProducts();
+      window.dispatchEvent(new CustomEvent("stockbill:inventory-updated"));
       selectProductInternal(res.product, false);
       loadAdjustments(res.product.id);
+      loadMovements(res.product.id);
     } catch (err) {
       setAdjustError(err instanceof Error ? err.message : "Failed to adjust stock.");
     }
@@ -487,7 +663,19 @@ export function InventoryPage(): React.JSX.Element {
       const price = rupeesToPaisa(cols[4] || "0");
       const quantity = Math.max(0, Math.floor(Number(cols[5] || "0")));
       const reorderLevel = Math.max(0, Math.floor(Number(cols[6] || "5")));
-      rows.push({ name, code, category, cost, price, quantity, reorderLevel });
+      const unit = cols[7]?.trim() || "pcs";
+      const supplierName = cols[8]?.trim() || null;
+      rows.push({
+        name,
+        code,
+        category,
+        cost,
+        price,
+        quantity,
+        reorderLevel,
+        unit,
+        ...(supplierName ? { supplierName } : {}),
+      });
     }
     return rows;
   };
@@ -506,12 +694,20 @@ export function InventoryPage(): React.JSX.Element {
       setCsvError("Paste at least one product row to import.");
       return;
     }
+    if (!csvDefaultSupplierId && rows.some((r) => !r.supplierName)) {
+      setCsvError("Choose a default supplier for new products.");
+      return;
+    }
     try {
-      const res = await call("inventory:importCsv", { rows });
+      const res = await call("inventory:importCsv", {
+        rows,
+        defaultSupplierId: csvDefaultSupplierId,
+      });
       setCsvOpen(false);
       setCsvText("");
       success(`Imported ${res.created} new and updated ${res.updated} existing product(s).`);
       await Promise.all([loadCategories(), loadProducts()]);
+      window.dispatchEvent(new CustomEvent("stockbill:inventory-updated"));
     } catch (err) {
       setCsvError(err instanceof Error ? err.message : "Import failed.");
     }
@@ -548,6 +744,89 @@ export function InventoryPage(): React.JSX.Element {
   };
 
   const today = todayDb();
+
+  const kpiSummary = useMemo(() => {
+    let totalUnits = 0;
+    let costValue = 0;
+    let retailValue = 0;
+    let lowOrOut = 0;
+    let nearingCount = 0;
+    let expiringCount = 0;
+    for (const p of products) {
+      totalUnits += p.quantity;
+      costValue += p.quantity * p.cost;
+      retailValue += p.quantity * p.price;
+      if (p.status === "LOW" || p.status === "OUT") {
+        lowOrOut += 1;
+      } else if (isNearingReorder(p.quantity, p.reorderLevel)) {
+        nearingCount += 1;
+      }
+      if (getExpiryState(p.expiryDate, today) !== null) {
+        expiringCount += 1;
+      }
+    }
+    return {
+      skuCount: products.length,
+      totalUnits,
+      costValue,
+      retailValue,
+      lowOrOut,
+      nearingCount,
+      expiringCount,
+    };
+  }, [products, today]);
+
+  const effectiveAlerts = alertSummary ?? {
+    outCount: products.filter((p) => p.quantity <= 0).length,
+    lowCount: products.filter((p) => p.quantity > 0 && p.quantity <= p.reorderLevel).length,
+    nearingCount: kpiSummary.nearingCount,
+    totalAlerts: kpiSummary.lowOrOut + kpiSummary.nearingCount,
+  };
+
+  const handleExportCsv = () => {
+    const headers = isOwner
+      ? ["Name", "Code", "Category", "Unit", "Quantity", "Reorder level", "Cost (Rs.)", "Price (Rs.)", "Status", "Supplier", "Batch", "Expiry"]
+      : ["Name", "Code", "Category", "Unit", "Quantity", "Reorder level", "Price (Rs.)", "Status", "Batch", "Expiry"];
+    const rows = products.map((p) => {
+      const base = [
+        p.name,
+        p.code ?? "",
+        p.category,
+        p.unit ?? "pcs",
+        p.quantity,
+        p.reorderLevel,
+      ];
+      if (isOwner) {
+        base.push(
+          paisaToRupeesString(p.cost),
+          paisaToRupeesString(p.price),
+          p.status,
+          p.supplierName ?? "",
+          p.batchNo ?? "",
+          p.expiryDate ?? "",
+        );
+      } else {
+        base.push(
+          paisaToRupeesString(p.price),
+          p.status,
+          p.batchNo ?? "",
+          p.expiryDate ?? "",
+        );
+      }
+      return base;
+    });
+    const csv = toCsv(headers, rows);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `stockbill-inventory-${today}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    success(`Exported ${products.length} item(s) to CSV.`);
+  };
 
   const columns: Column<ProductDto>[] = [
     {
@@ -586,21 +865,55 @@ export function InventoryPage(): React.JSX.Element {
       header: "Category",
       render: (p) => <span style={{ color: "var(--ink-soft)" }}>{p.category}</span>,
     },
+    ...(isOwner
+      ? [
+          {
+            header: "Supplier",
+            render: (p: ProductDto) => {
+              const allNames =
+                p.supplierNames && p.supplierNames.length > 0
+                  ? p.supplierNames
+                  : p.supplierName
+                    ? [p.supplierName]
+                    : [];
+              if (allNames.length === 0) {
+                return <span style={{ color: "var(--ink-soft)" }}>—</span>;
+              }
+              return (
+                <span style={{ color: "var(--ink-soft)" }} title={allNames.join(", ")}>
+                  {allNames[0]}
+                  {allNames.length > 1 ? ` (+${allNames.length - 1})` : ""}
+                </span>
+              );
+            },
+          },
+        ]
+      : []),
     {
       header: "Qty",
       align: "right",
       mono: true,
       render: (p) => {
-        const isAlert = p.status === "LOW" || p.status === "OUT";
+        const level = p.alertLevel ?? stockAlertLevel(p.quantity, p.reorderLevel);
+        const isCritical = level === "LOW" || level === "OUT";
+        const isNearing = level === "NEARING";
+        const deltaToReorder = p.quantity - p.reorderLevel;
         return (
-          <span
-            style={{
-              fontWeight: 700,
-              color: isAlert ? "var(--red)" : "var(--ink)",
-            }}
-          >
-            {p.quantity}
-          </span>
+          <div>
+            <span
+              style={{
+                fontWeight: 700,
+                color: isCritical ? "var(--red)" : isNearing ? "var(--amber)" : "var(--ink)",
+              }}
+            >
+              {p.quantity} {p.unit ?? "pcs"}
+            </span>
+            {isNearing && (
+              <div style={{ fontSize: "var(--text-xs)", color: "var(--amber)" }}>
+                +{deltaToReorder} above reorder ({p.reorderLevel})
+              </div>
+            )}
+          </div>
         );
       },
     },
@@ -623,6 +936,10 @@ export function InventoryPage(): React.JSX.Element {
     {
       header: "Status",
       render: (p) => {
+        const level = p.alertLevel ?? stockAlertLevel(p.quantity, p.reorderLevel);
+        if (level === "NEARING") {
+          return <Stamp kind="nearing">NEAR REORDER</Stamp>;
+        }
         const kind: StampKind =
           p.status === "IN_STOCK" ? "in-stock" : p.status === "LOW" ? "low" : "out";
         const label = p.status === "IN_STOCK" ? "IN STOCK" : p.status;
@@ -666,6 +983,14 @@ export function InventoryPage(): React.JSX.Element {
             <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
               <Button
                 variant="secondary"
+                onClick={handleExportCsv}
+                disabled={products.length === 0}
+                style={{ minHeight: "40px" }}
+              >
+                Export CSV
+              </Button>
+              <Button
+                variant="secondary"
                 onClick={handleOpenLabels}
                 disabled={products.length === 0}
                 style={{ minHeight: "40px" }}
@@ -697,6 +1022,98 @@ export function InventoryPage(): React.JSX.Element {
           }
         />
 
+        {!loading && !error && effectiveAlerts.totalAlerts > 0 && (
+          <div
+            role="status"
+            aria-label="Low stock alert notification"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "var(--space-4)",
+              flexWrap: "wrap",
+              padding: "var(--space-3) var(--space-4)",
+              marginBottom: "var(--space-4)",
+              border: "var(--border-thin) solid var(--ink)",
+              background:
+                effectiveAlerts.outCount + effectiveAlerts.lowCount > 0
+                  ? "var(--paper-hi)"
+                  : "var(--amber-bg)",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", flexWrap: "wrap" }}>
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  minWidth: "24px",
+                  height: "24px",
+                  padding: "0 8px",
+                  background:
+                    effectiveAlerts.outCount + effectiveAlerts.lowCount > 0
+                      ? "var(--red)"
+                      : "var(--amber)",
+                  color: "var(--paper-hi)",
+                  fontFamily: "var(--font-mono)",
+                  fontWeight: 700,
+                  fontSize: "var(--text-xs)",
+                }}
+              >
+                {effectiveAlerts.totalAlerts}
+              </span>
+              <span style={{ fontSize: "var(--text-sm)" }}>
+                <strong>Stock attention needed:</strong>{" "}
+                {effectiveAlerts.outCount} out of stock · {effectiveAlerts.lowCount} low stock ·{" "}
+                {effectiveAlerts.nearingCount} nearing reorder threshold
+              </span>
+            </div>
+            <Button
+              type="button"
+              variant={stockAlertFilter === "alerts" ? "primary" : "secondary"}
+              onClick={() =>
+                setStockAlertFilter((prev) => (prev === "alerts" ? "all" : "alerts"))
+              }
+              style={{ minHeight: "34px" }}
+            >
+              {stockAlertFilter === "alerts" ? "Showing all alerts" : "Show all alerts"}
+            </Button>
+          </div>
+        )}
+
+        {!loading && !error && (
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(145px, 1fr))",
+              gap: "var(--space-3)",
+              marginBottom: "var(--space-5)",
+            }}
+          >
+            <StatCard label="SKUs" value={kpiSummary.skuCount} />
+            <StatCard label="Units in stock" value={kpiSummary.totalUnits} />
+            {isOwner && (
+              <StatCard label="Stock value (cost)" value={formatCard(kpiSummary.costValue)} />
+            )}
+            <StatCard label="Retail value" value={formatCard(kpiSummary.retailValue)} />
+            <StatCard
+              label="Low / out"
+              value={effectiveAlerts.outCount + effectiveAlerts.lowCount}
+              tone={effectiveAlerts.outCount + effectiveAlerts.lowCount > 0 ? "bad" : "good"}
+            />
+            <StatCard
+              label="Nearing reorder"
+              value={effectiveAlerts.nearingCount}
+              tone={effectiveAlerts.nearingCount > 0 ? "bad" : "good"}
+            />
+            <StatCard
+              label="Expiring ≤30d"
+              value={kpiSummary.expiringCount}
+              tone={kpiSummary.expiringCount > 0 ? "bad" : "default"}
+            />
+          </div>
+        )}
+
         <div
           style={{
             display: "flex",
@@ -717,20 +1134,45 @@ export function InventoryPage(): React.JSX.Element {
             }}
           >
             <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
-              <TextInput
-                aria-label="Search inventory"
-                placeholder="Search by name or code"
-                value={search}
-                onChange={(e) => handleSearchChange(e.target.value)}
-                style={{ width: "100%", minHeight: "40px" }}
-              />
+              <div style={{ display: "flex", gap: "var(--space-2)", alignItems: "center", flexWrap: "wrap" }}>
+                <TextInput
+                  aria-label="Search inventory"
+                  placeholder="Search by name or code"
+                  value={search}
+                  onChange={(e) => handleSearchChange(e.target.value)}
+                  style={{ flex: "2 1 220px", minHeight: "40px" }}
+                />
+                {isOwner && (
+                  <Select
+                    aria-label="Filter by supplier"
+                    value={selectedSupplierFilter ?? ""}
+                    onChange={(e) =>
+                      setSelectedSupplierFilter(e.target.value ? Number(e.target.value) : null)
+                    }
+                    style={{ flex: "1 1 170px", minHeight: "40px" }}
+                  >
+                    <option value="">All suppliers</option>
+                    {suppliers.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </div>
 
               <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
                 <Chip
-                  selected={selectedCategory === null && !lowOnly && !expiringOnly}
+                  selected={
+                    selectedCategory === null &&
+                    selectedSupplierFilter === null &&
+                    stockAlertFilter === "all" &&
+                    !expiringOnly
+                  }
                   onClick={() => {
                     setSelectedCategory(null);
-                    setLowOnly(false);
+                    setSelectedSupplierFilter(null);
+                    setStockAlertFilter("all");
                     setExpiringOnly(false);
                   }}
                 >
@@ -748,12 +1190,36 @@ export function InventoryPage(): React.JSX.Element {
                   </Chip>
                 ))}
                 <Chip
-                  selected={lowOnly}
+                  selected={stockAlertFilter === "alerts"}
                   onClick={() => {
-                    setLowOnly((prev) => !prev);
+                    setStockAlertFilter((prev) => (prev === "alerts" ? "all" : "alerts"));
+                  }}
+                >
+                  All alerts ({effectiveAlerts.totalAlerts})
+                </Chip>
+                <Chip
+                  selected={stockAlertFilter === "out"}
+                  onClick={() => {
+                    setStockAlertFilter((prev) => (prev === "out" ? "all" : "out"));
+                  }}
+                >
+                  Out of stock ({effectiveAlerts.outCount})
+                </Chip>
+                <Chip
+                  selected={stockAlertFilter === "low"}
+                  onClick={() => {
+                    setStockAlertFilter((prev) => (prev === "low" ? "all" : "low"));
                   }}
                 >
                   Low stock only
+                </Chip>
+                <Chip
+                  selected={stockAlertFilter === "nearing"}
+                  onClick={() => {
+                    setStockAlertFilter((prev) => (prev === "nearing" ? "all" : "nearing"));
+                  }}
+                >
+                  Nearing reorder ({effectiveAlerts.nearingCount})
                 </Chip>
                 <Chip
                   selected={expiringOnly}
@@ -776,16 +1242,34 @@ export function InventoryPage(): React.JSX.Element {
                 rows={products}
                 rowKey={(p) => p.id}
                 selectedKey={isOwner ? selectedProduct?.id : undefined}
+                rowStyle={(p) => {
+                  const isSelected = isOwner && selectedProduct?.id === p.id;
+                  if (isSelected) return undefined;
+                  const level = p.alertLevel ?? stockAlertLevel(p.quantity, p.reorderLevel);
+                  if (level === "OUT" || level === "LOW") {
+                    return { background: "rgba(142, 36, 24, 0.06)" };
+                  }
+                  if (level === "NEARING") {
+                    return { background: "var(--amber-bg)" };
+                  }
+                  return undefined;
+                }}
                 onRowClick={isOwner ? (p) => requestSelectProduct(p, false) : undefined}
                 emptyTitle={
-                  products.length === 0 && !debouncedSearch && !selectedCategory && !lowOnly
+                  products.length === 0 &&
+                  !debouncedSearch &&
+                  !selectedCategory &&
+                  stockAlertFilter === "all"
                     ? "No products yet"
                     : "No products match"
                 }
                 emptyHint={
-                  products.length === 0 && !debouncedSearch && !selectedCategory && !lowOnly
+                  products.length === 0 &&
+                  !debouncedSearch &&
+                  !selectedCategory &&
+                  stockAlertFilter === "all"
                     ? isOwner
-                      ? "Add your first product with the button above."
+                      ? "Create a supplier first, then add your product with the button above."
                       : "Ask the shop owner to add products."
                     : "Try a different search or filter."
                 }
@@ -810,16 +1294,28 @@ export function InventoryPage(): React.JSX.Element {
                   </Field>
 
                   <Field label="Code (optional)" error={fieldErrors["code"]}>
-                    <TextInput
-                      mono
-                      value={formData.code}
-                      onChange={(e) => handleFieldChange("code", e.target.value)}
-                      placeholder="e.g. RICE5"
-                    />
+                    <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                      <TextInput
+                        mono
+                        value={formData.code}
+                        onChange={(e) => handleFieldChange("code", e.target.value)}
+                        placeholder="e.g. RICE5"
+                        style={{ flex: 1 }}
+                      />
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        aria-label="Auto generate code"
+                        onClick={handleAutoGenerateCode}
+                        style={{ minHeight: "36px", padding: "0 var(--space-3)" }}
+                      >
+                        Auto
+                      </Button>
+                    </div>
                   </Field>
 
                   <div style={{ display: "flex", gap: "var(--space-3)" }}>
-                    <div style={{ flex: 1 }}>
+                    <div style={{ flex: 2 }}>
                       <Field label="Category" error={fieldErrors["category"]}>
                         <TextInput
                           list="categories-datalist"
@@ -836,26 +1332,108 @@ export function InventoryPage(): React.JSX.Element {
                     </div>
 
                     <div style={{ flex: 1 }}>
-                      <Field label="Supplier" error={fieldErrors["supplierId"]}>
-                        <Select
-                          value={formData.supplierId ?? ""}
-                          onChange={(e) =>
-                            handleFieldChange(
-                              "supplierId",
-                              e.target.value ? Number(e.target.value) : null
-                            )
-                          }
-                        >
-                          <option value="">No supplier</option>
-                          {suppliers.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.name}
-                            </option>
+                      <Field label="Unit" error={fieldErrors["unit"]}>
+                        <TextInput
+                          list="units-datalist"
+                          value={formData.unit}
+                          onChange={(e) => handleFieldChange("unit", e.target.value)}
+                          placeholder="pcs"
+                        />
+                        <datalist id="units-datalist">
+                          {COMMON_UNITS.map((u) => (
+                            <option key={u} value={u} />
                           ))}
-                        </Select>
+                        </datalist>
                       </Field>
                     </div>
                   </div>
+
+                  <Field label="Primary supplier (required)" error={fieldErrors["supplierId"]}>
+                    <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                      <Select
+                        aria-label="Primary supplier"
+                        value={formData.supplierId ?? ""}
+                        onChange={(e) =>
+                          handleFieldChange(
+                            "supplierId",
+                            e.target.value ? Number(e.target.value) : null
+                          )
+                        }
+                        style={{ flex: 1 }}
+                      >
+                        <option value="">Select a supplier...</option>
+                        {suppliers.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </Select>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        aria-label="Add new supplier"
+                        onClick={() => {
+                          setQuickSupplierError(null);
+                          setQuickSupplierOpen(true);
+                        }}
+                        style={{ minHeight: "36px", padding: "0 var(--space-3)" }}
+                      >
+                        + New
+                      </Button>
+                    </div>
+                    {suppliers.length === 0 && (
+                      <div
+                        style={{
+                          marginTop: "var(--space-1)",
+                          fontSize: "var(--text-xs)",
+                          color: "var(--red)",
+                        }}
+                      >
+                        Products cannot be added without a supplier. Click + New to add a supplier first.
+                      </div>
+                    )}
+                    {suppliers.length > 1 && formData.supplierId !== null && (
+                      <div style={{ marginTop: "var(--space-2)" }}>
+                        <div
+                          style={{
+                            fontSize: "var(--text-xs)",
+                            color: "var(--ink-soft)",
+                            marginBottom: "4px",
+                          }}
+                        >
+                          Additional suppliers for this item:
+                        </div>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-2)" }}>
+                          {suppliers
+                            .filter((s) => s.id !== formData.supplierId)
+                            .map((s) => (
+                              <label
+                                key={s.id}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "4px",
+                                  fontSize: "var(--text-xs)",
+                                  padding: "2px 6px",
+                                  border: "var(--border-thin) solid var(--rule)",
+                                  background: formData.supplierIds.includes(s.id)
+                                    ? "var(--paper-hi)"
+                                    : "transparent",
+                                  cursor: "pointer",
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={formData.supplierIds.includes(s.id)}
+                                  onChange={() => toggleExtraSupplier(s.id)}
+                                />
+                                {s.name}
+                              </label>
+                            ))}
+                        </div>
+                      </div>
+                    )}
+                  </Field>
 
                   <div style={{ display: "flex", gap: "var(--space-3)" }}>
                     <div style={{ flex: 1 }}>
@@ -892,6 +1470,31 @@ export function InventoryPage(): React.JSX.Element {
                       </Field>
                     </div>
                   </div>
+
+                  {marginStats && (
+                    <div
+                      style={{
+                        border: "var(--border-thin) dashed var(--rule)",
+                        padding: "var(--space-2) var(--space-3)",
+                        fontSize: "var(--text-xs)",
+                        fontFamily: "var(--font-mono)",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        gap: "var(--space-2)",
+                        flexWrap: "wrap",
+                        color: marginStats.profitPaisa < 0 ? "var(--red)" : "var(--green)",
+                      }}
+                    >
+                      <span>
+                        Profit/unit: Rs. {formatTable(marginStats.profitPaisa)}
+                      </span>
+                      <span>
+                        Margin: {marginStats.marginPct !== null ? `${marginStats.marginPct.toFixed(1)}%` : "—"}
+                        {" · "}
+                        Markup: {marginStats.markupPct !== null ? `${marginStats.markupPct.toFixed(1)}%` : "—"}
+                      </span>
+                    </div>
+                  )}
 
                   <div style={{ display: "flex", gap: "var(--space-3)" }}>
                     <div style={{ flex: 1 }}>
@@ -1032,6 +1635,72 @@ export function InventoryPage(): React.JSX.Element {
                     </div>
                   </div>
                 )}
+
+                {!isNew && (
+                  <div
+                    style={{
+                      marginTop: "var(--space-4)",
+                      paddingTop: "var(--space-3)",
+                      borderTop: "var(--border-thin) solid var(--rule)",
+                    }}
+                  >
+                    <div
+                      style={{
+                        fontSize: "var(--text-xs)",
+                        textTransform: "uppercase",
+                        letterSpacing: "0.06em",
+                        color: "var(--ink-soft)",
+                        fontWeight: 600,
+                        marginBottom: "var(--space-2)",
+                      }}
+                    >
+                      Stock movement ledger
+                    </div>
+                    {movements.length === 0 ? (
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                        No stock movements recorded yet.
+                      </div>
+                    ) : (
+                      <div style={{ display: "flex", flexDirection: "column", gap: "4px", maxHeight: "220px", overflowY: "auto" }}>
+                        {movements.slice(0, 12).map((mv) => (
+                          <div
+                            key={mv.id}
+                            style={{
+                              fontSize: "var(--text-xs)",
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              gap: "var(--space-2)",
+                              padding: "4px 0",
+                              borderBottom: "1px dotted var(--rule)",
+                            }}
+                          >
+                            <div style={{ minWidth: 0 }}>
+                              <div>
+                                <strong>{mv.type}</strong> · <span style={{ fontFamily: "var(--font-mono)" }}>{mv.reference}</span>
+                              </div>
+                              <div style={{ color: "var(--ink-soft)", fontFamily: "var(--font-mono)" }}>
+                                {mv.occurredAt}
+                                {mv.unitCostOrPrice !== null ? ` · Rs. ${formatTable(mv.unitCostOrPrice)}` : ""}
+                                {mv.note ? ` · ${mv.note}` : ""}
+                              </div>
+                            </div>
+                            <span
+                              style={{
+                                fontFamily: "var(--font-mono)",
+                                fontWeight: 700,
+                                color: mv.delta < 0 ? "var(--red)" : "var(--green)",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {mv.delta > 0 ? `+${mv.delta}` : mv.delta} {formData.unit || "pcs"}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </Panel>
             </div>
           )}
@@ -1151,6 +1820,86 @@ export function InventoryPage(): React.JSX.Element {
           </div>
         )}
 
+        {/* Quick-create supplier modal */}
+        {quickSupplierOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="quick-supplier-title"
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(59, 42, 26, 0.45)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 1000,
+            }}
+          >
+            <form
+              onSubmit={handleSaveQuickSupplier}
+              style={{
+                background: "var(--paper-hi)",
+                border: "var(--border-thick) solid var(--ink)",
+                padding: "var(--space-6)",
+                width: "400px",
+                maxWidth: "92vw",
+                display: "flex",
+                flexDirection: "column",
+                gap: "var(--space-3)",
+              }}
+            >
+              <h3 id="quick-supplier-title" style={{ margin: 0, fontSize: "var(--text-lg)" }}>
+                Quick add supplier
+              </h3>
+              {quickSupplierError && (
+                <div
+                  role="alert"
+                  style={{
+                    padding: "var(--space-2)",
+                    border: "var(--border-thin) solid var(--red)",
+                    color: "var(--red)",
+                    fontSize: "var(--text-sm)",
+                  }}
+                >
+                  {quickSupplierError}
+                </div>
+              )}
+              <Field label="Supplier name">
+                <TextInput
+                  autoFocus
+                  value={quickSupplierName}
+                  onChange={(e) => setQuickSupplierName(e.target.value)}
+                  placeholder="e.g. Koshi Wholesale"
+                />
+              </Field>
+              <Field label="Phone (optional)">
+                <TextInput
+                  mono
+                  value={quickSupplierPhone}
+                  onChange={(e) => setQuickSupplierPhone(e.target.value)}
+                  placeholder="e.g. 9800000001"
+                />
+              </Field>
+              <Field label="Supplies (optional)">
+                <TextInput
+                  value={quickSupplierSupplies}
+                  onChange={(e) => setQuickSupplierSupplies(e.target.value)}
+                  placeholder="e.g. Grocery staples"
+                />
+              </Field>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-2)", marginTop: "var(--space-2)" }}>
+                <Button type="button" variant="secondary" onClick={() => setQuickSupplierOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" variant="primary" disabled={quickSupplierSaving}>
+                  {quickSupplierSaving ? "Saving..." : "Create supplier"}
+                </Button>
+              </div>
+            </form>
+          </div>
+        )}
+
         {/* CSV Import Modal */}
         {csvOpen && (
           <div
@@ -1189,7 +1938,7 @@ export function InventoryPage(): React.JSX.Element {
                   variant="secondary"
                   onClick={() =>
                     setCsvText(
-                      "name,code,category,cost,price,quantity,reorder_level\nMustard Oil 1L,MUST1,Grocery,280.00,330.00,25,8\nExercise Book,EXB1,Stationery,45.00,60.00,50,15",
+                      "name,code,category,cost,price,quantity,reorder_level,unit\nMustard Oil 1L,MUST1,Grocery,280.00,330.00,25,8,bottle\nExercise Book,EXB1,Stationery,45.00,60.00,50,15,pcs",
                     )
                   }
                   style={{ fontSize: "var(--text-xs)", padding: "4px 8px" }}
@@ -1199,8 +1948,25 @@ export function InventoryPage(): React.JSX.Element {
               </div>
 
               <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                Format: <code>name,code,category,cost,price,quantity,reorder_level</code> (costs/prices in Rs.). Matching codes or names update existing stock.
+                Format: <code>name,code,category,cost,price,quantity,reorder_level[,unit[,supplier]]</code> (costs/prices in Rs.). Matching codes or names update existing stock.
               </div>
+
+              <Field label="Default supplier for new items">
+                <Select
+                  aria-label="Default supplier for CSV import"
+                  value={csvDefaultSupplierId ?? ""}
+                  onChange={(e) =>
+                    setCsvDefaultSupplierId(e.target.value ? Number(e.target.value) : null)
+                  }
+                >
+                  <option value="">Select default supplier...</option>
+                  {suppliers.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
 
               <div>
                 <input

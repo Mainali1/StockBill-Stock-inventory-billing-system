@@ -28,7 +28,7 @@ export function listForPicker(
   filter: { search?: string; category?: string | null }
 ): SalePickerProductDto[] {
   let query = `
-    SELECT id, name, code, category, quantity, price
+    SELECT id, name, code, category, quantity, price, unit
     FROM products
     WHERE archived = 0
   `;
@@ -56,6 +56,7 @@ export function listForPicker(
     category: string;
     quantity: number;
     price: number;
+    unit: string | null;
   }[];
 
   return rows.map((r) => ({
@@ -65,6 +66,7 @@ export function listForPicker(
     category: r.category,
     quantity: r.quantity,
     price: r.price,
+    unit: r.unit ?? "pcs",
   }));
 }
 

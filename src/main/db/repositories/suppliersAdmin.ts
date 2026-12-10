@@ -1,7 +1,12 @@
 import type BetterSqlite3 from "better-sqlite3";
 import { escapeLike } from "../sql";
 import { DomainError } from "../../domain/errors";
-import type { SupplierDetailDto, SupplierInput, SupplierSummaryDto } from "@shared/ipc/suppliers";
+import type {
+  SuppliedProductDto,
+  SupplierDetailDto,
+  SupplierInput,
+  SupplierSummaryDto,
+} from "@shared/ipc/suppliers";
 
 export function listSuppliers(
   db: BetterSqlite3.Database,
@@ -13,7 +18,19 @@ export function listSuppliers(
       s.name,
       s.supplies,
       MAX(i.invoice_date) AS lastInvoiceDate,
-      COALESCE(SUM(i.total - i.paid_amount), 0) AS due
+      COALESCE(SUM(i.total - i.paid_amount), 0) AS due,
+      (
+        SELECT COUNT(*)
+        FROM products p
+        WHERE p.archived = 0
+          AND (
+            p.supplier_id = s.id
+            OR EXISTS (
+              SELECT 1 FROM supplier_products sp
+              WHERE sp.supplier_id = s.id AND sp.product_id = p.id
+            )
+          )
+      ) AS suppliedCount
     FROM suppliers s
     LEFT JOIN supplier_invoices i ON i.supplier_id = s.id
     WHERE s.archived = 0
@@ -35,6 +52,7 @@ export function listSuppliers(
     supplies: string | null;
     lastInvoiceDate: string | null;
     due: number;
+    suppliedCount: number;
   }[];
 
   const totalDue = rows.reduce((acc, r) => acc + (r.due ?? 0), 0);
@@ -46,6 +64,7 @@ export function listSuppliers(
       supplies: r.supplies,
       lastInvoiceDate: r.lastInvoiceDate,
       due: r.due ?? 0,
+      suppliedCount: r.suppliedCount ?? 0,
     })),
     totalDue,
   };
@@ -133,7 +152,13 @@ export function deleteSupplier(
     .prepare<[number], { count: number }>("SELECT COUNT(*) AS count FROM products WHERE supplier_id = ?")
     .get(id)?.count ?? 0;
 
-  if (invoicesCount > 0 || productsCount > 0) {
+  const linkedProductsCount = db
+    .prepare<[number], { count: number }>(
+      "SELECT COUNT(*) AS count FROM supplier_products WHERE supplier_id = ?",
+    )
+    .get(id)?.count ?? 0;
+
+  if (invoicesCount > 0 || productsCount > 0 || linkedProductsCount > 0) {
     db.prepare("UPDATE suppliers SET archived = 1 WHERE id = ?").run(id);
     return { result: "archived" };
   } else {
@@ -187,12 +212,18 @@ export function getSupplierDetail(
       product_name: string;
       quantity: number;
       unit_cost: number;
+      unit: string | null;
+      batch_no: string | null;
+      expiry_date: string | null;
     }>(`
       SELECT
         item.product_id,
         p.name AS product_name,
         item.quantity,
-        item.unit_cost
+        item.unit_cost,
+        p.unit,
+        item.batch_no,
+        item.expiry_date
       FROM supplier_invoice_items item
       JOIN products p ON p.id = item.product_id
       WHERE item.invoice_id = ?
@@ -213,9 +244,65 @@ export function getSupplierDetail(
         productName: it.product_name,
         quantity: it.quantity,
         unitCost: it.unit_cost,
+        unit: it.unit ?? "pcs",
+        batchNo: it.batch_no ?? null,
+        expiryDate: it.expiry_date ?? null,
       })),
     };
   });
+
+  const suppliedRows = db
+    .prepare<
+      [number, number, number],
+      {
+        id: number;
+        name: string;
+        code: string | null;
+        category: string;
+        cost: number;
+        price: number;
+        quantity: number;
+        reorderLevel: number;
+        unit: string | null;
+        isPrimary: number;
+      }
+    >(
+      `SELECT
+         p.id,
+         p.name,
+         p.code,
+         p.category,
+         p.cost,
+         p.price,
+         p.quantity,
+         p.reorder_level AS reorderLevel,
+         p.unit,
+         CASE WHEN p.supplier_id = ? THEN 1 ELSE 0 END AS isPrimary
+       FROM products p
+       WHERE p.archived = 0
+         AND (
+           p.supplier_id = ?
+           OR EXISTS (
+             SELECT 1 FROM supplier_products sp
+             WHERE sp.supplier_id = ? AND sp.product_id = p.id
+           )
+         )
+       ORDER BY p.name COLLATE NOCASE ASC`,
+    )
+    .all(id, id, id);
+
+  const suppliedProducts: SuppliedProductDto[] = suppliedRows.map((p) => ({
+    id: p.id,
+    name: p.name,
+    code: p.code,
+    category: p.category,
+    cost: p.cost,
+    price: p.price,
+    quantity: p.quantity,
+    reorderLevel: p.reorderLevel,
+    unit: p.unit ?? "pcs",
+    isPrimary: p.isPrimary === 1,
+  }));
 
   return {
     id: supp.id,
@@ -226,5 +313,98 @@ export function getSupplierDetail(
     supplies: supp.supplies,
     due,
     invoices,
+    suppliedProducts,
   };
+}
+
+export function setSupplierProducts(
+  db: BetterSqlite3.Database,
+  supplierId: number,
+  productIds: number[],
+): SupplierDetailDto {
+  const supp = db
+    .prepare<[number], { id: number; archived: number }>(
+      "SELECT id, archived FROM suppliers WHERE id = ?",
+    )
+    .get(supplierId);
+
+  if (!supp || supp.archived === 1) {
+    throw new DomainError("NOT_FOUND", "Supplier not found.");
+  }
+
+  const desiredIds = Array.from(new Set(productIds));
+  const getProductStmt = db.prepare<
+    [number],
+    { id: number; name: string; supplierId: number | null; archived: number }
+  >("SELECT id, name, supplier_id AS supplierId, archived FROM products WHERE id = ?");
+
+  for (const pid of desiredIds) {
+    const prod = getProductStmt.get(pid);
+    if (!prod || prod.archived === 1) {
+      throw new DomainError("NOT_FOUND", "Product not found.");
+    }
+  }
+
+  db.transaction(() => {
+    const desiredSet = new Set(desiredIds);
+    const currentRows = db
+      .prepare<[number, number], { id: number; name: string; supplierId: number | null }>(
+        `SELECT p.id, p.name, p.supplier_id AS supplierId
+         FROM products p
+         WHERE p.archived = 0
+           AND (
+             p.supplier_id = ?
+             OR EXISTS (
+               SELECT 1 FROM supplier_products sp
+               WHERE sp.supplier_id = ? AND sp.product_id = p.id
+             )
+           )`,
+      )
+      .all(supplierId, supplierId);
+
+    const deleteLinkStmt = db.prepare<[number, number]>(
+      "DELETE FROM supplier_products WHERE supplier_id = ? AND product_id = ?",
+    );
+    const findReplacementSupplierStmt = db.prepare<[number], { supplierId: number }>(
+      `SELECT sp.supplier_id AS supplierId
+       FROM supplier_products sp
+       JOIN suppliers s ON s.id = sp.supplier_id
+       WHERE sp.product_id = ? AND s.archived = 0
+       ORDER BY sp.supplier_id ASC
+       LIMIT 1`,
+    );
+    const updatePrimaryStmt = db.prepare<[number, number]>(
+      "UPDATE products SET supplier_id = ? WHERE id = ?",
+    );
+
+    for (const current of currentRows) {
+      if (desiredSet.has(current.id)) continue;
+
+      deleteLinkStmt.run(supplierId, current.id);
+
+      if (current.supplierId === supplierId) {
+        const replacement = findReplacementSupplierStmt.get(current.id);
+        if (!replacement) {
+          throw new DomainError(
+            "RULE",
+            `${current.name} must keep at least one supplier.`,
+          );
+        }
+        updatePrimaryStmt.run(replacement.supplierId, current.id);
+      }
+    }
+
+    const insertLinkStmt = db.prepare<[number, number]>(
+      "INSERT OR IGNORE INTO supplier_products (supplier_id, product_id) VALUES (?, ?)",
+    );
+    for (const pid of desiredIds) {
+      insertLinkStmt.run(supplierId, pid);
+      const prod = getProductStmt.get(pid);
+      if (prod && prod.supplierId === null) {
+        updatePrimaryStmt.run(supplierId, pid);
+      }
+    }
+  })();
+
+  return getSupplierDetail(db, supplierId);
 }

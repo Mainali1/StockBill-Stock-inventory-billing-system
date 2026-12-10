@@ -275,7 +275,7 @@ describe("Commercial Suite Integration Tests (SQLite)", () => {
       name: "Yogurt Cup 200g",
       code: "YOG1",
       category: "Dairy",
-      supplierId: null,
+      supplierId: 1,
       cost: 4000,
       price: 6000,
       quantity: 10,
@@ -304,27 +304,46 @@ describe("Commercial Suite Integration Tests (SQLite)", () => {
     expect(adj.product.quantity).toBe(7);
     expect(listStockAdjustments(db, saved.product.id)[0]?.delta).toBe(-3);
 
-    // CSV import creates new and updates existing by code
-    const imported = importProductsCsv(db, [
-      {
-        name: "Yogurt Cup 200g",
-        code: "YOG1",
-        category: "Dairy",
-        cost: 4200,
-        price: 6500,
-        quantity: 20,
-        reorderLevel: 5,
-      },
-      {
-        name: "Oats 1kg",
-        code: "OAT1",
-        category: "Grocery",
-        cost: 22000,
-        price: 28000,
-        quantity: 15,
-        reorderLevel: 4,
-      },
-    ]);
+    // CSV import without a supplier for new rows is rejected
+    expect(() =>
+      importProductsCsv(db, [
+        {
+          name: "Oats 1kg",
+          code: "OAT1",
+          category: "Grocery",
+          cost: 22000,
+          price: 28000,
+          quantity: 15,
+          reorderLevel: 4,
+        },
+      ]),
+    ).toThrow(/choose a default supplier/i);
+
+    // CSV import creates new and updates existing by code when defaultSupplierId is provided
+    const imported = importProductsCsv(
+      db,
+      [
+        {
+          name: "Yogurt Cup 200g",
+          code: "YOG1",
+          category: "Dairy",
+          cost: 4200,
+          price: 6500,
+          quantity: 20,
+          reorderLevel: 5,
+        },
+        {
+          name: "Oats 1kg",
+          code: "OAT1",
+          category: "Grocery",
+          cost: 22000,
+          price: 28000,
+          quantity: 15,
+          reorderLevel: 4,
+        },
+      ],
+      1,
+    );
     expect(imported).toEqual({ created: 1, updated: 1 });
   });
 

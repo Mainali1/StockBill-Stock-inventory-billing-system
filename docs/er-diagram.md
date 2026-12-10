@@ -1,6 +1,6 @@
 # Entity relationship diagram
 
-The database has eighteen tables across core stock-keeping, customer Khata ledgers, multi-tender billing & returns, expenses, cash shifts, and audit logging. The exact column definitions, constraints and indexes are in
+The database has nineteen tables across core stock-keeping, multi-supplier assignments, customer Khata ledgers, multi-tender billing & returns, expenses, cash shifts, and audit logging. The exact column definitions, constraints and indexes are in
 [`schema.sql`](schema.sql), which mirrors the migrations. `tests/docs.test.ts` fails if this diagram
 and the migrated schema disagree about a table or a column.
 
@@ -43,6 +43,7 @@ erDiagram
         INTEGER archived
         TEXT batch_no
         TEXT expiry_date
+        TEXT unit
     }
 
     stock_adjustments {
@@ -143,6 +144,8 @@ erDiagram
         INTEGER product_id FK
         INTEGER quantity
         INTEGER unit_cost
+        TEXT batch_no
+        TEXT expiry_date
     }
 
     supplier_payments {
@@ -150,6 +153,11 @@ erDiagram
         INTEGER supplier_id FK
         INTEGER amount
         TEXT paid_at
+    }
+
+    supplier_products {
+        INTEGER supplier_id PK
+        INTEGER product_id PK
     }
 
     expenses {
@@ -190,7 +198,9 @@ erDiagram
         TEXT created_at
     }
 
-    suppliers |o--o{ products : "usually supplies"
+    suppliers |o--o{ products : "primarily supplies"
+    suppliers ||--o{ supplier_products : "supplies"
+    products ||--o{ supplier_products : "supplied by"
     products ||--o{ stock_adjustments : "adjusts stock via"
     customers ||--o{ customer_payments : "pays Khata via"
     customers |o--o{ sale_bills : "billed to"

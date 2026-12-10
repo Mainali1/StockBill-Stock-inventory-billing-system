@@ -83,6 +83,13 @@ export function createInvoice(
         { unitCost: "Enter an amount of 0 or more, with at most 2 decimals." }
       );
     }
+
+    const expiryStr = item.expiryDate?.trim() ?? "";
+    if (expiryStr.length > 0 && !isValidDate(expiryStr)) {
+      throw new DomainError("VALIDATION", "Enter a valid expiry date (YYYY-MM-DD).", {
+        items: "Enter a valid expiry date (YYYY-MM-DD).",
+      });
+    }
   }
 
   let total = 0;
@@ -117,18 +124,29 @@ export function createInvoice(
     const itemsDto: InvoiceDto["items"] = [];
 
     const insertItemStmt = db.prepare(`
-      INSERT INTO supplier_invoice_items (invoice_id, product_id, quantity, unit_cost)
-      VALUES (?, ?, ?, ?)
+      INSERT INTO supplier_invoice_items (invoice_id, product_id, quantity, unit_cost, batch_no, expiry_date)
+      VALUES (?, ?, ?, ?, ?, ?)
     `);
 
     const updateProductStmt = db.prepare(`
       UPDATE products
-      SET quantity = quantity + ?, cost = ?
+      SET
+        quantity = quantity + ?,
+        cost = ?,
+        batch_no = COALESCE(?, batch_no),
+        expiry_date = COALESCE(?, expiry_date)
       WHERE id = ? AND archived = 0
     `);
 
-    const getProductStmt = db.prepare<[number], { name: string; archived: number }>(
-      "SELECT name, archived FROM products WHERE id = ?"
+    const insertLinkStmt = db.prepare<[number, number]>(
+      "INSERT OR IGNORE INTO supplier_products (supplier_id, product_id) VALUES (?, ?)",
+    );
+    const backfillPrimaryStmt = db.prepare<[number, number]>(
+      "UPDATE products SET supplier_id = COALESCE(supplier_id, ?) WHERE id = ?",
+    );
+
+    const getProductStmt = db.prepare<[number], { name: string; unit: string | null; archived: number }>(
+      "SELECT name, unit, archived FROM products WHERE id = ?"
     );
 
     for (const item of input.items) {
@@ -137,17 +155,38 @@ export function createInvoice(
         throw new DomainError("NOT_FOUND", "Product not found.");
       }
 
-      insertItemStmt.run(invoiceId, item.productId, item.quantity, item.unitCost);
-      const updateResult = updateProductStmt.run(item.quantity, item.unitCost, item.productId);
+      const batchNo = item.batchNo?.trim() ? item.batchNo.trim().slice(0, 40) : null;
+      const expiryDate = item.expiryDate?.trim() ? item.expiryDate.trim() : null;
+
+      insertItemStmt.run(
+        invoiceId,
+        item.productId,
+        item.quantity,
+        item.unitCost,
+        batchNo,
+        expiryDate,
+      );
+      const updateResult = updateProductStmt.run(
+        item.quantity,
+        item.unitCost,
+        batchNo,
+        expiryDate,
+        item.productId,
+      );
       if (updateResult.changes === 0) {
         throw new DomainError("NOT_FOUND", "Product not found.");
       }
+      insertLinkStmt.run(input.supplierId, item.productId);
+      backfillPrimaryStmt.run(input.supplierId, item.productId);
 
       itemsDto.push({
         productId: item.productId,
         productName: prod.name,
         quantity: item.quantity,
         unitCost: item.unitCost,
+        unit: prod.unit ?? "pcs",
+        batchNo,
+        expiryDate,
       });
     }
 

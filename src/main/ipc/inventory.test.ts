@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
+import type BetterSqlite3 from "better-sqlite3";
 import { openDatabase } from "../db/connection";
 import * as inventoryRepo from "../db/repositories/inventory";
+
+function ensureSupplier(db: BetterSqlite3.Database, name = "Default Wholesale"): number {
+  const existing = db.prepare("SELECT id FROM suppliers WHERE name = ?").get(name) as
+    | { id: number }
+    | undefined;
+  if (existing) return existing.id;
+  const info = db.prepare("INSERT INTO suppliers (name, archived) VALUES (?, 0)").run(name);
+  return Number(info.lastInsertRowid);
+}
 
 describe("INV-1 requirement tests", () => {
   it("INV-1: search matches name or code case-insensitively", () => {
@@ -85,11 +95,12 @@ describe("INV-1 requirement tests", () => {
 describe("INV-2 requirement tests", () => {
   it("INV-2: creates a product and returns its status", () => {
     const db = openDatabase(":memory:");
+    const supplierId = ensureSupplier(db);
     const result = inventoryRepo.saveProduct(db, {
       name: "Basmati Rice 5kg",
       code: "RICE5",
       category: "Grocery",
-      supplierId: null,
+      supplierId,
       cost: 98000,
       price: 115000,
       quantity: 24,
@@ -97,17 +108,35 @@ describe("INV-2 requirement tests", () => {
     });
     expect(result.product.id).toBeDefined();
     expect(result.product.name).toBe("Basmati Rice 5kg");
+    expect(result.product.supplierId).toBe(supplierId);
     expect(result.product.status).toBe("IN_STOCK");
     expect(result.warnings).toEqual([]);
   });
 
+  it("INV-2: blocks creating or updating a product without a supplier", () => {
+    const db = openDatabase(":memory:");
+    expect(() =>
+      inventoryRepo.saveProduct(db, {
+        name: "Orphan Item",
+        code: null,
+        category: "Grocery",
+        supplierId: null,
+        cost: 1000,
+        price: 1200,
+        quantity: 5,
+        reorderLevel: 2,
+      }),
+    ).toThrow("Supplier is required.");
+  });
+
   it("INV-2: rejects empty name and category with exact messages", () => {
     const db = openDatabase(":memory:");
+    const supplierId = ensureSupplier(db);
     expect(() => inventoryRepo.saveProduct(db, {
       name: "   ",
       code: null,
       category: "Grocery",
-      supplierId: null,
+      supplierId,
       cost: 1000,
       price: 1200,
       quantity: 5,
@@ -118,7 +147,7 @@ describe("INV-2 requirement tests", () => {
       name: "Valid Name",
       code: null,
       category: "   ",
-      supplierId: null,
+      supplierId,
       cost: 1000,
       price: 1200,
       quantity: 5,
@@ -128,11 +157,12 @@ describe("INV-2 requirement tests", () => {
 
   it("INV-2: rejects duplicate code and names the other product", () => {
     const db = openDatabase(":memory:");
+    const supplierId = ensureSupplier(db);
     inventoryRepo.saveProduct(db, {
       name: "First Product",
       code: "CODE1",
       category: "Category",
-      supplierId: null,
+      supplierId,
       cost: 1000,
       price: 1200,
       quantity: 5,
@@ -143,7 +173,7 @@ describe("INV-2 requirement tests", () => {
       name: "Second Product",
       code: "CODE1",
       category: "Category",
-      supplierId: null,
+      supplierId,
       cost: 1000,
       price: 1200,
       quantity: 5,
@@ -153,11 +183,12 @@ describe("INV-2 requirement tests", () => {
 
   it("INV-2: empty code is stored as null and two products may both have no code", () => {
     const db = openDatabase(":memory:");
+    const supplierId = ensureSupplier(db);
     const p1 = inventoryRepo.saveProduct(db, {
       name: "Product 1",
       code: "",
       category: "Category",
-      supplierId: null,
+      supplierId,
       cost: 1000,
       price: 1200,
       quantity: 5,
@@ -167,7 +198,7 @@ describe("INV-2 requirement tests", () => {
       name: "Product 2",
       code: "   ",
       category: "Category",
-      supplierId: null,
+      supplierId,
       cost: 1000,
       price: 1200,
       quantity: 5,
@@ -180,11 +211,12 @@ describe("INV-2 requirement tests", () => {
 
   it("INV-2: rejects negative or over-precise money, and non-integer quantities", () => {
     const db = openDatabase(":memory:");
+    const supplierId = ensureSupplier(db);
     expect(() => inventoryRepo.saveProduct(db, {
       name: "Product",
       code: null,
       category: "Category",
-      supplierId: null,
+      supplierId,
       cost: -100,
       price: 1200,
       quantity: 5,
@@ -195,7 +227,7 @@ describe("INV-2 requirement tests", () => {
       name: "Product",
       code: null,
       category: "Category",
-      supplierId: null,
+      supplierId,
       cost: 1000,
       price: -10,
       quantity: 5,
@@ -206,7 +238,7 @@ describe("INV-2 requirement tests", () => {
       name: "Product",
       code: null,
       category: "Category",
-      supplierId: null,
+      supplierId,
       cost: 1000,
       price: 1200,
       quantity: -1,
@@ -217,7 +249,7 @@ describe("INV-2 requirement tests", () => {
       name: "Product",
       code: null,
       category: "Category",
-      supplierId: null,
+      supplierId,
       cost: 1000,
       price: 1200,
       quantity: 2.5,
@@ -256,11 +288,12 @@ describe("INV-2 requirement tests", () => {
 describe("INV-3 requirement tests", () => {
   it("INV-3: status is OUT at 0, LOW at or below reorder level, otherwise IN_STOCK", () => {
     const db = openDatabase(":memory:");
+    const supplierId = ensureSupplier(db);
     const pOut = inventoryRepo.saveProduct(db, {
       name: "Salt",
       code: null,
       category: "Grocery",
-      supplierId: null,
+      supplierId,
       cost: 2200,
       price: 2800,
       quantity: 0,
@@ -272,7 +305,7 @@ describe("INV-3 requirement tests", () => {
       name: "Notebook Low",
       code: null,
       category: "Stationery",
-      supplierId: null,
+      supplierId,
       cost: 7200,
       price: 9000,
       quantity: 15,
@@ -284,7 +317,7 @@ describe("INV-3 requirement tests", () => {
       name: "Tea Low",
       code: null,
       category: "Grocery",
-      supplierId: null,
+      supplierId,
       cost: 23500,
       price: 28000,
       quantity: 2,
@@ -296,7 +329,7 @@ describe("INV-3 requirement tests", () => {
       name: "Sugar In Stock",
       code: null,
       category: "Grocery",
-      supplierId: null,
+      supplierId,
       cost: 9500,
       price: 11000,
       quantity: 16,
@@ -309,11 +342,12 @@ describe("INV-3 requirement tests", () => {
 describe("INV-4 requirement tests", () => {
   it("INV-4: product with a sale is archived, not deleted", () => {
     const db = openDatabase(":memory:");
+    const supplierId = ensureSupplier(db);
     const { product } = inventoryRepo.saveProduct(db, {
       name: "Product with Sale",
       code: "SALE1",
       category: "Cat",
-      supplierId: null,
+      supplierId,
       cost: 1000,
       price: 1500,
       quantity: 10,
@@ -370,11 +404,12 @@ describe("INV-4 requirement tests", () => {
 
   it("INV-4: product with no history is deleted", () => {
     const db = openDatabase(":memory:");
+    const supplierId = ensureSupplier(db);
     const { product } = inventoryRepo.saveProduct(db, {
       name: "Product Clean",
       code: "CLEAN",
       category: "Cat",
-      supplierId: null,
+      supplierId,
       cost: 1000,
       price: 1500,
       quantity: 10,
@@ -392,11 +427,12 @@ describe("INV-4 requirement tests", () => {
 describe("INV-5 requirement tests", () => {
   it("INV-5: price below cost returns the warning and still saves", () => {
     const db = openDatabase(":memory:");
+    const supplierId = ensureSupplier(db);
     const res = inventoryRepo.saveProduct(db, {
       name: "Loss Leader Item",
       code: "LOSS1",
       category: "Grocery",
-      supplierId: null,
+      supplierId,
       cost: 5000,
       price: 4000,
       quantity: 10,
@@ -413,3 +449,168 @@ describe("INV-5 requirement tests", () => {
     expect(saved?.name).toBe("Loss Leader Item");
   });
 });
+
+describe("INV-8 requirement tests", () => {
+  it("INV-8: persists unit of measure, filters by supplierId, and redacts purchase cost on movements for Desk Clerks", () => {
+    const db = openDatabase(":memory:");
+    const suppInfo = db.prepare("INSERT INTO suppliers (name, archived) VALUES ('Koshi Wholesale', 0)").run();
+    const supplierId = Number(suppInfo.lastInsertRowid);
+    const otherSupplierId = ensureSupplier(db, "Other Wholesale");
+
+    const { product } = inventoryRepo.saveProduct(db, {
+      name: "Basmati Rice",
+      code: "RICE-U",
+      category: "Grocery",
+      unit: "kg",
+      supplierId,
+      cost: 15000,
+      price: 18000,
+      quantity: 10,
+      reorderLevel: 5,
+    });
+    expect(product.unit).toBe("kg");
+
+    inventoryRepo.saveProduct(db, {
+      name: "Other Salt",
+      code: "SALT-U",
+      category: "Grocery",
+      supplierId: otherSupplierId,
+      cost: 2000,
+      price: 2500,
+      quantity: 10,
+      reorderLevel: 2,
+    });
+
+    const filteredBySupplier = inventoryRepo.list(db, { supplierId });
+    expect(filteredBySupplier).toHaveLength(1);
+    expect(filteredBySupplier[0]?.name).toBe("Basmati Rice");
+    expect(filteredBySupplier[0]?.unit).toBe("kg");
+
+    // Record purchase invoice item, sale, and adjustment
+    const invInfo = db
+      .prepare(
+        `INSERT INTO supplier_invoices (supplier_id, invoice_no, invoice_date, total, paid_amount, created_at)
+         VALUES (?, 'INV-M1', '2026-11-01', 75000, 75000, '2026-11-01 09:00')`,
+      )
+      .run(supplierId);
+    db.prepare(
+      `INSERT INTO supplier_invoice_items (invoice_id, product_id, quantity, unit_cost, batch_no, expiry_date)
+       VALUES (?, ?, 5, 15000, 'B-100', '2027-06-01')`,
+    ).run(Number(invInfo.lastInsertRowid), product.id);
+
+    db.prepare(
+      `INSERT INTO sales (product_id, quantity, unit_price, unit_cost, sold_at, bill_no)
+       VALUES (?, 2, 18000, 15000, '2026-11-02 14:00', 'BILL-0010')`,
+    ).run(product.id);
+
+    inventoryRepo.adjustProductStock(db, {
+      productId: product.id,
+      delta: -1,
+      reason: "DAMAGED",
+      note: "Torn bag",
+    });
+
+    const ownerMovements = inventoryRepo.listStockMovements(db, product.id, { includePurchaseCost: true });
+    expect(ownerMovements).toHaveLength(3);
+    const purchaseMoveOwner = ownerMovements.find((m) => m.type === "PURCHASE");
+    expect(purchaseMoveOwner).toMatchObject({
+      delta: 5,
+      unitCostOrPrice: 15000,
+      reference: "INV-M1",
+    });
+    const saleMove = ownerMovements.find((m) => m.type === "SALE");
+    expect(saleMove).toMatchObject({
+      delta: -2,
+      unitCostOrPrice: 18000,
+      reference: "BILL-0010",
+    });
+    const adjMove = ownerMovements.find((m) => m.type === "ADJUSTMENT");
+    expect(adjMove).toMatchObject({
+      delta: -1,
+      unitCostOrPrice: null,
+      reference: "DAMAGED",
+      note: "Torn bag",
+    });
+
+    const clerkMovements = inventoryRepo.listStockMovements(db, product.id, { includePurchaseCost: false });
+    const purchaseMoveClerk = clerkMovements.find((m) => m.type === "PURCHASE");
+    expect(purchaseMoveClerk?.unitCostOrPrice).toBeNull();
+  });
+});
+
+describe("INV-9 requirement tests", () => {
+  it("INV-9: identifies products nearing reorder threshold, computes alert counts, and filters by stockAlert", () => {
+    const db = openDatabase(":memory:");
+    const supplierId = ensureSupplier(db);
+
+    // Out of stock (qty 0)
+    inventoryRepo.saveProduct(db, {
+      name: "Zero Salt",
+      code: "Z1",
+      category: "Grocery",
+      supplierId,
+      cost: 1000,
+      price: 1500,
+      quantity: 0,
+      reorderLevel: 10,
+    });
+    // Low stock (qty <= reorder)
+    inventoryRepo.saveProduct(db, {
+      name: "Low Sugar",
+      code: "L1",
+      category: "Grocery",
+      supplierId,
+      cost: 1000,
+      price: 1500,
+      quantity: 5,
+      reorderLevel: 10,
+    });
+    // Nearing reorder: reorder = 10 -> upper bound = 10 + max(2, ceil(2.5)) = 13 -> qty 12 is NEARING
+    inventoryRepo.saveProduct(db, {
+      name: "Nearing Flour",
+      code: "N1",
+      category: "Grocery",
+      supplierId,
+      cost: 1000,
+      price: 1500,
+      quantity: 12,
+      reorderLevel: 10,
+    });
+    // Healthy stock: qty 40 > 13
+    inventoryRepo.saveProduct(db, {
+      name: "Healthy Beans",
+      code: "H1",
+      category: "Grocery",
+      supplierId,
+      cost: 1000,
+      price: 1500,
+      quantity: 40,
+      reorderLevel: 10,
+    });
+
+    const summary = inventoryRepo.getAlertSummary(db);
+    expect(summary).toEqual({
+      outCount: 1,
+      lowCount: 1,
+      nearingCount: 1,
+      totalAlerts: 3,
+    });
+
+    const nearingRows = inventoryRepo.list(db, { stockAlert: "nearing" });
+    expect(nearingRows).toHaveLength(1);
+    expect(nearingRows[0]?.name).toBe("Nearing Flour");
+    expect(nearingRows[0]?.alertLevel).toBe("NEARING");
+
+    const outRows = inventoryRepo.list(db, { stockAlert: "out" });
+    expect(outRows.map((r) => r.name)).toEqual(["Zero Salt"]);
+
+    const allAlertRows = inventoryRepo.list(db, { stockAlert: "alerts" });
+    expect(allAlertRows.map((r) => r.name).sort()).toEqual([
+      "Low Sugar",
+      "Nearing Flour",
+      "Zero Salt",
+    ]);
+  });
+});
+
+

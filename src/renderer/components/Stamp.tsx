@@ -1,6 +1,6 @@
 import React from "react";
 
-export type StampKind = "paid" | "due" | "low" | "out" | "in-stock" | "neutral";
+export type StampKind = "paid" | "due" | "low" | "out" | "in-stock" | "nearing" | "neutral";
 
 export interface StampProps {
   kind: StampKind;
@@ -18,15 +18,27 @@ export function getRotation(text: string): number {
 }
 
 export function Stamp({ kind, children }: StampProps): React.JSX.Element {
-  const defaultLabel = kind === "in-stock" ? "IN STOCK" : kind.toUpperCase();
+  const defaultLabel =
+    kind === "in-stock"
+      ? "IN STOCK"
+      : kind === "nearing"
+        ? "NEAR REORDER"
+        : kind.toUpperCase();
 
   const label = typeof children === "string" ? children : defaultLabel;
   const rotation = getRotation(label);
 
   const isGreen = kind === "paid" || kind === "in-stock";
   const isRed = kind === "due" || kind === "low" || kind === "out";
+  const isAmber = kind === "nearing";
 
-  const color = isGreen ? "var(--green)" : isRed ? "var(--red)" : "var(--ink-soft)";
+  const color = isGreen
+    ? "var(--green)"
+    : isRed
+      ? "var(--red)"
+      : isAmber
+        ? "var(--amber)"
+        : "var(--ink-soft)";
 
   return (
     <span

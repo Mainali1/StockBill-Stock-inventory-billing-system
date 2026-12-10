@@ -7,9 +7,12 @@ import {
   startDailyBackupScheduler,
 } from "./backup/service";
 import { openDatabase } from "./db/connection";
+import { getSavedWindowMode } from "./domain/windowMode";
 import { registerAllHandlers } from "./ipc";
 import { getDatabase } from "./ipc/handle";
-import { startStartupUpdateCheck } from "./updater/service";
+import { applyWindowMode } from "./ipc/window";
+import { isUpdaterQuitting, startStartupUpdateCheck } from "./updater/service";
+import type { WindowMode } from "@shared/ipc/settings";
 
 let activeDb: BetterSqlite3.Database | null = null;
 let stopBackupScheduler: (() => void) | null = null;
@@ -33,7 +36,7 @@ function isAllowedNavigation(url: string): boolean {
   return url.startsWith("file://");
 }
 
-function createWindow(): BrowserWindow {
+function createWindow(initialMode: WindowMode = "windowed"): BrowserWindow {
   const window = new BrowserWindow({
     width: 1280,
     height: 900,
@@ -49,7 +52,10 @@ function createWindow(): BrowserWindow {
     },
   });
 
-  window.once("ready-to-show", () => window.show());
+  window.once("ready-to-show", () => {
+    applyWindowMode(window, initialMode);
+    window.show();
+  });
 
   // Block navigation away from the app and open external links in the browser.
   window.webContents.on("will-navigate", (event, url) => {
@@ -81,14 +87,34 @@ app.whenReady().then(() => {
   stopBackupScheduler = startDailyBackupScheduler(db, getDefaultBackupDir());
   stopUpdateTimer = startStartupUpdateCheck(db);
 
-  createWindow();
+  const initialWindowMode = getSavedWindowMode(db);
+  createWindow(initialWindowMode);
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
+      createWindow(getSavedWindowMode(getDatabase() ?? db));
     }
   });
 });
+
+function cleanupShutdownHandles(db: BetterSqlite3.Database): void {
+  stopBackupScheduler?.();
+  stopBackupScheduler = null;
+  stopUpdateTimer?.();
+  stopUpdateTimer = null;
+  try {
+    db.pragma("wal_checkpoint(TRUNCATE)");
+  } catch {
+    // Ignore WAL checkpoint errors on shutdown
+  }
+  try {
+    db.close();
+  } catch {
+    // Ignore close errors during shutdown
+  }
+  activeDb = null;
+  quitBackupDone = true;
+}
 
 app.on("before-quit", (event) => {
   const currentDb = getDatabase() ?? activeDb;
@@ -97,6 +123,13 @@ app.on("before-quit", (event) => {
   }
 
   const db = currentDb;
+  if (isUpdaterQuitting()) {
+    // Any due on_close backup was already run before quitAndInstall;
+    // exit synchronously so the installer never hits locked files.
+    cleanupShutdownHandles(db);
+    return;
+  }
+
   let shouldBackupOnClose = false;
   let backupDirectory = "";
   let retentionCount = 14;
@@ -114,17 +147,7 @@ app.on("before-quit", (event) => {
   }
 
   if (!shouldBackupOnClose) {
-    stopBackupScheduler?.();
-    stopBackupScheduler = null;
-    stopUpdateTimer?.();
-    stopUpdateTimer = null;
-    try {
-      db.close();
-    } catch {
-      // Ignore close errors during shutdown
-    }
-    activeDb = null;
-    quitBackupDone = true;
+    cleanupShutdownHandles(db);
     return;
   }
 
@@ -143,17 +166,7 @@ app.on("before-quit", (event) => {
     } catch (err) {
       console.error("On-close SQLite backup failed:", err);
     } finally {
-      stopBackupScheduler?.();
-      stopBackupScheduler = null;
-      stopUpdateTimer?.();
-      stopUpdateTimer = null;
-      try {
-        db.close();
-      } catch {
-        // Ignore close errors during shutdown
-      }
-      activeDb = null;
-      quitBackupDone = true;
+      cleanupShutdownHandles(db);
       app.quit();
     }
   })();

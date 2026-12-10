@@ -21,13 +21,16 @@ export function register(_db: BetterSqlite3.Database): void {
     z.void(),
     { auth: true, roles: ["owner"] },
     async (_input, ctx) => {
-      const stmt = ctx.db.prepare<[], { id: number; name: string; code: string | null; cost: number }>(`
-        SELECT id, name, code, cost
+      const stmt = ctx.db.prepare<
+        [],
+        { id: number; name: string; code: string | null; cost: number; unit: string | null }
+      >(`
+        SELECT id, name, code, cost, unit
         FROM products
         WHERE archived = 0
         ORDER BY name COLLATE NOCASE ASC
       `);
-      return stmt.all();
+      return stmt.all().map((r) => ({ ...r, unit: r.unit ?? "pcs" }));
     }
   );
 
@@ -82,6 +85,29 @@ export function register(_db: BetterSqlite3.Database): void {
   );
 
   handle(
+    "suppliers:setProducts",
+    z.object({
+      supplierId: z.number().int().positive(),
+      productIds: z.array(z.number().int().positive()),
+    }),
+    { auth: true, roles: ["owner"] },
+    async (input, ctx) => {
+      const detail = suppliersAdminRepo.setSupplierProducts(
+        ctx.db,
+        input.supplierId,
+        input.productIds,
+      );
+      recordAuditSafe(ctx.db, ctx.session, {
+        action: "SUPPLIER_PRODUCTS_UPDATED",
+        entityType: "supplier",
+        entityId: detail.id,
+        summary: `Updated supplied items for ${detail.name} (${detail.suppliedProducts?.length ?? 0} items)`,
+      });
+      return detail;
+    }
+  );
+
+  handle(
     "invoices:create",
     z.object({
       supplierId: z.number().int(),
@@ -92,6 +118,8 @@ export function register(_db: BetterSqlite3.Database): void {
           productId: z.number().int(),
           quantity: z.number().int(),
           unitCost: z.number().int(),
+          batchNo: z.string().max(40).nullable().optional(),
+          expiryDate: z.string().max(20).nullable().optional(),
         })
       ),
       paidNow: z.number().int(),

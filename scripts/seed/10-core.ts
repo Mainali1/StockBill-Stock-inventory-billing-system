@@ -42,10 +42,13 @@ export default async function seed(
   >(
     "INSERT INTO products (name, code, category, supplier_id, cost, price, quantity, reorder_level) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
   );
+  const insertSupplierProduct = db.prepare<[number, number]>(
+    "INSERT OR IGNORE INTO supplier_products (supplier_id, product_id) VALUES (?, ?)",
+  );
 
   for (const p of DEMO_PRODUCTS) {
     const supplierId = supplierIdMap.get(p.supplier) ?? null;
-    insertProduct.run(
+    const info = insertProduct.run(
       p.name,
       p.code,
       p.category,
@@ -55,5 +58,8 @@ export default async function seed(
       0,
       p.reorderAt,
     );
+    if (supplierId !== null) {
+      insertSupplierProduct.run(supplierId, Number(info.lastInsertRowid));
+    }
   }
 }

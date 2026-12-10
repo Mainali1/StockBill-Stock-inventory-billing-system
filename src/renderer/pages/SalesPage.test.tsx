@@ -653,5 +653,80 @@ describe("SalesPage component tests", () => {
       expect(screen.getByLabelText(/Counted Cash in Drawer/i)).toBeInTheDocument();
     });
   });
+
+  it("SAL-9: barcode scanner input resolves exact code via sales:picker, adds item to bill, and reports out-of-stock or unknown codes", async () => {
+    const user = userEvent.setup();
+    const outOfStockCodeData = {
+      products: [
+        ...mockPickerData.products,
+        {
+          id: 9,
+          name: "Sugar Out 1kg",
+          code: "OUT9",
+          category: "Grocery",
+          quantity: 0,
+          price: 11000,
+        },
+      ],
+      categories: ["Grocery"],
+    };
+
+    const callSpy = vi.spyOn(api, "call").mockImplementation(
+      <C extends ChannelName>(channel: C, payload?: unknown): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "sales:picker") {
+          const p = (payload ?? {}) as { search?: string };
+          if (p.search === "RICE5") {
+            return Promise.resolve({
+              products: [mockPickerData.products[0]!],
+              categories: ["Grocery"],
+            } as unknown as IpcChannels[C]["out"]);
+          }
+          if (p.search === "OUT9") {
+            return Promise.resolve({
+              products: [outOfStockCodeData.products[2]!],
+              categories: ["Grocery"],
+            } as unknown as IpcChannels[C]["out"]);
+          }
+          if (p.search === "NOPE404") {
+            return Promise.resolve({
+              products: [],
+              categories: ["Grocery"],
+            } as unknown as IpcChannels[C]["out"]);
+          }
+          return Promise.resolve(outOfStockCodeData as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      },
+    );
+
+    renderSalesPage();
+    const scannerInput = await screen.findByLabelText("Barcode scanner");
+
+    // Scan valid code -> immediately adds Basmati Rice 5kg to bill
+    await user.type(scannerInput, "RICE5{Enter}");
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith("sales:picker", {
+        search: "RICE5",
+        category: null,
+      });
+      expect(screen.getByText(/Scanned RICE5 — Added Basmati Rice 5kg/i)).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: "Save sales" })).toBeEnabled();
+
+    // Scan out-of-stock code -> shows out-of-stock warning
+    await user.type(scannerInput, "OUT9{Enter}");
+    await waitFor(() => {
+      expect(screen.getAllByText(/Sugar Out 1kg is out of stock/i).length).toBeGreaterThan(0);
+    });
+
+    // Scan unknown code -> shows unknown barcode warning
+    await user.type(scannerInput, "NOPE404{Enter}");
+    await waitFor(() => {
+      expect(
+        screen.getAllByText(/No product found for barcode "NOPE404"/i).length,
+      ).toBeGreaterThan(0);
+    });
+  });
 });
+
 

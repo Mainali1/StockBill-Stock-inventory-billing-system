@@ -4,8 +4,10 @@ import type {
   SupplierSummaryDto,
   SupplierDetailDto,
   SupplierInput,
+  InvoiceDto,
   InvoiceInput,
 } from "@shared/ipc/suppliers";
+import type { ShopSettingsDto } from "@shared/ipc/settings";
 import { ApiCallError, call } from "../api";
 import { DataTable, type Column } from "../components/DataTable";
 import { Panel } from "../components/Panel";
@@ -30,12 +32,15 @@ interface ProductOption {
   name: string;
   code: string | null;
   cost: number;
+  unit?: string;
 }
 
 interface InvoiceFormItem {
   productId: number;
   quantity: string;
   unitCostRupees: string;
+  batchNo: string;
+  expiryDate: string;
 }
 
 export function SuppliersPage(): React.JSX.Element {
@@ -66,6 +71,8 @@ export function SuppliersPage(): React.JSX.Element {
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
   const [productOptions, setProductOptions] = useState<ProductOption[]>([]);
+  const [categories, setCategories] = useState<string[]>([]);
+  const [shopSettings, setShopSettings] = useState<ShopSettingsDto | null>(null);
 
   const [invoiceNo, setInvoiceNo] = useState("");
   const [invoiceDate, setInvoiceDate] = useState(todayDb());
@@ -73,11 +80,30 @@ export function SuppliersPage(): React.JSX.Element {
   const [paidNowRupees, setPaidNowRupees] = useState("0");
   const [invoiceFieldErrors, setInvoiceFieldErrors] = useState<Record<string, string>>({});
 
+  // Quick-create product modal inside New invoice
+  const [quickProdOpen, setQuickProdOpen] = useState(false);
+  const [quickProdName, setQuickProdName] = useState("");
+  const [quickProdCode, setQuickProdCode] = useState("");
+  const [quickProdCategory, setQuickProdCategory] = useState("General");
+  const [quickProdUnit, setQuickProdUnit] = useState("pcs");
+  const [quickProdCostRupees, setQuickProdCostRupees] = useState("");
+  const [quickProdPriceRupees, setQuickProdPriceRupees] = useState("");
+  const [quickProdReorder, setQuickProdReorder] = useState("5");
+  const [quickProdError, setQuickProdError] = useState<string | null>(null);
+  const [quickProdSaving, setQuickProdSaving] = useState(false);
+
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
   const [paymentAmountRupees, setPaymentAmountRupees] = useState("");
   const [paymentError, setPaymentError] = useState<string | null>(null);
 
   const [expandedInvoiceIds, setExpandedInvoiceIds] = useState<Set<number>>(new Set());
+  const [printingInvoice, setPrintingInvoice] = useState<InvoiceDto | null>(null);
+
+  const [assignItemsOpen, setAssignItemsOpen] = useState(false);
+  const [assignSelectedIds, setAssignSelectedIds] = useState<number[]>([]);
+  const [assignSearch, setAssignSearch] = useState("");
+  const [assignSaving, setAssignSaving] = useState(false);
+  const [assignError, setAssignError] = useState<string | null>(null);
 
   const newInvoiceOpenerRef = useRef<HTMLElement | null>(null);
   const recordPaymentOpenerRef = useRef<HTMLElement | null>(null);
@@ -138,24 +164,45 @@ export function SuppliersPage(): React.JSX.Element {
     }
   }, [debouncedSearch, loadSupplierDetail, mode, selectedSupplierDetail]);
 
-  const loadProductOptions = async () => {
+  const loadProductOptions = useCallback(async () => {
     try {
       const prods = await call("suppliers:productOptions", undefined);
-      setProductOptions(prods);
+      if (Array.isArray(prods)) {
+        setProductOptions(prods);
+      }
     } catch (err: unknown) {
       toastError(err instanceof Error ? err.message : "Failed to load products.");
     }
-  };
+  }, [toastError]);
 
   useEffect(() => {
     loadSuppliersList();
     loadProductOptions();
-  }, [loadSuppliersList]);
+    call("inventory:categories", undefined)
+      .then((cats) => {
+        if (Array.isArray(cats)) setCategories(cats);
+      })
+      .catch(() => {});
+    call("settings:get", undefined)
+      .then((s) => {
+        if (s) setShopSettings(s);
+      })
+      .catch(() => {});
+  }, [loadSuppliersList, loadProductOptions]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (paymentDialogOpen) {
+        if (assignItemsOpen) {
+          e.preventDefault();
+          setAssignItemsOpen(false);
+        } else if (quickProdOpen) {
+          e.preventDefault();
+          setQuickProdOpen(false);
+        } else if (printingInvoice) {
+          e.preventDefault();
+          setPrintingInvoice(null);
+        } else if (paymentDialogOpen) {
           e.preventDefault();
           setPaymentDialogOpen(false);
           recordPaymentOpenerRef.current?.focus();
@@ -168,7 +215,7 @@ export function SuppliersPage(): React.JSX.Element {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [paymentDialogOpen, mode]);
+  }, [assignItemsOpen, quickProdOpen, printingInvoice, paymentDialogOpen, mode]);
 
   useEffect(() => {
     const suppIdParam = searchParams.get("supplier");
@@ -200,6 +247,8 @@ export function SuppliersPage(): React.JSX.Element {
         productId: prod.id,
         quantity: String(qtyNum),
         unitCostRupees: paisaToRupeesString(prod.cost),
+        batchNo: "",
+        expiryDate: "",
       },
     ]);
     setPaidNowRupees("0");
@@ -312,6 +361,8 @@ export function SuppliersPage(): React.JSX.Element {
           productId: first.id,
           quantity: "1",
           unitCostRupees: paisaToRupeesString(first.cost),
+          batchNo: "",
+          expiryDate: "",
         },
       ]);
     } else {
@@ -320,6 +371,88 @@ export function SuppliersPage(): React.JSX.Element {
     setPaidNowRupees("0");
     setInvoiceFieldErrors({});
     setMode("invoiceForm");
+  };
+
+  const handleOpenQuickCreateProduct = () => {
+    setQuickProdError(null);
+    setQuickProdName("");
+    setQuickProdCode("");
+    setQuickProdCategory(categories[0] ?? "General");
+    setQuickProdUnit("pcs");
+    setQuickProdCostRupees("");
+    setQuickProdPriceRupees("");
+    setQuickProdReorder("5");
+    setQuickProdOpen(true);
+  };
+
+  const handleSaveQuickProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSupplierDetail) return;
+    setQuickProdError(null);
+
+    if (!quickProdName.trim()) {
+      setQuickProdError("Product name is required.");
+      return;
+    }
+    if (!quickProdCategory.trim()) {
+      setQuickProdError("Category is required.");
+      return;
+    }
+
+    let costPaisa = 0;
+    let pricePaisa = 0;
+    try {
+      costPaisa = rupeesToPaisa(quickProdCostRupees || "0");
+      pricePaisa = rupeesToPaisa(quickProdPriceRupees || "0");
+    } catch (err: unknown) {
+      setQuickProdError(
+        err instanceof Error ? err.message : "Enter valid rupee amounts with up to 2 decimals.",
+      );
+      return;
+    }
+
+    const reorderNum = Number(quickProdReorder || "0");
+    if (!Number.isInteger(reorderNum) || reorderNum < 0) {
+      setQuickProdError("Reorder level must be a whole number of 0 or more.");
+      return;
+    }
+
+    try {
+      setQuickProdSaving(true);
+      const saved = await call("inventory:save", {
+        name: quickProdName.trim(),
+        code: quickProdCode.trim() || null,
+        category: quickProdCategory.trim(),
+        unit: quickProdUnit.trim() || "pcs",
+        supplierId: selectedSupplierDetail.id,
+        cost: costPaisa,
+        price: pricePaisa,
+        quantity: 0,
+        reorderLevel: reorderNum,
+      });
+      await Promise.all([
+        loadProductOptions(),
+        loadSuppliersList(selectedSupplierDetail.id),
+        loadSupplierDetail(selectedSupplierDetail.id, true),
+      ]);
+      window.dispatchEvent(new CustomEvent("stockbill:inventory-updated"));
+      setInvoiceItems((prev) => [
+        ...prev,
+        {
+          productId: saved.product.id,
+          quantity: "1",
+          unitCostRupees: paisaToRupeesString(saved.product.cost),
+          batchNo: "",
+          expiryDate: "",
+        },
+      ]);
+      setQuickProdOpen(false);
+      success(`Added "${saved.product.name}" to inventory and this invoice.`);
+    } catch (err: unknown) {
+      setQuickProdError(err instanceof Error ? err.message : "Failed to create product.");
+    } finally {
+      setQuickProdSaving(false);
+    }
   };
 
   const handleAddInvoiceItem = () => {
@@ -332,6 +465,8 @@ export function SuppliersPage(): React.JSX.Element {
         productId: nextProd.id,
         quantity: "1",
         unitCostRupees: paisaToRupeesString(nextProd.cost),
+        batchNo: "",
+        expiryDate: "",
       },
     ]);
   };
@@ -359,6 +494,10 @@ export function SuppliersPage(): React.JSX.Element {
         item.quantity = String(val);
       } else if (field === "unitCostRupees") {
         item.unitCostRupees = String(val);
+      } else if (field === "batchNo") {
+        item.batchNo = String(val);
+      } else if (field === "expiryDate") {
+        item.expiryDate = String(val);
       }
       next[index] = item;
       return next;
@@ -397,7 +536,7 @@ export function SuppliersPage(): React.JSX.Element {
       errors["items"] = "Add at least one item.";
     }
 
-    const itemsPayload: { productId: number; quantity: number; unitCost: number }[] = [];
+    const itemsPayload: InvoiceInput["items"] = [];
     const seenProds = new Set<number>();
     for (const it of invoiceItems) {
       if (seenProds.has(it.productId)) {
@@ -417,10 +556,17 @@ export function SuppliersPage(): React.JSX.Element {
         errors["unitCost"] = "Enter an amount of 0 or more, with at most 2 decimals.";
       }
 
+      const trimmedExpiry = it.expiryDate.trim();
+      if (trimmedExpiry && !/^\d{4}-\d{2}-\d{2}$/.test(trimmedExpiry)) {
+        errors["items"] = "Expiry date must use YYYY-MM-DD format.";
+      }
+
       itemsPayload.push({
         productId: it.productId,
         quantity: q,
         unitCost: costP,
+        batchNo: it.batchNo.trim() || null,
+        expiryDate: trimmedExpiry || null,
       });
     }
 
@@ -451,8 +597,12 @@ export function SuppliersPage(): React.JSX.Element {
       await call("invoices:create", payload);
       success("Invoice created.");
       setMode("detail");
-      await loadSuppliersList(selectedSupplierDetail.id);
-      await loadSupplierDetail(selectedSupplierDetail.id);
+      await Promise.all([
+        loadSuppliersList(selectedSupplierDetail.id),
+        loadSupplierDetail(selectedSupplierDetail.id),
+        loadProductOptions(),
+      ]);
+      window.dispatchEvent(new CustomEvent("stockbill:inventory-updated"));
     } catch (err: unknown) {
       if (err instanceof ApiCallError && err.fields) {
         setInvoiceFieldErrors(err.fields);
@@ -460,6 +610,51 @@ export function SuppliersPage(): React.JSX.Element {
         const msg = err instanceof Error ? err.message : "Failed to create invoice.";
         toastError(msg);
       }
+    }
+  };
+
+  const handleOpenAssignItems = () => {
+    if (!selectedSupplierDetail) return;
+    setAssignSelectedIds(
+      (selectedSupplierDetail.suppliedProducts ?? []).map((p) => p.id),
+    );
+    setAssignSearch("");
+    setAssignError(null);
+    setAssignItemsOpen(true);
+    void loadProductOptions();
+  };
+
+  const handleToggleAssignProduct = (productId: number) => {
+    setAssignError(null);
+    setAssignSelectedIds((prev) =>
+      prev.includes(productId)
+        ? prev.filter((id) => id !== productId)
+        : [...prev, productId],
+    );
+  };
+
+  const handleSaveAssignedItems = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSupplierDetail || assignSaving) return;
+    setAssignSaving(true);
+    setAssignError(null);
+    try {
+      const updatedDetail = await call("suppliers:setProducts", {
+        supplierId: selectedSupplierDetail.id,
+        productIds: assignSelectedIds,
+      });
+      setSelectedSupplierDetail(updatedDetail);
+      setAssignItemsOpen(false);
+      await loadSuppliersList(selectedSupplierDetail.id);
+      window.dispatchEvent(new CustomEvent("stockbill:inventory-updated"));
+      success(
+        `Updated supplied items for ${selectedSupplierDetail.name} (${updatedDetail.suppliedProducts?.length ?? 0}).`,
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Could not update supplied items.";
+      setAssignError(msg);
+    } finally {
+      setAssignSaving(false);
     }
   };
 
@@ -522,7 +717,20 @@ export function SuppliersPage(): React.JSX.Element {
     {
       header: "Supplies",
       render: (s) => (
-        <span style={{ color: "var(--ink-soft)" }}>{s.supplies ?? "—"}</span>
+        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+          <span style={{ color: "var(--ink-soft)" }}>{s.supplies ?? "—"}</span>
+          {typeof s.suppliedCount === "number" && (
+            <span
+              style={{
+                fontFamily: "var(--font-mono)",
+                fontSize: "var(--text-xs)",
+                color: "var(--ink-soft)",
+              }}
+            >
+              {s.suppliedCount} {s.suppliedCount === 1 ? "item" : "items"}
+            </span>
+          )}
+        </div>
       ),
     },
     {
@@ -637,7 +845,7 @@ export function SuppliersPage(): React.JSX.Element {
                   }
                   emptyHint={
                     suppliers.length === 0 && !debouncedSearch
-                      ? "Add a supplier before recording an invoice."
+                      ? "Add a supplier here first before adding products in Inventory."
                       : "Try a different search."
                   }
                 />
@@ -798,70 +1006,113 @@ export function SuppliersPage(): React.JSX.Element {
                       Items
                     </div>
 
-                    {invoiceItems.map((item, idx) => (
+                    {productOptions.length === 0 && (
                       <div
-                        key={idx}
                         style={{
-                          display: "flex",
-                          flexDirection: "column",
-                          gap: "var(--space-1)",
-                          padding: "var(--space-2)",
-                          border: "var(--border-thin) solid var(--rule)",
+                          border: "var(--border-thin) dashed var(--rule)",
+                          padding: "var(--space-3)",
                           marginBottom: "var(--space-2)",
+                          fontSize: "var(--text-xs)",
+                          color: "var(--ink-soft)",
                           background: "var(--paper)",
                         }}
                       >
-                        <div style={{ display: "flex", gap: "var(--space-2)" }}>
-                          <Select
-                            value={item.productId}
-                            onChange={(e) =>
-                              handleInvoiceItemChange(idx, "productId", e.target.value)
-                            }
-                            style={{ flex: 2 }}
-                          >
-                            {productOptions.map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.name} {p.code ? `[${p.code}]` : ""}
-                              </option>
-                            ))}
-                          </Select>
-                          <Button
-                            type="button"
-                            variant="danger"
-                            onClick={() => handleRemoveInvoiceItem(idx)}
-                            style={{ padding: "0 var(--space-2)", minHeight: "32px" }}
-                          >
-                            ✕
-                          </Button>
-                        </div>
-
-                        <div style={{ display: "flex", gap: "var(--space-2)" }}>
-                          <div style={{ flex: 1 }}>
-                            <TextInput
-                              mono
-                              type="number"
-                              min="1"
-                              step="1"
-                              value={item.quantity}
-                              onChange={(e) =>
-                                handleInvoiceItemChange(idx, "quantity", e.target.value)
-                              }
-                              placeholder="Qty"
-                            />
-                          </div>
-                          <div style={{ flex: 1 }}>
-                            <TextInput
-                              mono
-                              value={item.unitCostRupees}
-                              onChange={(e) =>
-                                handleInvoiceItemChange(idx, "unitCostRupees", e.target.value)
-                              }
-                              placeholder="Unit Cost Rs."
-                            />
-                          </div>
-                        </div>
+                        No products in Inventory yet. Create a product below to add it to this invoice.
                       </div>
-                    ))}
+                    )}
+
+                    {invoiceItems.map((item, idx) => {
+                      const prodOpt = productOptions.find((p) => p.id === item.productId);
+                      const unitLabel = prodOpt?.unit ?? "pcs";
+                      return (
+                        <div
+                          key={idx}
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: "var(--space-1)",
+                            padding: "var(--space-2)",
+                            border: "var(--border-thin) solid var(--rule)",
+                            marginBottom: "var(--space-2)",
+                            background: "var(--paper)",
+                          }}
+                        >
+                          <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                            <Select
+                              value={item.productId}
+                              onChange={(e) =>
+                                handleInvoiceItemChange(idx, "productId", e.target.value)
+                              }
+                              style={{ flex: 2 }}
+                            >
+                              {productOptions.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.name} {p.code ? `[${p.code}]` : ""} ({p.unit ?? "pcs"})
+                                </option>
+                              ))}
+                            </Select>
+                            <Button
+                              type="button"
+                              variant="danger"
+                              onClick={() => handleRemoveInvoiceItem(idx)}
+                              style={{ padding: "0 var(--space-2)", minHeight: "32px" }}
+                            >
+                              ✕
+                            </Button>
+                          </div>
+
+                          <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                            <div style={{ flex: 1 }}>
+                              <TextInput
+                                mono
+                                type="number"
+                                min="1"
+                                step="1"
+                                value={item.quantity}
+                                onChange={(e) =>
+                                  handleInvoiceItemChange(idx, "quantity", e.target.value)
+                                }
+                                placeholder={`Qty (${unitLabel})`}
+                              />
+                            </div>
+                            <div style={{ flex: 1 }}>
+                              <TextInput
+                                mono
+                                value={item.unitCostRupees}
+                                onChange={(e) =>
+                                  handleInvoiceItemChange(idx, "unitCostRupees", e.target.value)
+                                }
+                                placeholder="Unit Cost Rs."
+                              />
+                            </div>
+                          </div>
+
+                          <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                            <div style={{ flex: 1 }}>
+                              <TextInput
+                                mono
+                                value={item.batchNo}
+                                onChange={(e) =>
+                                  handleInvoiceItemChange(idx, "batchNo", e.target.value)
+                                }
+                                placeholder="Batch no. (optional)"
+                              />
+                            </div>
+                            <div style={{ flex: 1 }}>
+                              <TextInput
+                                mono
+                                type="date"
+                                aria-label="Item expiry date (optional)"
+                                value={item.expiryDate}
+                                onChange={(e) =>
+                                  handleInvoiceItemChange(idx, "expiryDate", e.target.value)
+                                }
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
 
                     {invoiceFieldErrors["items"] && (
                       <div style={{ color: "var(--red)", fontSize: "var(--text-xs)" }}>
@@ -879,14 +1130,25 @@ export function SuppliersPage(): React.JSX.Element {
                       </div>
                     )}
 
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      onClick={handleAddInvoiceItem}
-                      style={{ width: "100%", marginTop: "var(--space-1)" }}
-                    >
-                      + Add item
-                    </Button>
+                    <div style={{ display: "flex", gap: "var(--space-2)", marginTop: "var(--space-1)", flexWrap: "wrap" }}>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        disabled={productOptions.length === 0}
+                        onClick={handleAddInvoiceItem}
+                        style={{ flex: 1 }}
+                      >
+                        + Add item
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={handleOpenQuickCreateProduct}
+                        style={{ flex: 1 }}
+                      >
+                        + Create new product
+                      </Button>
+                    </div>
                   </div>
 
                   <div
@@ -1063,6 +1325,99 @@ export function SuppliersPage(): React.JSX.Element {
                       </span>
                     </div>
 
+                    <div style={{ borderTop: "var(--border-thin) solid var(--rule)", paddingTop: "var(--space-3)" }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: "var(--space-2)",
+                          marginBottom: "var(--space-2)",
+                        }}
+                      >
+                        <div
+                          style={{
+                            fontFamily: "var(--font-display)",
+                            fontWeight: 600,
+                            fontSize: "var(--text-base)",
+                          }}
+                        >
+                          Supplied items ({selectedSupplierDetail.suppliedProducts?.length ?? 0})
+                        </div>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={handleOpenAssignItems}
+                          style={{ minHeight: "32px", padding: "0 var(--space-3)", fontSize: "var(--text-xs)" }}
+                        >
+                          Assign items
+                        </Button>
+                      </div>
+
+                      {!selectedSupplierDetail.suppliedProducts ||
+                      selectedSupplierDetail.suppliedProducts.length === 0 ? (
+                        <div
+                          style={{
+                            padding: "var(--space-3)",
+                            color: "var(--ink-soft)",
+                            border: "var(--border-thin) dashed var(--rule)",
+                            fontSize: "var(--text-xs)",
+                          }}
+                        >
+                          No inventory items linked yet. Use Assign items or New invoice to link multiple items to this supplier.
+                        </div>
+                      ) : (
+                        <div
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            border: "var(--border-thin) solid var(--rule)",
+                            background: "var(--paper)",
+                            maxHeight: "220px",
+                            overflowY: "auto",
+                          }}
+                        >
+                          {selectedSupplierDetail.suppliedProducts.map((prod, idx) => (
+                            <div
+                              key={prod.id}
+                              style={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                gap: "var(--space-2)",
+                                padding: "var(--space-2) var(--space-3)",
+                                borderBottom:
+                                  idx < selectedSupplierDetail.suppliedProducts!.length - 1
+                                    ? "var(--border-thin) solid var(--rule)"
+                                    : "none",
+                                fontSize: "var(--text-xs)",
+                              }}
+                            >
+                              <div style={{ minWidth: 0 }}>
+                                <div style={{ fontWeight: 600, display: "flex", alignItems: "center", gap: "var(--space-2)", flexWrap: "wrap" }}>
+                                  <span>{prod.name}</span>
+                                  {prod.code && (
+                                    <span style={{ fontFamily: "var(--font-mono)", color: "var(--ink-soft)" }}>
+                                      [{prod.code}]
+                                    </span>
+                                  )}
+                                  {prod.isPrimary && (
+                                    <Stamp kind="neutral">PRIMARY</Stamp>
+                                  )}
+                                </div>
+                                <div style={{ color: "var(--ink-soft)" }}>
+                                  {prod.category} · Cost {formatTable(prod.cost)} · Price {formatTable(prod.price)}
+                                </div>
+                              </div>
+                              <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700, whiteSpace: "nowrap" }}>
+                                {prod.quantity} {prod.unit}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
                     <div>
                       <div
                         style={{
@@ -1125,6 +1480,11 @@ export function SuppliersPage(): React.JSX.Element {
                                       }}
                                     >
                                       {formatShort(inv.invoiceDate)}
+                                      {inv.status === "DUE" && inv.paidAmount > 0 && inv.paidAmount < inv.total && (
+                                        <span style={{ fontFamily: "var(--font-mono)", marginLeft: "var(--space-2)" }}>
+                                          · Paid {formatCard(inv.paidAmount)} · Bal {formatCard(inv.total - inv.paidAmount)}
+                                        </span>
+                                      )}
                                     </div>
                                   </div>
 
@@ -1195,14 +1555,23 @@ export function SuppliersPage(): React.JSX.Element {
                                       <tbody>
                                         {inv.items.map((it, idx) => (
                                           <tr key={idx}>
-                                            <td style={{ padding: "4px 0" }}>{it.productName}</td>
+                                            <td style={{ padding: "4px 0" }}>
+                                              <div>{it.productName}</div>
+                                              {(it.batchNo || it.expiryDate) && (
+                                                <div style={{ color: "var(--ink-soft)", fontFamily: "var(--font-mono)" }}>
+                                                  {it.batchNo ? `Batch ${it.batchNo}` : ""}
+                                                  {it.batchNo && it.expiryDate ? " · " : ""}
+                                                  {it.expiryDate ? `Exp ${it.expiryDate}` : ""}
+                                                </div>
+                                              )}
+                                            </td>
                                             <td
                                               style={{
                                                 textAlign: "right",
                                                 fontFamily: "var(--font-mono)",
                                               }}
                                             >
-                                              {it.quantity}
+                                              {it.quantity} {it.unit ?? "pcs"}
                                             </td>
                                             <td
                                               style={{
@@ -1225,6 +1594,16 @@ export function SuppliersPage(): React.JSX.Element {
                                         ))}
                                       </tbody>
                                     </table>
+                                    <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "var(--space-2)" }}>
+                                      <Button
+                                        type="button"
+                                        variant="secondary"
+                                        onClick={() => setPrintingInvoice(inv)}
+                                        style={{ minHeight: "32px", padding: "0 var(--space-3)", fontSize: "var(--text-xs)" }}
+                                      >
+                                        Print invoice
+                                      </Button>
+                                    </div>
                                   </div>
                                 )}
                               </div>
@@ -1367,6 +1746,446 @@ export function SuppliersPage(): React.JSX.Element {
                 </div>
               </form>
             </div>
+          </div>
+        )}
+
+        {/* Quick-create product modal from New invoice */}
+        {quickProdOpen && selectedSupplierDetail && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="quick-product-title"
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(59, 42, 26, 0.45)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 1000,
+            }}
+          >
+            <form
+              onSubmit={handleSaveQuickProduct}
+              style={{
+                background: "var(--paper-hi)",
+                border: "var(--border-thick) solid var(--ink)",
+                padding: "var(--space-6)",
+                width: "440px",
+                maxWidth: "94vw",
+                display: "flex",
+                flexDirection: "column",
+                gap: "var(--space-3)",
+              }}
+            >
+              <h3 id="quick-product-title" style={{ margin: 0, fontSize: "var(--text-lg)" }}>
+                Create product for invoice
+              </h3>
+              <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                Initial stock starts at 0 and increases when you save invoice for {selectedSupplierDetail.name}.
+              </div>
+              {quickProdError && (
+                <div
+                  role="alert"
+                  style={{
+                    padding: "var(--space-2)",
+                    border: "var(--border-thin) solid var(--red)",
+                    color: "var(--red)",
+                    fontSize: "var(--text-sm)",
+                  }}
+                >
+                  {quickProdError}
+                </div>
+              )}
+              <Field label="Product name">
+                <TextInput
+                  autoFocus
+                  value={quickProdName}
+                  onChange={(e) => setQuickProdName(e.target.value)}
+                  placeholder="e.g. Basmati Rice 5kg"
+                />
+              </Field>
+              <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                <div style={{ flex: 1 }}>
+                  <Field label="Code (optional)">
+                    <TextInput
+                      mono
+                      value={quickProdCode}
+                      onChange={(e) => setQuickProdCode(e.target.value)}
+                      placeholder="e.g. RICE5"
+                    />
+                  </Field>
+                </div>
+                <div style={{ flex: 1 }}>
+                  <Field label="Unit">
+                    <TextInput
+                      value={quickProdUnit}
+                      onChange={(e) => setQuickProdUnit(e.target.value)}
+                      placeholder="pcs"
+                    />
+                  </Field>
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                <div style={{ flex: 2 }}>
+                  <Field label="Category">
+                    <TextInput
+                      list="supplier-quick-categories"
+                      value={quickProdCategory}
+                      onChange={(e) => setQuickProdCategory(e.target.value)}
+                      placeholder="General"
+                    />
+                    <datalist id="supplier-quick-categories">
+                      {categories.map((cat) => (
+                        <option key={cat} value={cat} />
+                      ))}
+                    </datalist>
+                  </Field>
+                </div>
+                <div style={{ flex: 1 }}>
+                  <Field label="Reorder at">
+                    <TextInput
+                      mono
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={quickProdReorder}
+                      onChange={(e) => setQuickProdReorder(e.target.value)}
+                    />
+                  </Field>
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                <div style={{ flex: 1 }}>
+                  <Field label="Cost (Rs.)">
+                    <TextInput
+                      mono
+                      value={quickProdCostRupees}
+                      onChange={(e) => setQuickProdCostRupees(e.target.value)}
+                      placeholder="0.00"
+                    />
+                  </Field>
+                </div>
+                <div style={{ flex: 1 }}>
+                  <Field label="Selling price (Rs.)">
+                    <TextInput
+                      mono
+                      value={quickProdPriceRupees}
+                      onChange={(e) => setQuickProdPriceRupees(e.target.value)}
+                      placeholder="0.00"
+                    />
+                  </Field>
+                </div>
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-2)", marginTop: "var(--space-2)" }}>
+                <Button type="button" variant="secondary" onClick={() => setQuickProdOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" variant="primary" disabled={quickProdSaving}>
+                  {quickProdSaving ? "Creating..." : "Create & add to invoice"}
+                </Button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Printable Purchase Invoice Modal */}
+        {printingInvoice && selectedSupplierDetail && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="purchase-invoice-print-title"
+            className="print-modal-backdrop"
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(59, 42, 26, 0.45)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "var(--space-6)",
+              zIndex: 1000,
+            }}
+            onClick={() => setPrintingInvoice(null)}
+          >
+            <div
+              className="print-sheet"
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: "760px",
+                maxWidth: "96vw",
+                maxHeight: "92vh",
+                overflowY: "auto",
+                background: "var(--paper-hi)",
+                border: "var(--border-thick) solid var(--ink)",
+                boxShadow: "var(--shadow-frame)",
+                padding: "var(--space-6)",
+                display: "flex",
+                flexDirection: "column",
+                gap: "var(--space-4)",
+              }}
+            >
+              <div className="no-print" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "var(--border-thin) solid var(--ink)", paddingBottom: "var(--space-3)" }}>
+                <h3 id="purchase-invoice-print-title" style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "var(--text-xl)" }}>
+                  Purchase Invoice Preview
+                </h3>
+                <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                  <Button type="button" variant="secondary" onClick={() => setPrintingInvoice(null)}>
+                    Close
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    onClick={() => {
+                      const prevTitle = document.title;
+                      document.title = `Purchase-${printingInvoice.invoiceNo}`;
+                      document.body.classList.add("printing-supplier-invoice");
+                      let cleaned = false;
+                      const cleanup = () => {
+                        if (cleaned) return;
+                        cleaned = true;
+                        document.body.classList.remove("printing-supplier-invoice");
+                        document.title = prevTitle;
+                        window.removeEventListener("afterprint", cleanup);
+                      };
+                      window.addEventListener("afterprint", cleanup);
+                      window.print();
+                      setTimeout(cleanup, 400);
+                    }}
+                  >
+                    Print / Save PDF
+                  </Button>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "var(--space-4)", borderBottom: "var(--border-thin) solid var(--ink)", paddingBottom: "var(--space-3)" }}>
+                <div>
+                  <div style={{ fontFamily: "var(--font-display)", fontSize: "var(--text-2xl)", fontWeight: 700 }}>
+                    {shopSettings?.shopName || "StockBill"}
+                  </div>
+                  {shopSettings?.address && <div style={{ fontSize: "var(--text-xs)" }}>{shopSettings.address}</div>}
+                  {shopSettings?.phone && <div style={{ fontSize: "var(--text-xs)", fontFamily: "var(--font-mono)" }}>Tel: {shopSettings.phone}</div>}
+                  {shopSettings?.panVatNo && <div style={{ fontSize: "var(--text-xs)", fontFamily: "var(--font-mono)" }}>PAN/VAT: {shopSettings.panVatNo}</div>}
+                </div>
+                <div style={{ textAlign: "right" }}>
+                  <div style={{ fontWeight: 700, fontSize: "var(--text-lg)", letterSpacing: "0.06em" }}>
+                    PURCHASE INVOICE
+                  </div>
+                  <div style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-sm)" }}>
+                    #{printingInvoice.invoiceNo}
+                  </div>
+                  <div style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                    Date: {printingInvoice.invoiceDate} · {printingInvoice.status}
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ fontSize: "var(--text-sm)", padding: "var(--space-2) var(--space-3)", border: "var(--border-thin) solid var(--rule)", background: "var(--paper)" }}>
+                <strong>Supplier:</strong> {selectedSupplierDetail.name}
+                {selectedSupplierDetail.contactName ? ` · Attn: ${selectedSupplierDetail.contactName}` : ""}
+                {selectedSupplierDetail.phone ? ` · ${selectedSupplierDetail.phone}` : ""}
+                {selectedSupplierDetail.address ? ` · ${selectedSupplierDetail.address}` : ""}
+              </div>
+
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-sm)" }}>
+                <thead>
+                  <tr style={{ borderBottom: "var(--border-thin) solid var(--ink)", textAlign: "left", fontSize: "var(--text-xs)", textTransform: "uppercase" }}>
+                    <th style={{ padding: "6px 0" }}>Item</th>
+                    <th>Batch / Expiry</th>
+                    <th style={{ textAlign: "right" }}>Qty</th>
+                    <th style={{ textAlign: "right" }}>Unit Cost</th>
+                    <th style={{ textAlign: "right" }}>Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {printingInvoice.items.map((it, idx) => (
+                    <tr key={idx} style={{ borderBottom: "var(--border-thin) solid var(--rule)" }}>
+                      <td style={{ padding: "6px 0" }}>{it.productName}</td>
+                      <td style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)" }}>
+                        {it.batchNo || it.expiryDate
+                          ? `${it.batchNo ?? ""}${it.batchNo && it.expiryDate ? " / " : ""}${it.expiryDate ?? ""}`
+                          : "—"}
+                      </td>
+                      <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>
+                        {it.quantity} {it.unit ?? "pcs"}
+                      </td>
+                      <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>
+                        {formatTable(it.unitCost)}
+                      </td>
+                      <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", fontWeight: 600 }}>
+                        {formatTable(it.quantity * it.unitCost)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <div style={{ minWidth: "240px", fontFamily: "var(--font-mono)", fontSize: "var(--text-sm)", display: "flex", flexDirection: "column", gap: "4px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <span>Total:</span>
+                    <strong>{formatCard(printingInvoice.total)}</strong>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <span>Paid:</span>
+                    <span>{formatCard(printingInvoice.paidAmount)}</span>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", borderTop: "var(--border-thin) solid var(--ink)", paddingTop: "4px" }}>
+                    <span>Balance due:</span>
+                    <strong>{formatCard(Math.max(0, printingInvoice.total - printingInvoice.paidAmount))}</strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Assign supplied items modal (multi-item supplier assignment) */}
+        {assignItemsOpen && selectedSupplierDetail && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="assign-supplied-items-title"
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(59, 42, 26, 0.45)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 1000,
+            }}
+          >
+            <form
+              onSubmit={handleSaveAssignedItems}
+              style={{
+                background: "var(--paper-hi)",
+                border: "var(--border-thick) solid var(--ink)",
+                boxShadow: "var(--shadow-frame)",
+                padding: "var(--space-6)",
+                width: "520px",
+                maxWidth: "94vw",
+                maxHeight: "88vh",
+                display: "flex",
+                flexDirection: "column",
+                gap: "var(--space-3)",
+              }}
+            >
+              <h3 id="assign-supplied-items-title" style={{ margin: 0, fontSize: "var(--text-lg)" }}>
+                Assign supplied items — {selectedSupplierDetail.name}
+              </h3>
+              <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                Select all inventory items supplied by {selectedSupplierDetail.name}. A supplier can supply multiple products, and each product must keep at least one supplier.
+              </div>
+
+              {assignError && (
+                <div
+                  role="alert"
+                  style={{
+                    padding: "var(--space-2) var(--space-3)",
+                    border: "var(--border-thin) solid var(--red)",
+                    color: "var(--red)",
+                    fontSize: "var(--text-xs)",
+                  }}
+                >
+                  {assignError}
+                </div>
+              )}
+
+              <TextInput
+                aria-label="Filter items to assign"
+                placeholder="Search item name or barcode..."
+                value={assignSearch}
+                onChange={(e) => setAssignSearch(e.target.value)}
+                autoFocus
+              />
+
+              <div
+                style={{
+                  border: "var(--border-thin) solid var(--rule)",
+                  background: "var(--paper)",
+                  maxHeight: "320px",
+                  overflowY: "auto",
+                  display: "flex",
+                  flexDirection: "column",
+                }}
+              >
+                {productOptions.length === 0 ? (
+                  <div style={{ padding: "var(--space-4)", fontSize: "var(--text-xs)", color: "var(--ink-soft)", textAlign: "center" }}>
+                    No products available in Inventory yet.
+                  </div>
+                ) : (
+                  productOptions
+                    .filter((p) => {
+                      const q = assignSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        p.name.toLowerCase().includes(q) ||
+                        (p.code ?? "").toLowerCase().includes(q)
+                      );
+                    })
+                    .map((p) => {
+                      const checked = assignSelectedIds.includes(p.id);
+                      return (
+                        <label
+                          key={p.id}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: "var(--space-2)",
+                            padding: "var(--space-2) var(--space-3)",
+                            minHeight: "36px",
+                            borderBottom: "var(--border-thin) solid var(--rule)",
+                            cursor: "pointer",
+                            background: checked ? "var(--paper-hi)" : "transparent",
+                            fontSize: "var(--text-sm)",
+                          }}
+                        >
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: "var(--space-2)" }}>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => handleToggleAssignProduct(p.id)}
+                              style={{ width: "16px", height: "16px", accentColor: "var(--red)" }}
+                            />
+                            <span style={{ fontWeight: checked ? 600 : 400 }}>{p.name}</span>
+                            {p.code && (
+                              <span style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                                [{p.code}]
+                              </span>
+                            )}
+                          </span>
+                          <span style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                            Cost {formatTable(p.cost)}
+                          </span>
+                        </label>
+                      );
+                    })
+                )}
+              </div>
+
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  marginTop: "var(--space-1)",
+                }}
+              >
+                <span style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                  {assignSelectedIds.length} selected
+                </span>
+                <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                  <Button type="button" variant="secondary" onClick={() => setAssignItemsOpen(false)}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" variant="primary" disabled={assignSaving}>
+                    {assignSaving ? "Saving..." : "Save assigned items"}
+                  </Button>
+                </div>
+              </div>
+            </form>
           </div>
         )}
 

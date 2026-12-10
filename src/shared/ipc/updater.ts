@@ -20,6 +20,8 @@ export interface UpdateStateDto {
   releaseDate: string | null;
   releaseNotes: string | null;
   releaseUrl: string | null;
+  downloadUrl?: string | null;
+  autoInstallNote?: string | null;
   downloadProgress: number | null;
   status: UpdateStatus;
   error: string | null;

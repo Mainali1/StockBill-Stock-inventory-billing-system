@@ -63,6 +63,7 @@ export interface LowStockItemDto {
   category: string;
   quantity: number;
   reorderLevel: number;
+  unit?: string;
   supplierId: number | null;
   supplierName: string | null;
 }

@@ -65,7 +65,7 @@ CREATE TABLE products (
   quantity INTEGER NOT NULL CHECK (quantity >= 0),
   reorder_level INTEGER NOT NULL CHECK (reorder_level >= 0),
   archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1))
-, batch_no TEXT, expiry_date TEXT);
+, batch_no TEXT, expiry_date TEXT, unit TEXT NOT NULL DEFAULT 'pcs');
 
 CREATE TABLE sale_bill_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -141,7 +141,7 @@ CREATE TABLE supplier_invoice_items (
   product_id INTEGER NOT NULL REFERENCES products(id),
   quantity INTEGER NOT NULL CHECK (quantity > 0),
   unit_cost INTEGER NOT NULL CHECK (unit_cost >= 0)
-);
+, batch_no TEXT, expiry_date TEXT);
 
 CREATE TABLE supplier_invoices (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -160,6 +160,12 @@ CREATE TABLE supplier_payments (
   supplier_id INTEGER NOT NULL REFERENCES suppliers(id),
   amount INTEGER NOT NULL CHECK (amount > 0),
   paid_at TEXT NOT NULL
+);
+
+CREATE TABLE supplier_products (
+  supplier_id INTEGER NOT NULL REFERENCES suppliers(id) ON DELETE CASCADE,
+  product_id  INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  PRIMARY KEY (supplier_id, product_id)
 );
 
 CREATE TABLE suppliers (
@@ -200,3 +206,6 @@ CREATE INDEX idx_sales_product ON sales(product_id);
 CREATE INDEX idx_sales_sold_at ON sales(sold_at);
 
 CREATE INDEX idx_stock_adjustments_product ON stock_adjustments(product_id);
+
+CREATE INDEX idx_supplier_products_product
+  ON supplier_products(product_id);

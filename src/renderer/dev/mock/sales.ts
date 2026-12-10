@@ -107,6 +107,7 @@ const salesMock: MockModule = {
       category: p.category,
       quantity: p.quantity,
       price: p.price,
+      unit: p.unit ?? "pcs",
     }));
 
     return { products, categories };

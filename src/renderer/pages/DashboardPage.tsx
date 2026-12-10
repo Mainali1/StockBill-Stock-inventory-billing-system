@@ -638,7 +638,7 @@ export function DashboardPage(): React.JSX.Element {
                                   color: "var(--red)",
                                 }}
                               >
-                                {item.quantity} left
+                                {item.quantity} {item.unit ?? "pcs"} left
                               </td>
                               <td
                                 style={{

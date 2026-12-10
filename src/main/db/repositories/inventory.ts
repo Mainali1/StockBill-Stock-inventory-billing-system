@@ -1,21 +1,129 @@
 import type BetterSqlite3 from "better-sqlite3";
 import { escapeLike } from "../sql";
 import { addDays, isValidDate, nowDbDateTime, todayDb } from "../../domain/dates";
-import { productStatus } from "../../domain/stock";
+import {
+  isNearingReorder,
+  nearingReorderUpperBound,
+  productStatus,
+  stockAlertLevel,
+} from "../../domain/stock";
 import { DomainError } from "../../domain/errors";
 import type {
+  InventoryAlertSummaryDto,
   InventoryCsvRowInput,
   ProductDto,
   ProductInput,
   StockAdjustmentDto,
   StockAdjustmentReason,
+  StockAlertFilter,
+  StockMovementDto,
 } from "@shared/ipc/inventory";
 
 export interface ListFilter {
   search?: string;
   category?: string | null;
+  supplierId?: number | null;
   lowOnly?: boolean;
   expiringOnly?: boolean;
+  stockAlert?: StockAlertFilter;
+}
+
+function normalizeUnit(unit?: string | null): string {
+  const trimmed = unit?.trim().slice(0, 16) ?? "";
+  return trimmed.length > 0 ? trimmed : "pcs";
+}
+
+function loadSupplierLinksMap(
+  db: BetterSqlite3.Database,
+  productIds: number[],
+): Map<number, { supplierIds: number[]; supplierNames: string[] }> {
+  const result = new Map<number, { supplierIds: number[]; supplierNames: string[] }>();
+  if (productIds.length === 0) return result;
+
+  const rows = db
+    .prepare<[], { productId: number; supplierId: number; supplierName: string }>(
+      `SELECT sp.product_id AS productId, s.id AS supplierId, s.name AS supplierName
+       FROM supplier_products sp
+       JOIN suppliers s ON s.id = sp.supplier_id
+       WHERE s.archived = 0
+       ORDER BY s.name COLLATE NOCASE ASC`,
+    )
+    .all();
+
+  const idSet = new Set(productIds);
+  for (const r of rows) {
+    if (!idSet.has(r.productId)) continue;
+    let entry = result.get(r.productId);
+    if (!entry) {
+      entry = { supplierIds: [], supplierNames: [] };
+      result.set(r.productId, entry);
+    }
+    if (!entry.supplierIds.includes(r.supplierId)) {
+      entry.supplierIds.push(r.supplierId);
+      entry.supplierNames.push(r.supplierName);
+    }
+  }
+  return result;
+}
+
+function enrichProductDto(
+  r: {
+    id: number;
+    name: string;
+    code: string | null;
+    category: string;
+    supplierId: number | null;
+    supplierName: string | null;
+    cost: number;
+    price: number;
+    quantity: number;
+    reorderLevel: number;
+    batchNo: string | null;
+    expiryDate: string | null;
+    unit: string | null;
+  },
+  links?: { supplierIds: number[]; supplierNames: string[] },
+): ProductDto {
+  const supplierIds: number[] = [];
+  const supplierNames: string[] = [];
+
+  if (r.supplierId !== null && r.supplierName) {
+    supplierIds.push(r.supplierId);
+    supplierNames.push(r.supplierName);
+  } else if (r.supplierId !== null) {
+    supplierIds.push(r.supplierId);
+  }
+
+  if (links) {
+    links.supplierIds.forEach((sid, idx) => {
+      if (!supplierIds.includes(sid)) {
+        supplierIds.push(sid);
+        const sname = links.supplierNames[idx];
+        if (sname) supplierNames.push(sname);
+      }
+    });
+  }
+
+  return {
+    id: r.id,
+    name: r.name,
+    code: r.code,
+    category: r.category,
+    supplierId: r.supplierId,
+    supplierName: r.supplierName,
+    supplierIds,
+    supplierNames,
+    cost: r.cost,
+    price: r.price,
+    quantity: r.quantity,
+    reorderLevel: r.reorderLevel,
+    batchNo: r.batchNo ?? null,
+    expiryDate: r.expiryDate ?? null,
+    unit: normalizeUnit(r.unit),
+    status: productStatus(r.quantity, r.reorderLevel),
+    alertLevel: stockAlertLevel(r.quantity, r.reorderLevel),
+    nearingThreshold: nearingReorderUpperBound(r.reorderLevel),
+  };
 }
 
 export function list(db: BetterSqlite3.Database, filter: ListFilter): ProductDto[] {
@@ -32,7 +140,8 @@ export function list(db: BetterSqlite3.Database, filter: ListFilter): ProductDto
       p.quantity,
       p.reorder_level AS reorderLevel,
       p.batch_no AS batchNo,
-      p.expiry_date AS expiryDate
+      p.expiry_date AS expiryDate,
+      p.unit AS unit
     FROM products p
     LEFT JOIN suppliers s ON s.id = p.supplier_id
     WHERE p.archived = 0
@@ -49,6 +158,11 @@ export function list(db: BetterSqlite3.Database, filter: ListFilter): ProductDto
   if (filter.category && filter.category.trim().length > 0) {
     query += ` AND p.category = ?`;
     params.push(filter.category.trim());
+  }
+
+  if (typeof filter.supplierId === "number" && filter.supplierId > 0) {
+    query += ` AND (p.supplier_id = ? OR EXISTS (SELECT 1 FROM supplier_products sp WHERE sp.product_id = p.id AND sp.supplier_id = ?))`;
+    params.push(filter.supplierId, filter.supplierId);
   }
 
   if (filter.lowOnly) {
@@ -77,23 +191,55 @@ export function list(db: BetterSqlite3.Database, filter: ListFilter): ProductDto
     reorderLevel: number;
     batchNo: string | null;
     expiryDate: string | null;
+    unit: string | null;
   }[];
 
-  return rows.map((r) => ({
-    id: r.id,
-    name: r.name,
-    code: r.code,
-    category: r.category,
-    supplierId: r.supplierId,
-    supplierName: r.supplierName,
-    cost: r.cost,
-    price: r.price,
-    quantity: r.quantity,
-    reorderLevel: r.reorderLevel,
-    batchNo: r.batchNo ?? null,
-    expiryDate: r.expiryDate ?? null,
-    status: productStatus(r.quantity, r.reorderLevel),
-  }));
+  const linksMap = loadSupplierLinksMap(
+    db,
+    rows.map((r) => r.id),
+  );
+
+  let mapped = rows.map((r) => enrichProductDto(r, linksMap.get(r.id)));
+
+  if (filter.stockAlert && filter.stockAlert !== "all") {
+    mapped = mapped.filter((item) => {
+      if (filter.stockAlert === "out") return item.quantity <= 0;
+      if (filter.stockAlert === "low") return item.quantity > 0 && item.quantity <= item.reorderLevel;
+      if (filter.stockAlert === "nearing") return isNearingReorder(item.quantity, item.reorderLevel);
+      if (filter.stockAlert === "alerts") {
+        return item.quantity <= item.reorderLevel || isNearingReorder(item.quantity, item.reorderLevel);
+      }
+      return true;
+    });
+  }
+
+  return mapped;
+}
+
+export function getAlertSummary(db: BetterSqlite3.Database): InventoryAlertSummaryDto {
+  const rows = db
+    .prepare<[], { quantity: number; reorderLevel: number }>(
+      "SELECT quantity, reorder_level AS reorderLevel FROM products WHERE archived = 0",
+    )
+    .all();
+
+  let outCount = 0;
+  let lowCount = 0;
+  let nearingCount = 0;
+
+  for (const r of rows) {
+    const level = stockAlertLevel(r.quantity, r.reorderLevel);
+    if (level === "OUT") outCount += 1;
+    else if (level === "LOW") lowCount += 1;
+    else if (level === "NEARING") nearingCount += 1;
+  }
+
+  return {
+    outCount,
+    lowCount,
+    nearingCount,
+    totalAlerts: outCount + lowCount + nearingCount,
+  };
 }
 
 export function listCategories(db: BetterSqlite3.Database): string[] {
@@ -121,7 +267,8 @@ export function getProductDtoById(db: BetterSqlite3.Database, id: number): Produ
       p.quantity,
       p.reorder_level AS reorderLevel,
       p.batch_no AS batchNo,
-      p.expiry_date AS expiryDate
+      p.expiry_date AS expiryDate,
+      p.unit AS unit
     FROM products p
     LEFT JOIN suppliers s ON s.id = p.supplier_id
     WHERE p.id = ? AND p.archived = 0
@@ -140,26 +287,14 @@ export function getProductDtoById(db: BetterSqlite3.Database, id: number): Produ
         reorderLevel: number;
         batchNo: string | null;
         expiryDate: string | null;
+        unit: string | null;
       }
     | undefined;
 
   if (!r) return null;
 
-  return {
-    id: r.id,
-    name: r.name,
-    code: r.code,
-    category: r.category,
-    supplierId: r.supplierId,
-    supplierName: r.supplierName,
-    cost: r.cost,
-    price: r.price,
-    quantity: r.quantity,
-    reorderLevel: r.reorderLevel,
-    batchNo: r.batchNo ?? null,
-    expiryDate: r.expiryDate ?? null,
-    status: productStatus(r.quantity, r.reorderLevel),
-  };
+  const linksMap = loadSupplierLinksMap(db, [r.id]);
+  return enrichProductDto(r, linksMap.get(r.id));
 }
 
 export function saveProduct(
@@ -186,6 +321,7 @@ export function saveProduct(
     fields["code"] = "Code must be at most 40 characters.";
   }
 
+  const unit = normalizeUnit(input.unit);
   const batchNo = input.batchNo?.trim() ? input.batchNo.trim().slice(0, 40) : null;
   const expiryRaw = input.expiryDate?.trim() ?? "";
   let expiryDate: string | null = null;
@@ -229,14 +365,42 @@ export function saveProduct(
     fields["reorderLevel"] = "Enter a whole number of 0 or more.";
   }
 
-  if (input.supplierId !== null && input.supplierId !== undefined) {
-    const supp = db
-      .prepare<[number], { id: number; archived: number }>(
-        "SELECT id, archived FROM suppliers WHERE id = ?",
-      )
-      .get(input.supplierId);
+  const checkSupplierStmt = db.prepare<[number], { id: number; archived: number }>(
+    "SELECT id, archived FROM suppliers WHERE id = ?",
+  );
+
+  let primarySupplierId: number | null = null;
+  if (
+    input.supplierId === null ||
+    input.supplierId === undefined ||
+    !Number.isInteger(input.supplierId) ||
+    input.supplierId <= 0
+  ) {
+    fields["supplierId"] = "Supplier is required.";
+  } else {
+    const supp = checkSupplierStmt.get(input.supplierId);
     if (!supp || supp.archived === 1) {
       fields["supplierId"] = "Choose a supplier from the list.";
+    } else {
+      primarySupplierId = supp.id;
+    }
+  }
+
+  const extraSupplierIds: number[] = [];
+  if (Array.isArray(input.supplierIds)) {
+    for (const sid of input.supplierIds) {
+      if (!Number.isInteger(sid) || sid <= 0) {
+        fields["supplierId"] = "Choose a supplier from the list.";
+        break;
+      }
+      const supp = checkSupplierStmt.get(sid);
+      if (!supp || supp.archived === 1) {
+        fields["supplierId"] = "Choose a supplier from the list.";
+        break;
+      }
+      if (!extraSupplierIds.includes(sid)) {
+        extraSupplierIds.push(sid);
+      }
     }
   }
 
@@ -270,54 +434,75 @@ export function saveProduct(
     warnings.push("Price is lower than cost. You will lose money on each sale.");
   }
 
-  let savedId: number;
+  const allLinkedSuppliers = Array.from(
+    new Set([primarySupplierId as number, ...extraSupplierIds]),
+  );
 
-  if (input.id) {
-    const existing = db
-      .prepare<[number], { archived: number }>("SELECT archived FROM products WHERE id = ?")
-      .get(input.id);
-    if (!existing || existing.archived === 1) {
-      throw new DomainError("NOT_FOUND", "Product not found.");
-    }
+  const savedId = db.transaction(() => {
+    let id: number;
 
-    db.prepare(`
-      UPDATE products
-      SET name = ?, code = ?, category = ?, supplier_id = ?, cost = ?, price = ?, quantity = ?, reorder_level = ?, batch_no = ?, expiry_date = ?
-      WHERE id = ?
-    `).run(
-      name,
-      code,
-      category,
-      input.supplierId ?? null,
-      input.cost,
-      input.price,
-      input.quantity,
-      input.reorderLevel,
-      batchNo,
-      expiryDate,
-      input.id,
-    );
-    savedId = input.id;
-  } else {
-    const info = db
-      .prepare(`
-        INSERT INTO products (name, code, category, supplier_id, cost, price, quantity, reorder_level, batch_no, expiry_date, archived)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-      `)
-      .run(
+    if (input.id) {
+      const existing = db
+        .prepare<[number], { archived: number }>("SELECT archived FROM products WHERE id = ?")
+        .get(input.id);
+      if (!existing || existing.archived === 1) {
+        throw new DomainError("NOT_FOUND", "Product not found.");
+      }
+
+      db.prepare(`
+        UPDATE products
+        SET name = ?, code = ?, category = ?, supplier_id = ?, cost = ?, price = ?, quantity = ?, reorder_level = ?, batch_no = ?, expiry_date = ?, unit = ?
+        WHERE id = ?
+      `).run(
         name,
         code,
         category,
-        input.supplierId ?? null,
+        primarySupplierId,
         input.cost,
         input.price,
         input.quantity,
         input.reorderLevel,
         batchNo,
         expiryDate,
+        unit,
+        input.id,
       );
-    savedId = Number(info.lastInsertRowid);
-  }
+      id = input.id;
+    } else {
+      const info = db
+        .prepare(`
+          INSERT INTO products (name, code, category, supplier_id, cost, price, quantity, reorder_level, batch_no, expiry_date, unit, archived)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+        `)
+        .run(
+          name,
+          code,
+          category,
+          primarySupplierId,
+          input.cost,
+          input.price,
+          input.quantity,
+          input.reorderLevel,
+          batchNo,
+          expiryDate,
+          unit,
+        );
+      id = Number(info.lastInsertRowid);
+    }
+
+    if (Array.isArray(input.supplierIds)) {
+      db.prepare<[number]>("DELETE FROM supplier_products WHERE product_id = ?").run(id);
+    }
+
+    const linkStmt = db.prepare<[number, number]>(
+      "INSERT OR IGNORE INTO supplier_products (supplier_id, product_id) VALUES (?, ?)",
+    );
+    for (const sid of allLinkedSuppliers) {
+      linkStmt.run(sid, id);
+    }
+
+    return id;
+  })();
 
   const product = getProductDtoById(db, savedId);
   if (!product) {
@@ -356,6 +541,7 @@ export function deleteProduct(
     return { result: "archived" };
   }
 
+  db.prepare("DELETE FROM supplier_products WHERE product_id = ?").run(id);
   db.prepare("DELETE FROM stock_adjustments WHERE product_id = ?").run(id);
   db.prepare("DELETE FROM products WHERE id = ?").run(id);
   return { result: "deleted" };
@@ -454,46 +640,304 @@ export function listStockAdjustments(
   return db.prepare(sql).all(...params) as StockAdjustmentDto[];
 }
 
+export function listStockMovements(
+  db: BetterSqlite3.Database,
+  productId: number,
+  options?: { includePurchaseCost?: boolean },
+): StockMovementDto[] {
+  const includePurchaseCost = options?.includePurchaseCost ?? true;
+
+  const purchaseRows = db
+    .prepare<
+      [number],
+      {
+        id: number;
+        quantity: number;
+        unitCost: number;
+        invoiceNo: string;
+        supplierName: string;
+        batchNo: string | null;
+        occurredAt: string;
+      }
+    >(
+      `SELECT
+         item.id,
+         item.quantity,
+         item.unit_cost AS unitCost,
+         inv.invoice_no AS invoiceNo,
+         s.name AS supplierName,
+         item.batch_no AS batchNo,
+         inv.invoice_date || ' 00:00' AS occurredAt
+       FROM supplier_invoice_items item
+       JOIN supplier_invoices inv ON inv.id = item.invoice_id
+       JOIN suppliers s ON s.id = inv.supplier_id
+       WHERE item.product_id = ?`,
+    )
+    .all(productId);
+
+  const saleRows = db
+    .prepare<
+      [number],
+      {
+        id: number;
+        quantity: number;
+        unitPrice: number;
+        billNo: string | null;
+        occurredAt: string;
+      }
+    >(
+      `SELECT
+         id,
+         quantity,
+         unit_price AS unitPrice,
+         bill_no AS billNo,
+         sold_at AS occurredAt
+       FROM sales
+       WHERE product_id = ?`,
+    )
+    .all(productId);
+
+  const returnRows = db
+    .prepare<
+      [number],
+      {
+        id: number;
+        quantity: number;
+        unitPrice: number;
+        returnNo: string;
+        reason: string | null;
+        occurredAt: string;
+      }
+    >(
+      `SELECT
+         ri.id,
+         ri.quantity,
+         ri.unit_price AS unitPrice,
+         sr.return_no AS returnNo,
+         sr.reason,
+         sr.returned_at AS occurredAt
+       FROM sale_return_items ri
+       JOIN sale_returns sr ON sr.id = ri.return_id
+       WHERE ri.product_id = ?`,
+    )
+    .all(productId);
+
+  const adjustmentRows = db
+    .prepare<
+      [number],
+      {
+        id: number;
+        delta: number;
+        reason: string;
+        note: string | null;
+        occurredAt: string;
+      }
+    >(
+      `SELECT
+         id,
+         delta,
+         reason,
+         note,
+         created_at AS occurredAt
+       FROM stock_adjustments
+       WHERE product_id = ?`,
+    )
+    .all(productId);
+
+  const combined: StockMovementDto[] = [
+    ...purchaseRows.map((p) => ({
+      id: `purchase-${p.id}`,
+      type: "PURCHASE" as const,
+      delta: p.quantity,
+      unitCostOrPrice: includePurchaseCost ? p.unitCost : null,
+      reference: p.invoiceNo,
+      note: p.batchNo ? `${p.supplierName} (Batch ${p.batchNo})` : p.supplierName,
+      occurredAt: p.occurredAt,
+    })),
+    ...saleRows.map((s) => ({
+      id: `sale-${s.id}`,
+      type: "SALE" as const,
+      delta: -s.quantity,
+      unitCostOrPrice: s.unitPrice,
+      reference: s.billNo ?? "POS",
+      note: null,
+      occurredAt: s.occurredAt,
+    })),
+    ...returnRows.map((r) => ({
+      id: `return-${r.id}`,
+      type: "RETURN" as const,
+      delta: r.quantity,
+      unitCostOrPrice: r.unitPrice,
+      reference: r.returnNo,
+      note: r.reason ?? null,
+      occurredAt: r.occurredAt,
+    })),
+    ...adjustmentRows.map((a) => ({
+      id: `adj-${a.id}`,
+      type: "ADJUSTMENT" as const,
+      delta: a.delta,
+      unitCostOrPrice: null,
+      reference: a.reason,
+      note: a.note ?? null,
+      occurredAt: a.occurredAt,
+    })),
+  ];
+
+  combined.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+  return combined.slice(0, 100);
+}
+
 export function importProductsCsv(
   db: BetterSqlite3.Database,
   rows: InventoryCsvRowInput[],
+  defaultSupplierId?: number | null,
 ): { created: number; updated: number } {
   if (!rows || rows.length === 0) {
     throw new DomainError("VALIDATION", "No valid rows found to import.");
+  }
+
+  const getSupplierById = db.prepare<[number], { id: number; archived: number }>(
+    "SELECT id, archived FROM suppliers WHERE id = ?",
+  );
+  const getSupplierByName = db.prepare<[string], { id: number }>(
+    "SELECT id FROM suppliers WHERE archived = 0 AND LOWER(name) = LOWER(?)",
+  );
+
+  let fallbackSupplierId: number | null = null;
+  if (defaultSupplierId !== undefined && defaultSupplierId !== null) {
+    const sup = getSupplierById.get(defaultSupplierId);
+    if (!sup || sup.archived === 1) {
+      throw new DomainError("VALIDATION", "Choose an active default supplier.", {
+        defaultSupplierId: "Choose an active supplier.",
+      });
+    }
+    fallbackSupplierId = sup.id;
   }
 
   return db.transaction(() => {
     let created = 0;
     let updated = 0;
 
+    const insertLinkStmt = db.prepare<[number, number]>(
+      "INSERT OR IGNORE INTO supplier_products (supplier_id, product_id) VALUES (?, ?)",
+    );
+
     for (const row of rows) {
       const name = row.name.trim();
       const category = row.category.trim() || "General";
       const code = row.code?.trim() || null;
+      const unit = normalizeUnit(row.unit);
       if (!name) continue;
+
+      let rowSupplierId: number | null = null;
+      let rowSpecifiedSupplier = false;
+
+      if (row.supplierId !== undefined && row.supplierId !== null) {
+        rowSpecifiedSupplier = true;
+        const sup = getSupplierById.get(row.supplierId);
+        if (!sup || sup.archived === 1) {
+          throw new DomainError("VALIDATION", `Unknown supplier for ${name}.`, {
+            defaultSupplierId: `Unknown supplier ID for ${name}.`,
+          });
+        }
+        rowSupplierId = sup.id;
+      } else if (row.supplierName && row.supplierName.trim().length > 0) {
+        rowSpecifiedSupplier = true;
+        const sup = getSupplierByName.get(row.supplierName.trim());
+        if (!sup) {
+          throw new DomainError(
+            "VALIDATION",
+            `Supplier "${row.supplierName.trim()}" not found for ${name}. Create the supplier first or select a default supplier.`,
+            {
+              defaultSupplierId: `Supplier "${row.supplierName.trim()}" not found.`,
+            },
+          );
+        }
+        rowSupplierId = sup.id;
+      }
 
       const existing = code
         ? db
-            .prepare<[string], { id: number }>(
-              "SELECT id FROM products WHERE archived = 0 AND LOWER(code) = LOWER(?)",
+            .prepare<[string], { id: number; supplier_id: number | null }>(
+              "SELECT id, supplier_id FROM products WHERE archived = 0 AND LOWER(code) = LOWER(?)",
             )
             .get(code)
         : db
-            .prepare<[string], { id: number }>(
-              "SELECT id FROM products WHERE archived = 0 AND LOWER(name) = LOWER(?)",
+            .prepare<[string], { id: number; supplier_id: number | null }>(
+              "SELECT id, supplier_id FROM products WHERE archived = 0 AND LOWER(name) = LOWER(?)",
             )
             .get(name);
 
       if (existing) {
-        db.prepare<[string, string, number, number, number, number, number]>(
-          `UPDATE products SET name = ?, category = ?, cost = ?, price = ?, quantity = ?, reorder_level = ? WHERE id = ?`,
-        ).run(name, category, row.cost, row.price, row.quantity, row.reorderLevel, existing.id);
+        const nextSupplierId =
+          rowSupplierId ?? existing.supplier_id ?? fallbackSupplierId;
+        if (nextSupplierId === null) {
+          throw new DomainError(
+            "VALIDATION",
+            `Choose a supplier for ${name} before importing.`,
+            { defaultSupplierId: "Supplier is required." },
+          );
+        }
+
+        if (rowSpecifiedSupplier || existing.supplier_id === null) {
+          db.prepare<[string, string, number, number, number, number, number, string, number]>(
+            `UPDATE products SET name = ?, category = ?, supplier_id = ?, cost = ?, price = ?, quantity = ?, reorder_level = ?, unit = ? WHERE id = ?`,
+          ).run(
+            name,
+            category,
+            nextSupplierId,
+            row.cost,
+            row.price,
+            row.quantity,
+            row.reorderLevel,
+            unit,
+            existing.id,
+          );
+        } else {
+          db.prepare<[string, string, number, number, number, number, string, number]>(
+            `UPDATE products SET name = ?, category = ?, cost = ?, price = ?, quantity = ?, reorder_level = ?, unit = ? WHERE id = ?`,
+          ).run(
+            name,
+            category,
+            row.cost,
+            row.price,
+            row.quantity,
+            row.reorderLevel,
+            unit,
+            existing.id,
+          );
+        }
+
+        insertLinkStmt.run(nextSupplierId, existing.id);
         updated += 1;
       } else {
-        db.prepare<[string, string | null, string, number, number, number, number]>(
-          `INSERT INTO products (name, code, category, supplier_id, cost, price, quantity, reorder_level, archived)
-           VALUES (?, ?, ?, NULL, ?, ?, ?, ?, 0)`,
-        ).run(name, code, category, row.cost, row.price, row.quantity, row.reorderLevel);
+        const resolvedSupplierId = rowSupplierId ?? fallbackSupplierId;
+        if (resolvedSupplierId === null) {
+          throw new DomainError(
+            "VALIDATION",
+            "Choose a default supplier before importing new products.",
+            { defaultSupplierId: "Supplier is required for new products." },
+          );
+        }
+
+        const info = db
+          .prepare<[string, string | null, string, number, number, number, number, number, string]>(
+            `INSERT INTO products (name, code, category, supplier_id, cost, price, quantity, reorder_level, unit, archived)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+          )
+          .run(
+            name,
+            code,
+            category,
+            resolvedSupplierId,
+            row.cost,
+            row.price,
+            row.quantity,
+            row.reorderLevel,
+            unit,
+          );
+        const newId = Number(info.lastInsertRowid);
+        insertLinkStmt.run(resolvedSupplierId, newId);
         created += 1;
       }
     }

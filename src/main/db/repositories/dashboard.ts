@@ -156,6 +156,7 @@ export function getLowStockMonitor(
         p.category,
         p.quantity,
         p.reorder_level AS reorderLevel,
+        p.unit,
         p.supplier_id AS supplierId,
         s.name AS supplierName
       FROM products p

@@ -3,6 +3,7 @@ import type {
   AutoBackupConfigDto,
   AutoBackupStateDto,
   ShopSettingsDto,
+  WindowMode,
 } from "@shared/ipc/settings";
 import {
   buildBackupFilename,
@@ -122,6 +123,33 @@ const settingsMock: MockModule = {
     };
     saveStore();
     return { ...store.settings };
+  },
+
+  "window:getMode": () => {
+    return { mode: getStore().windowMode ?? "windowed" };
+  },
+
+  "window:setMode": (payload: unknown) => {
+    const store = getStore();
+    const input = (payload ?? {}) as { mode?: WindowMode };
+    const mode: WindowMode =
+      input.mode === "windowed" || input.mode === "bordered" || input.mode === "borderless"
+        ? input.mode
+        : "windowed";
+    store.windowMode = mode;
+    saveStore();
+
+    if (typeof document !== "undefined") {
+      if (mode === "borderless") {
+        if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+          void document.documentElement.requestFullscreen().catch(() => {});
+        }
+      } else if (document.fullscreenElement && document.exitFullscreen) {
+        void document.exitFullscreen().catch(() => {});
+      }
+    }
+
+    return { mode };
   },
 
   "staff:list": () => {
