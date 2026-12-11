@@ -46,6 +46,7 @@ const SCREEN_BY_PREFIX: Record<string, string> = {
   UPD: "Settings",
   WIN: "NavBar, Settings",
   LANG: "Setup, Login, Settings, All screens",
+  SYNC: "Setup, Login, NavBar, Settings, All screens",
   REL: "None (release pipeline)",
 };
 
@@ -71,6 +72,10 @@ const SCREEN_BY_ID: Record<string, string> = {
   "RBAC-7": "Reports",
   "WIN-1": "NavBar, Settings",
   "LANG-1": "Setup, Login, Settings, All screens",
+  "SYNC-1": "Settings, Setup, Login (main process)",
+  "SYNC-2": "Host server & Client terminal IPC",
+  "SYNC-3": "Host server SSE, Browser BroadcastChannel",
+  "SYNC-4": "Setup, Login, NavBar, Settings, All screens",
   "REL-4": "Setup, Login",
   "REL-6": "None (repository test)",
 };

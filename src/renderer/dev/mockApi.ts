@@ -1,4 +1,11 @@
 import type { ApiResult, ErrorCode } from "@shared/ipc/common";
+import type { SyncEventDto } from "@shared/ipc/sync";
+import { refreshStoreFromStorage } from "./mock/store";
+import {
+  emitMockMutation,
+  MOCK_MUTATION_DOMAINS,
+  subscribeMockSyncEvents,
+} from "./mock/sync";
 
 export type MockHandler = (payload: unknown) => unknown | Promise<unknown>;
 export type MockModule = Record<string, MockHandler>;
@@ -52,12 +59,17 @@ function collectHandlers(): MockModule {
 }
 
 async function mockInvoke(channel: string, payload: unknown): Promise<ApiResult<unknown>> {
+  refreshStoreFromStorage();
   const handler = collectHandlers()[channel];
   if (handler === undefined) {
     return NOT_BUILT;
   }
   try {
     const data = await handler(payload);
+    const domains = MOCK_MUTATION_DOMAINS[channel];
+    if (domains) {
+      emitMockMutation(channel, domains);
+    }
     return { ok: true, data };
   } catch (err) {
     if (err && typeof err === "object" && "message" in err && typeof err.message === "string") {
@@ -82,13 +94,24 @@ async function mockInvoke(channel: string, payload: unknown): Promise<ApiResult<
 }
 
 /**
- * Installs an in-memory stand-in for `window.api` when the app runs in a plain
- * browser (`npm run dev:web`). It answers the version and auth status and
- * reports every other channel as not built yet.
+ * Installs an in-memory + multi-tab synced stand-in for `window.api` when the
+ * app runs in a plain browser (`npm run dev:web`).
  */
 export function installMockApi(): void {
   if (typeof window === "undefined" || window.api) {
     return;
   }
-  window.api = { invoke: mockInvoke } as unknown as Window["api"];
+  window.addEventListener("storage", (ev) => {
+    if (ev.key === "stockbill_web_store_v1") {
+      refreshStoreFromStorage();
+    }
+  });
+  window.api = {
+    invoke: mockInvoke,
+    onSyncEvent: (listener: (event: SyncEventDto) => void) =>
+      subscribeMockSyncEvents((event) => {
+        refreshStoreFromStorage();
+        listener(event);
+      }),
+  } as unknown as Window["api"];
 }

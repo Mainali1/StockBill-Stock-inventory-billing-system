@@ -7,6 +7,7 @@ import * as settingsRepo from "../db/repositories/settings";
 import * as usersRepo from "../db/repositories/users";
 import { nowDbDateTime } from "../domain/dates";
 import { getSavedLanguage, saveLanguage } from "../domain/language";
+import { getSyncModeReadOnly } from "../domain/sync";
 
 const setupInputSchema = z
   .object({
@@ -46,6 +47,7 @@ export function register(): void {
     const shopName = settingsRepo.get(ctx.db, "shop_name");
     const signedIn = ctx.session !== null;
     const language = getSavedLanguage(ctx.db);
+    const syncMode = getSyncModeReadOnly(ctx.db);
     return {
       hasUser,
       signedIn,
@@ -53,6 +55,7 @@ export function register(): void {
       shopName: shopName ?? null,
       role: ctx.session ? getSessionRole(ctx.session) : undefined,
       language,
+      syncMode,
     };
   });
 
@@ -78,7 +81,8 @@ export function register(): void {
       });
     })();
 
-    setSession({
+    const applySession = ctx.setSession ?? setSession;
+    applySession({
       userId,
       username: input.username,
       role: "owner",
@@ -130,7 +134,8 @@ export function register(): void {
     consecutiveFailures = 0;
     lockoutUntil = 0;
 
-    setSession({
+    const applySession = ctx.setSession ?? setSession;
+    applySession({
       userId: user.id,
       username: user.username,
       role: user.role,
@@ -145,7 +150,8 @@ export function register(): void {
     };
   });
 
-  handle("auth:logout", z.void(), { auth: true }, () => {
-    clearSession();
+  handle("auth:logout", z.void(), { auth: true }, (_input, ctx) => {
+    const doClear = ctx.clearSession ?? clearSession;
+    doClear();
   });
 }

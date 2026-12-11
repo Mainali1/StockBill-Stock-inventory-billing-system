@@ -142,6 +142,12 @@ Derived values (never stored): product status, supplier due, customer Khata due 
 ### Language & Localization
 - **LANG-1** Support switching the interface language between English (`en`) and Nepali (`ne`) on the startup Setup and Login cards and in Settings, translating all screen labels, navigation, dialogs, and validation messages contextually while persisting `app_language` in `settings` via `language:get` and `language:set`.
 
+### Multi-User Live Synchronization
+- **SYNC-1** Configure multi-user shop sync modes (`standalone`, `host`, `terminal`) in `settings`, generate and regenerate timing-safe Pairing Keys (`SB-XXXX-XXXX-XXXX`), normalize Host LAN URLs, and verify Host reachability via `/api/pair-check`.
+- **SYNC-2** Run an embedded LAN HTTP Host Shop Server (`SyncHostServer`) with isolated per-terminal authentication sessions so Admin (`owner`) and Desk Clerk (`cashier`) terminals share one authoritative SQLite ledger and staff directory while preserving RBAC rules and preventing concurrent overselling.
+- **SYNC-3** Push real-time Server-Sent Events (`sync:event` / `/api/events`) whenever any user or terminal commits a domain mutation (`sales`, `inventory`, `customers`, `suppliers`, `expenses`, `shifts`, `staff`, `settings`) and synchronize multi-tab browser preview via `BroadcastChannel` + `localStorage`.
+- **SYNC-4** Provide Setup/Login terminal pairing controls, live NavBar sync badge + manual Sync button, Settings host/terminal configuration + live connected terminals monitor, and automatic background screen refresh across all views.
+
 ## 3. Screens and visual language
 
 Navigation: Dashboard, Sales, Inventory, Customers, Suppliers (Owner only), Reports, Settings (Owner only). Right side of the bar shows the username, role badge (`Owner` or `Desk Clerk`), and a Sign out button. Setup and Login are centered cards on the page background; the bottom-right of each card shows the version text (REL-4) in the position the earlier mock used for "Version 1.0".

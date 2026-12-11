@@ -16,6 +16,7 @@ import { Panel } from "../components/Panel";
 import { Stamp } from "../components/Stamp";
 import { useToast } from "../components/Toast";
 import { useTranslation } from "../i18n";
+import { useSyncRefresh } from "../sync/events";
 import { formatCard, formatTable, rupeesToPaisa } from "../money";
 import { todayDb } from "../dates";
 
@@ -115,6 +116,13 @@ export function CustomersPage(): React.JSX.Element {
     },
     [toastError],
   );
+
+  useSyncRefresh(["all", "customers", "sales"], () => {
+    void loadList();
+    if (selectedId !== null) {
+      void loadDetail(selectedId);
+    }
+  });
 
   const selectCustomer = (id: number) => {
     setSelectedId(id);

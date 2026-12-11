@@ -11,6 +11,7 @@ import { getSavedWindowMode } from "./domain/windowMode";
 import { registerAllHandlers } from "./ipc";
 import { getDatabase } from "./ipc/handle";
 import { applyWindowMode } from "./ipc/window";
+import { syncManager } from "./sync/manager";
 import { isUpdaterQuitting, startStartupUpdateCheck } from "./updater/service";
 import type { WindowMode } from "@shared/ipc/settings";
 
@@ -84,6 +85,15 @@ app.whenReady().then(() => {
   const db = openDatabase(databasePath);
   activeDb = db;
   registerAllHandlers(db);
+  void syncManager.start(db, {
+    emitToWindow: (event) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) {
+          win.webContents.send("sync:event", event);
+        }
+      }
+    },
+  });
   stopBackupScheduler = startDailyBackupScheduler(db, getDefaultBackupDir());
   stopUpdateTimer = startStartupUpdateCheck(db);
 
@@ -98,6 +108,7 @@ app.whenReady().then(() => {
 });
 
 function cleanupShutdownHandles(db: BetterSqlite3.Database): void {
+  void syncManager.stop();
   stopBackupScheduler?.();
   stopBackupScheduler = null;
   stopUpdateTimer?.();

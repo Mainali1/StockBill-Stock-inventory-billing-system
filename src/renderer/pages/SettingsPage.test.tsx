@@ -356,5 +356,117 @@ describe("SettingsPage automated SQLite backup UI", () => {
       expect(screen.getByRole("heading", { level: 1, name: "Settings & Backup" })).toBeInTheDocument();
     });
   });
+
+  it("SYNC-4: configures Host Shop Server and Client Terminal sync settings in Settings", async () => {
+    vi.spyOn(api, "call").mockImplementation(
+      (<C extends ChannelName>(channel: C, payload: unknown): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "auth:status") {
+          return Promise.resolve({
+            hasUser: true,
+            signedIn: true,
+            username: "admin",
+            role: "owner",
+            shopName: "Demo Mart",
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "settings:get") {
+          return Promise.resolve({
+            shopName: "Demo Mart",
+            address: "Main Bazaar",
+            phone: "9800000000",
+            panVatNo: "601234567",
+            defaultTaxRate: 13,
+            receiptFooter: "Thank you",
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "staff:list") {
+          return Promise.resolve([
+            { id: 1, username: "admin", role: "owner", active: true },
+          ] as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "sync:getConfig") {
+          return Promise.resolve({
+            mode: "host",
+            hostPort: 38450,
+            pairingKey: "SB-1111-2222-3333",
+            hostUrl: "",
+            terminalName: "Main Counter",
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "sync:getStatus") {
+          return Promise.resolve({
+            mode: "host",
+            state: "HOST_RUNNING",
+            revision: 4,
+            listenUrls: ["http://192.168.1.10:38450"],
+            error: null,
+            lastSyncAt: "2026-12-10 10:00",
+            connectedTerminals: [
+              {
+                terminalId: "term-1",
+                terminalName: "Front Desk 2",
+                username: "cashier1",
+                role: "cashier",
+                connectedAt: "2026-12-10 09:00",
+                lastSeenAt: "2026-12-10 10:00",
+                ip: "192.168.1.25",
+              },
+            ],
+            hostShopName: "Demo Mart",
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "sync:regenerateKey") {
+          return Promise.resolve({
+            mode: "host",
+            hostPort: 38450,
+            pairingKey: "SB-9999-8888-7777",
+            hostUrl: "",
+            terminalName: "Main Counter",
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "sync:saveConfig") {
+          const input = payload as { mode: "standalone" | "host" | "terminal"; terminalName?: string };
+          return Promise.resolve({
+            mode: input.mode,
+            hostPort: 38450,
+            pairingKey: "SB-9999-8888-7777",
+            hostUrl: "",
+            terminalName: input.terminalName ?? "Main Counter",
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      }) as typeof api.call,
+    );
+
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <SettingsPage />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Multi-User & Terminal Sync")).toBeInTheDocument();
+      expect(screen.getByText("SB-1111-2222-3333")).toBeInTheDocument();
+      expect(screen.getByText("http://192.168.1.10:38450")).toBeInTheDocument();
+      expect(screen.getByText("Front Desk 2")).toBeInTheDocument();
+      expect(screen.getByText("cashier1")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "New Pairing Key" }));
+    await waitFor(() => {
+      expect(api.call).toHaveBeenCalledWith("sync:regenerateKey", undefined);
+      expect(screen.getByText("SB-9999-8888-7777")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Sync Mode" }));
+    await waitFor(() => {
+      expect(api.call).toHaveBeenCalledWith("sync:saveConfig", expect.objectContaining({
+        mode: "host",
+        hostPort: 38450,
+      }));
+    });
+  });
 });
 

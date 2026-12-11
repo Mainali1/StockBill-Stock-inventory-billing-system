@@ -13,6 +13,7 @@ import { Button, Chip } from "../components/Controls";
 import { EmptyState, Loading } from "../components/EmptyState";
 import { useSession } from "../session";
 import { useTranslation } from "../i18n";
+import { useSyncRefresh } from "../sync/events";
 import { formatCard, formatTable } from "../../main/domain/money";
 import { formatLong, formatShort, todayDb } from "../../main/domain/dates";
 import {
@@ -110,6 +111,14 @@ export function DashboardPage(): React.JSX.Element {
   useEffect(() => {
     loadLowStock();
   }, [loadLowStock]);
+
+  useSyncRefresh(
+    ["all", "sales", "inventory", "suppliers", "customers", "expenses", "shifts", "settings"],
+    () => {
+      void loadDashboard(selectedDate);
+      void loadLowStock();
+    },
+  );
 
   const handleApplyThreshold = (e: React.FormEvent) => {
     e.preventDefault();

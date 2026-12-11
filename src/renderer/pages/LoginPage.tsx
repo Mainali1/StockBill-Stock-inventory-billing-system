@@ -4,13 +4,21 @@ import { call, ApiCallError } from "../api";
 import { LanguagePicker } from "../components/LanguagePicker";
 import { useTranslation } from "../i18n";
 
+import type { SyncStatusDto } from "@shared/ipc/sync";
+
 interface LoginPageProps {
   version: string;
   shopName: string;
   onSuccess: (data: { username: string; shopName: string; role?: UserRole }) => void;
+  onTerminalUpdated?: () => void;
 }
 
-export function LoginPage({ version, shopName, onSuccess }: LoginPageProps): JSX.Element {
+export function LoginPage({
+  version,
+  shopName,
+  onSuccess,
+  onTerminalUpdated,
+}: LoginPageProps): JSX.Element {
   const { t } = useTranslation();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -18,6 +26,31 @@ export function LoginPage({ version, shopName, onSuccess }: LoginPageProps): JSX
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [lockoutRemaining, setLockoutRemaining] = useState<number | null>(null);
+
+  const [syncStatus, setSyncStatus] = useState<SyncStatusDto | null>(null);
+  const [showTerminalBox, setShowTerminalBox] = useState(false);
+  const [hostUrl, setHostUrl] = useState("");
+  const [pairingKey, setPairingKey] = useState("");
+  const [terminalName, setTerminalName] = useState("");
+  const [pairNotice, setPairNotice] = useState<string | null>(null);
+  const [savingTerminal, setSavingTerminal] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    call("sync:getStatus", undefined)
+      .then((res) => {
+        if (!cancelled && res && typeof res === "object" && "mode" in res) {
+          setSyncStatus(res);
+          if (res.mode === "terminal" && res.listenUrls[0]) {
+            setHostUrl(res.listenUrls[0]);
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (lockoutRemaining === null || lockoutRemaining <= 0) {
@@ -37,6 +70,74 @@ export function LoginPage({ version, shopName, onSuccess }: LoginPageProps): JSX
 
     return () => clearInterval(timer);
   }, [lockoutRemaining]);
+
+  const handleOpenTerminalBox = () => {
+    const next = !showTerminalBox;
+    setShowTerminalBox(next);
+    setPairNotice(null);
+    if (next) {
+      call("sync:getConfig", undefined)
+        .then((cfg) => {
+          if (cfg && typeof cfg === "object" && "mode" in cfg) {
+            if (cfg.hostUrl) setHostUrl(cfg.hostUrl);
+            if (cfg.terminalName) setTerminalName(cfg.terminalName);
+          }
+        })
+        .catch(() => {});
+    }
+  };
+
+  const handleSaveTerminal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setPairNotice(null);
+    setSavingTerminal(true);
+    try {
+      const tested = await call("sync:testConnection", {
+        hostUrl,
+        pairingKey,
+        terminalName: terminalName || undefined,
+      });
+      await call("sync:saveConfig", {
+        mode: "terminal",
+        hostUrl,
+        pairingKey,
+        terminalName: terminalName || undefined,
+      });
+      const updated = await call("sync:getStatus", undefined);
+      if (updated && typeof updated === "object" && "mode" in updated) {
+        setSyncStatus(updated);
+      }
+      setPairNotice(
+        t("sync.pairSuccess", { shopName: tested.shopName || "StockBill Host" }),
+      );
+      setShowTerminalBox(false);
+      onTerminalUpdated?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("login.invalidError"));
+    } finally {
+      setSavingTerminal(false);
+    }
+  };
+
+  const handleDisconnectTerminal = async () => {
+    setError(null);
+    setPairNotice(null);
+    setSavingTerminal(true);
+    try {
+      await call("sync:saveConfig", { mode: "standalone" });
+      const updated = await call("sync:getStatus", undefined);
+      if (updated && typeof updated === "object" && "mode" in updated) {
+        setSyncStatus(updated);
+      }
+      setShowTerminalBox(false);
+      onTerminalUpdated?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("login.invalidError"));
+    } finally {
+      setSavingTerminal(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -62,6 +163,8 @@ export function LoginPage({ version, shopName, onSuccess }: LoginPageProps): JSX
       }
     }
   };
+
+  const terminalHostLabel = syncStatus?.listenUrls[0] ?? hostUrl;
 
   return (
     <div
@@ -125,6 +228,27 @@ export function LoginPage({ version, shopName, onSuccess }: LoginPageProps): JSX
           <LanguagePicker />
         </div>
 
+        {syncStatus?.mode === "terminal" && (
+          <div
+            role="status"
+            style={{
+              padding: "8px 10px",
+              backgroundColor: "var(--paper-hi)",
+              border:
+                syncStatus.state === "OFFLINE"
+                  ? "var(--border-thin) solid var(--red)"
+                  : "var(--border-thin) solid var(--green)",
+              color: syncStatus.state === "OFFLINE" ? "var(--red)" : "var(--green)",
+              fontSize: "12px",
+              fontFamily: "var(--font-mono)",
+            }}
+          >
+            {syncStatus.state === "OFFLINE"
+              ? t("sync.terminalBannerOffline", { host: terminalHostLabel || "Host" })
+              : t("sync.terminalBannerConnected", { host: terminalHostLabel || "Host" })}
+          </div>
+        )}
+
         <div>
           <h1
             style={{
@@ -158,6 +282,21 @@ export function LoginPage({ version, shopName, onSuccess }: LoginPageProps): JSX
             {lockoutRemaining && lockoutRemaining > 0
               ? t("login.lockoutError", { seconds: lockoutRemaining })
               : error}
+          </div>
+        )}
+
+        {pairNotice && (
+          <div
+            role="status"
+            style={{
+              padding: "10px 12px",
+              backgroundColor: "var(--paper-hi)",
+              border: "var(--border-thin) solid var(--green)",
+              color: "var(--green)",
+              fontSize: "13px",
+            }}
+          >
+            {pairNotice}
           </div>
         )}
 
@@ -280,16 +419,148 @@ export function LoginPage({ version, shopName, onSuccess }: LoginPageProps): JSX
           </button>
         </form>
 
+        {showTerminalBox && (
+          <form
+            onSubmit={handleSaveTerminal}
+            style={{
+              borderTop: "var(--border-thin) dashed var(--rule)",
+              paddingTop: "14px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "10px",
+            }}
+          >
+            <input
+              type="text"
+              aria-label={t("sync.hostUrlLabel")}
+              value={hostUrl}
+              onChange={(e) => setHostUrl(e.target.value)}
+              placeholder={t("sync.hostUrlPlaceholder")}
+              required
+              style={{
+                width: "100%",
+                height: "36px",
+                padding: "6px 10px",
+                border: "var(--border-thin) solid var(--ink)",
+                backgroundColor: "var(--paper-hi)",
+                fontSize: "13px",
+                fontFamily: "var(--font-mono)",
+                color: "var(--ink)",
+                boxSizing: "border-box",
+              }}
+            />
+            <input
+              type="text"
+              aria-label={t("sync.pairingKeyLabel")}
+              value={pairingKey}
+              onChange={(e) => setPairingKey(e.target.value)}
+              placeholder={t("sync.pairingKeyPlaceholder")}
+              required
+              style={{
+                width: "100%",
+                height: "36px",
+                padding: "6px 10px",
+                border: "var(--border-thin) solid var(--ink)",
+                backgroundColor: "var(--paper-hi)",
+                fontSize: "13px",
+                fontFamily: "var(--font-mono)",
+                color: "var(--ink)",
+                boxSizing: "border-box",
+              }}
+            />
+            <input
+              type="text"
+              aria-label={t("sync.terminalNameLabel")}
+              value={terminalName}
+              onChange={(e) => setTerminalName(e.target.value)}
+              placeholder={t("sync.terminalNamePlaceholder")}
+              style={{
+                width: "100%",
+                height: "36px",
+                padding: "6px 10px",
+                border: "var(--border-thin) solid var(--ink)",
+                backgroundColor: "var(--paper-hi)",
+                fontSize: "13px",
+                color: "var(--ink)",
+                boxSizing: "border-box",
+              }}
+            />
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              <button
+                type="submit"
+                disabled={savingTerminal}
+                style={{
+                  flex: 1,
+                  minHeight: "34px",
+                  padding: "0 10px",
+                  backgroundColor: "var(--ink)",
+                  color: "var(--paper-hi)",
+                  border: "var(--border-thin) solid var(--ink)",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  cursor: savingTerminal ? "wait" : "pointer",
+                }}
+              >
+                {savingTerminal ? t("sync.saving") : t("sync.connectTerminal")}
+              </button>
+              {syncStatus?.mode === "terminal" && (
+                <button
+                  type="button"
+                  disabled={savingTerminal}
+                  onClick={() => void handleDisconnectTerminal()}
+                  style={{
+                    minHeight: "34px",
+                    padding: "0 10px",
+                    backgroundColor: "var(--paper-hi)",
+                    color: "var(--red)",
+                    border: "var(--border-thin) solid var(--red)",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    cursor: savingTerminal ? "wait" : "pointer",
+                  }}
+                >
+                  {t("sync.disconnectTerminal")}
+                </button>
+              )}
+            </div>
+          </form>
+        )}
+
         <div
           style={{
-            fontFamily: "var(--font-mono)",
-            fontSize: "11px",
-            color: "var(--ink-soft)",
-            textAlign: "right",
-            marginTop: "10px",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "10px",
+            marginTop: "6px",
           }}
         >
-          {t("common.version", { version })}
+          <button
+            type="button"
+            onClick={handleOpenTerminalBox}
+            style={{
+              minHeight: "32px",
+              padding: "0 10px",
+              backgroundColor: "var(--paper-hi)",
+              color: "var(--ink-soft)",
+              border: "var(--border-thin) solid var(--rule)",
+              fontSize: "12px",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            {t("sync.terminalManageToggle")}
+          </button>
+
+          <span
+            style={{
+              fontFamily: "var(--font-mono)",
+              fontSize: "11px",
+              color: "var(--ink-soft)",
+            }}
+          >
+            {t("common.version", { version })}
+          </span>
         </div>
       </div>
     </div>

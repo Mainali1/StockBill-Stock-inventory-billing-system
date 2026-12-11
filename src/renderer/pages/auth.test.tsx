@@ -160,6 +160,61 @@ describe("REL-4: Auth Pages", () => {
     });
   });
 
+  it("SYNC-4: SetupPage pairs as a Desk Clerk Terminal cleanly", async () => {
+    const onTerminalPaired = vi.fn();
+    const callSpy = vi.spyOn(api, "call").mockImplementation(((channel: string) => {
+      if (channel === "sync:testConnection") {
+        return Promise.resolve({
+          reachable: true,
+          shopName: "Host Shop",
+          hasUser: true,
+          revision: 3,
+        });
+      }
+      if (channel === "sync:saveConfig") {
+        return Promise.resolve({
+          mode: "terminal",
+          hostPort: 38450,
+          pairingKey: "SB-AAAA-BBBB-CCCC",
+          hostUrl: "http://192.168.1.10:38450",
+          terminalName: "Counter 2",
+        });
+      }
+      return Promise.resolve(undefined);
+    }) as typeof api.call);
+
+    render(
+      <SetupPage version="1.0.0" onSuccess={vi.fn()} onTerminalPaired={onTerminalPaired} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Connect as Desk Clerk Terminal" }));
+    fireEvent.change(screen.getByLabelText("Host Shop Server URL"), {
+      target: { value: "http://192.168.1.10:38450" },
+    });
+    fireEvent.change(screen.getByLabelText("Pairing Key"), {
+      target: { value: "SB-AAAA-BBBB-CCCC" },
+    });
+    fireEvent.change(screen.getByLabelText("This Terminal Name"), {
+      target: { value: "Counter 2" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Connect Terminal" }));
+
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith("sync:testConnection", {
+        hostUrl: "http://192.168.1.10:38450",
+        pairingKey: "SB-AAAA-BBBB-CCCC",
+        terminalName: "Counter 2",
+      });
+      expect(callSpy).toHaveBeenCalledWith("sync:saveConfig", {
+        mode: "terminal",
+        hostUrl: "http://192.168.1.10:38450",
+        pairingKey: "SB-AAAA-BBBB-CCCC",
+        terminalName: "Counter 2",
+      });
+      expect(onTerminalPaired).toHaveBeenCalled();
+    });
+  });
+
   it("P1: auth pages only use defined tokens", async () => {
     // In vitest Node/jsdom test runner, dynamically import node:fs and node:path to inspect page sources
     const fs = await import("node:fs");

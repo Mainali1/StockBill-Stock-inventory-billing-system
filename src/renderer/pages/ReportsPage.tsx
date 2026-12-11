@@ -23,6 +23,7 @@ import { PageHeader } from "../components/PageHeader";
 import { Panel } from "../components/Panel";
 import { Stamp } from "../components/Stamp";
 import { StatCard } from "../components/StatCard";
+import { useSyncRefresh } from "../sync/events";
 import { useToast } from "../components/Toast";
 import { useSession } from "../session";
 import { useTranslation, type TranslationKey } from "../i18n";
@@ -134,6 +135,10 @@ export function ReportsPage(): React.JSX.Element {
     },
     [toastError, loadExpenses]
   );
+
+  useSyncRefresh(["all", "sales", "inventory", "suppliers", "customers", "expenses", "shifts"], () => {
+    void loadReport(tab, from, to);
+  });
 
   useEffect(() => {
     return loadReport(tab, from, to);

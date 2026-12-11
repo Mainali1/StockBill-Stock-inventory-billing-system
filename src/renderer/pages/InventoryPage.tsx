@@ -23,6 +23,7 @@ import { Loading } from "../components/EmptyState";
 import { useToast } from "../components/Toast";
 import { PageHeader } from "../components/PageHeader";
 import { PageFrame } from "../components/PageFrame";
+import { useSyncRefresh } from "../sync/events";
 import { NavBar } from "../components/NavBar";
 import { useSession } from "../session";
 import { useTranslation } from "../i18n";
@@ -283,6 +284,11 @@ export function InventoryPage(): React.JSX.Element {
   useEffect(() => {
     loadProducts();
   }, [loadProducts]);
+
+  useSyncRefresh(["all", "inventory", "sales", "suppliers"], () => {
+    void loadProducts();
+    void loadCategories();
+  });
 
   const loadAdjustments = useCallback((productId: number) => {
     call("inventory:adjustments", { productId })

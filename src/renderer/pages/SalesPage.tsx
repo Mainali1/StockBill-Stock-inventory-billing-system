@@ -14,6 +14,7 @@ import { Stamp } from "../components/Stamp";
 import { call, ApiCallError } from "../api";
 import { useToast } from "../components/Toast";
 import { useTranslation } from "../i18n";
+import { useSyncRefresh } from "../sync/events";
 import {
   formatTable,
   formatCard,
@@ -261,6 +262,13 @@ export function SalesPage(): React.JSX.Element {
     }, 200);
     return () => clearTimeout(timer);
   }, [search, loadProducts]);
+
+  useSyncRefresh(["all", "sales", "inventory", "customers", "shifts"], () => {
+    void loadProducts();
+    if (datePart) {
+      void loadDaySales(datePart);
+    }
+  });
 
   const handleResetNow = () => {
     setWhenInput(dbToInput(nowDbDateTime()));

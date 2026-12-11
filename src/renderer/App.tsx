@@ -49,6 +49,21 @@ export function App() {
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [version, setVersion] = useState("0.0.0");
 
+  const refreshStatus = () => {
+    call("auth:status", undefined)
+      .then((result) => {
+        setStatus(result);
+        if (result.language === "en" || result.language === "ne") {
+          window.dispatchEvent(
+            new CustomEvent("stockbill:language-changed", { detail: result.language }),
+          );
+        }
+      })
+      .catch(() => {
+        setStatus({ hasUser: true, signedIn: false, username: null, shopName: null });
+      });
+  };
+
   useEffect(() => {
     let cancelled = false;
     call("auth:status", undefined)
@@ -115,6 +130,7 @@ export function App() {
                     role: data.role ?? "owner",
                   });
                 }}
+                onTerminalPaired={refreshStatus}
               />
             </Guard>
           }
@@ -135,6 +151,7 @@ export function App() {
                     role: data.role ?? "owner",
                   });
                 }}
+                onTerminalUpdated={refreshStatus}
               />
             </Guard>
           }

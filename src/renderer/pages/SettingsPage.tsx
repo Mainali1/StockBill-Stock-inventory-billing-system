@@ -9,6 +9,11 @@ import type {
   StaffUserDto,
   WindowMode,
 } from "@shared/ipc/settings";
+import type {
+  SyncConfigDto,
+  SyncMode,
+  SyncStatusDto,
+} from "@shared/ipc/sync";
 import type { UpdateStateDto } from "@shared/ipc/updater";
 import { call } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -21,6 +26,7 @@ import { Panel } from "../components/Panel";
 import { Stamp } from "../components/Stamp";
 import { useToast } from "../components/Toast";
 import { useTranslation } from "../i18n";
+import { useSyncRefresh } from "../sync/events";
 
 export function SettingsPage(): React.JSX.Element {
   const { success, error: toastError } = useToast();
@@ -100,18 +106,61 @@ export function SettingsPage(): React.JSX.Element {
   const [windowMode, setWindowMode] = useState<WindowMode>("windowed");
   const [savingWindowMode, setSavingWindowMode] = useState(false);
 
+  const [syncConfig, setSyncConfig] = useState<SyncConfigDto>({
+    mode: "standalone",
+    hostPort: 38450,
+    pairingKey: "",
+    hostUrl: "",
+    terminalName: "Main Counter",
+  });
+  const [syncStatus, setSyncStatus] = useState<SyncStatusDto>({
+    mode: "standalone",
+    state: "STANDALONE",
+    revision: 1,
+    listenUrls: [],
+    error: null,
+    lastSyncAt: null,
+    connectedTerminals: [],
+    hostShopName: null,
+  });
+  const [savingSync, setSavingSync] = useState(false);
+  const [testingSync, setTestingSync] = useState(false);
+  const [regeneratingKey, setRegeneratingKey] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [copiedText, setCopiedText] = useState<string | null>(null);
+
+  const refreshSyncInfo = useCallback(async () => {
+    try {
+      const [cfg, st] = await Promise.all([
+        call("sync:getConfig", undefined).catch(() => null),
+        call("sync:getStatus", undefined).catch(() => null),
+      ]);
+      if (cfg && typeof cfg === "object" && "mode" in cfg) {
+        setSyncConfig(cfg);
+      }
+      if (st && typeof st === "object" && "mode" in st) {
+        setSyncStatus(st);
+      }
+    } catch {
+      // ignore partial mocks
+    }
+  }, []);
+
   const loadAll = useCallback(async () => {
     try {
       setLoading(true);
-      const [status, s, users, backupState, updater, logs, winMode] = await Promise.all([
-        call("auth:status", undefined),
-        call("settings:get", undefined),
-        call("staff:list", undefined),
-        call("backup:getAutoConfig", undefined).catch(() => null),
-        call("updater:getState", undefined).catch(() => null),
-        call("audit:list", { limit: 150 }).catch(() => []),
-        call("window:getMode", undefined).catch(() => null),
-      ]);
+      const [status, s, users, backupState, updater, logs, winMode, syncCfg, syncSt] =
+        await Promise.all([
+          call("auth:status", undefined),
+          call("settings:get", undefined),
+          call("staff:list", undefined),
+          call("backup:getAutoConfig", undefined).catch(() => null),
+          call("updater:getState", undefined).catch(() => null),
+          call("audit:list", { limit: 150 }).catch(() => []),
+          call("window:getMode", undefined).catch(() => null),
+          call("sync:getConfig", undefined).catch(() => null),
+          call("sync:getStatus", undefined).catch(() => null),
+        ]);
       if (status?.role) setRole(status.role);
       if (status?.username) setCurrentUsername(status.username);
       setSettings(s);
@@ -133,6 +182,12 @@ export function SettingsPage(): React.JSX.Element {
       ) {
         setWindowMode(winMode.mode);
       }
+      if (syncCfg && typeof syncCfg === "object" && "mode" in syncCfg) {
+        setSyncConfig(syncCfg);
+      }
+      if (syncSt && typeof syncSt === "object" && "mode" in syncSt) {
+        setSyncStatus(syncSt);
+      }
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Failed to load settings.");
     } finally {
@@ -143,6 +198,10 @@ export function SettingsPage(): React.JSX.Element {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useSyncRefresh(["all", "settings", "staff", "audit", "sales", "inventory"], () => {
+    void refreshSyncInfo();
+  });
 
   useEffect(() => {
     const onWindowModeEvent = (evt: Event) => {
@@ -502,6 +561,95 @@ export function SettingsPage(): React.JSX.Element {
     }
   };
 
+  const handleCopyText = async (val: string) => {
+    try {
+      await navigator.clipboard?.writeText(val);
+      setCopiedText(val);
+      setTimeout(() => setCopiedText(null), 1500);
+    } catch {
+      // Clipboard may be unavailable in headless tests
+    }
+  };
+
+  const handleTestSyncConnection = async () => {
+    setTestingSync(true);
+    setSyncError(null);
+    try {
+      const res = await call("sync:testConnection", {
+        hostUrl: syncConfig.hostUrl,
+        pairingKey: syncConfig.pairingKey,
+        terminalName: syncConfig.terminalName,
+      });
+      success(
+        t("sync.connectionSuccess", {
+          shopName: res.shopName || settings.shopName || "StockBill Host",
+          rev: res.revision,
+        }),
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to connect to Host.";
+      setSyncError(msg);
+      toastError(msg);
+    } finally {
+      setTestingSync(false);
+    }
+  };
+
+  const handleSaveSyncConfig = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setSavingSync(true);
+    setSyncError(null);
+    try {
+      const saved = await call("sync:saveConfig", {
+        mode: syncConfig.mode,
+        hostPort: syncConfig.hostPort,
+        hostUrl: syncConfig.hostUrl,
+        pairingKey: syncConfig.mode === "terminal" ? syncConfig.pairingKey : undefined,
+        terminalName: syncConfig.terminalName,
+      });
+      setSyncConfig(saved);
+      const nextStatus = await call("sync:getStatus", undefined).catch(() => null);
+      if (nextStatus && typeof nextStatus === "object" && "mode" in nextStatus) {
+        setSyncStatus(nextStatus);
+      }
+      window.dispatchEvent(
+        new CustomEvent("stockbill:sync-event", {
+          detail: {
+            revision: nextStatus?.revision ?? Date.now(),
+            domains: ["all"],
+            channel: "sync:saveConfig",
+            actor: currentUsername,
+            terminalName: saved.terminalName,
+            at: new Date().toISOString(),
+          },
+        }),
+      );
+      success(t("sync.savedSuccess"));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not save sync settings.";
+      setSyncError(msg);
+      toastError(msg);
+    } finally {
+      setSavingSync(false);
+    }
+  };
+
+  const handleRegeneratePairingKey = async () => {
+    setRegeneratingKey(true);
+    setSyncError(null);
+    try {
+      const updated = await call("sync:regenerateKey", undefined);
+      setSyncConfig(updated);
+      success(t("sync.keyRegenerated"));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to regenerate pairing key.";
+      setSyncError(msg);
+      toastError(msg);
+    } finally {
+      setRegeneratingKey(false);
+    }
+  };
+
   return (
     <>
       <NavBar />
@@ -593,6 +741,348 @@ export function SettingsPage(): React.JSX.Element {
                     );
                   })}
                 </div>
+              </div>
+            </Panel>
+          </div>
+
+          <div style={{ marginBottom: "var(--space-6)" }}>
+            <Panel title={t("sync.panelTitle")}>
+              <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-4)" }}>
+                <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                  {t("sync.panelDesc")}
+                </div>
+
+                <div
+                  role="group"
+                  aria-label={t("sync.panelTitle")}
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                    gap: "var(--space-3)",
+                  }}
+                >
+                  {(
+                    [
+                      {
+                        mode: "standalone" as SyncMode,
+                        title: t("sync.modeStandaloneTitle"),
+                        desc: t("sync.modeStandaloneDesc"),
+                      },
+                      {
+                        mode: "host" as SyncMode,
+                        title: t("sync.modeHostTitle"),
+                        desc: t("sync.modeHostDesc"),
+                      },
+                      {
+                        mode: "terminal" as SyncMode,
+                        title: t("sync.modeTerminalTitle"),
+                        desc: t("sync.modeTerminalDesc"),
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const active = syncConfig.mode === opt.mode;
+                    return (
+                      <button
+                        key={opt.mode}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => {
+                          setSyncError(null);
+                          setSyncConfig((prev) => ({ ...prev, mode: opt.mode }));
+                        }}
+                        style={{
+                          textAlign: "left",
+                          padding: "var(--space-3)",
+                          border: active
+                            ? "var(--border-thick) solid var(--ink)"
+                            : "var(--border-thin) solid var(--rule)",
+                          background: active ? "var(--paper-hi)" : "var(--paper)",
+                          color: "var(--ink)",
+                          cursor: "pointer",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "var(--space-1)",
+                          minHeight: "76px",
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: "var(--space-2)",
+                          }}
+                        >
+                          <span style={{ fontWeight: 700, fontSize: "var(--text-sm)" }}>
+                            {opt.title}
+                          </span>
+                          {active && <Stamp kind="paid">{t("common.active")}</Stamp>}
+                        </div>
+                        <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                          {opt.desc}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {(syncError || syncStatus.error) && (
+                  <div
+                    role="alert"
+                    style={{
+                      padding: "var(--space-2) var(--space-3)",
+                      border: "var(--border-thin) solid var(--red)",
+                      color: "var(--red)",
+                      fontSize: "var(--text-xs)",
+                    }}
+                  >
+                    {syncError ?? syncStatus.error}
+                  </div>
+                )}
+
+                <form
+                  onSubmit={handleSaveSyncConfig}
+                  style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}
+                >
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                      gap: "var(--space-3)",
+                    }}
+                  >
+                    <Field label={t("sync.terminalNameLabel")}>
+                      <TextInput
+                        value={syncConfig.terminalName}
+                        onChange={(e) =>
+                          setSyncConfig((prev) => ({ ...prev, terminalName: e.target.value }))
+                        }
+                        placeholder={t("sync.terminalNamePlaceholder")}
+                      />
+                    </Field>
+
+                    {syncConfig.mode === "host" && (
+                      <Field label={t("sync.hostPortLabel")}>
+                        <TextInput
+                          mono
+                          type="number"
+                          min={1024}
+                          max={65535}
+                          value={syncConfig.hostPort}
+                          onChange={(e) =>
+                            setSyncConfig((prev) => ({
+                              ...prev,
+                              hostPort: Number(e.target.value) || 38450,
+                            }))
+                          }
+                        />
+                      </Field>
+                    )}
+
+                    {syncConfig.mode === "terminal" && (
+                      <>
+                        <Field label={t("sync.hostUrlLabel")}>
+                          <TextInput
+                            mono
+                            value={syncConfig.hostUrl}
+                            onChange={(e) =>
+                              setSyncConfig((prev) => ({ ...prev, hostUrl: e.target.value }))
+                            }
+                            placeholder={t("sync.hostUrlPlaceholder")}
+                          />
+                        </Field>
+                        <Field label={t("sync.pairingKeyLabel")}>
+                          <TextInput
+                            mono
+                            value={syncConfig.pairingKey}
+                            onChange={(e) =>
+                              setSyncConfig((prev) => ({ ...prev, pairingKey: e.target.value }))
+                            }
+                            placeholder={t("sync.pairingKeyPlaceholder")}
+                          />
+                        </Field>
+                      </>
+                    )}
+                  </div>
+
+                  {syncConfig.mode === "host" && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "var(--space-3)",
+                        padding: "var(--space-3)",
+                        border: "var(--border-thin) solid var(--rule)",
+                        background: "var(--paper)",
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: "var(--space-3)",
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                            {t("sync.pairingKeyLabel")}
+                          </div>
+                          <div
+                            style={{
+                              fontFamily: "var(--font-mono)",
+                              fontSize: "var(--text-base)",
+                              fontWeight: 700,
+                              color: "var(--ink)",
+                            }}
+                          >
+                            {syncConfig.pairingKey || "—"}
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
+                          {syncConfig.pairingKey && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              onClick={() => void handleCopyText(syncConfig.pairingKey)}
+                            >
+                              {copiedText === syncConfig.pairingKey ? t("sync.copied") : t("sync.copy")}
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            disabled={regeneratingKey}
+                            onClick={() => void handleRegeneratePairingKey()}
+                          >
+                            {t("sync.regenerateKey")}
+                          </Button>
+                        </div>
+                      </div>
+
+                      {syncStatus.mode === "host" && syncStatus.listenUrls.length > 0 && (
+                        <div style={{ borderTop: "var(--border-thin) dashed var(--rule)", paddingTop: "var(--space-2)" }}>
+                          <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)", marginBottom: "4px" }}>
+                            {t("sync.lanUrlsLabel")}
+                          </div>
+                          <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
+                            {syncStatus.listenUrls.map((url) => (
+                              <div
+                                key={url}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "var(--space-2)",
+                                  padding: "4px 8px",
+                                  border: "var(--border-thin) solid var(--ink)",
+                                  background: "var(--paper-hi)",
+                                  fontFamily: "var(--font-mono)",
+                                  fontSize: "var(--text-xs)",
+                                }}
+                              >
+                                <span>{url}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopyText(url)}
+                                  style={{
+                                    border: "none",
+                                    background: "transparent",
+                                    color: "var(--red)",
+                                    fontWeight: 700,
+                                    cursor: "pointer",
+                                    padding: "0 4px",
+                                    minHeight: "24px",
+                                  }}
+                                >
+                                  {copiedText === url ? t("sync.copied") : t("sync.copy")}
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <div style={{ borderTop: "var(--border-thin) dashed var(--rule)", paddingTop: "var(--space-2)" }}>
+                        <div
+                          style={{
+                            fontSize: "var(--text-xs)",
+                            fontWeight: 700,
+                            textTransform: "uppercase",
+                            marginBottom: "var(--space-2)",
+                          }}
+                        >
+                          {t("sync.connectedTerminalsTitle", {
+                            count: syncStatus.connectedTerminals.length,
+                          })}
+                        </div>
+                        {syncStatus.connectedTerminals.length === 0 ? (
+                          <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                            {t("sync.noTerminalsConnected")}
+                          </div>
+                        ) : (
+                          <div style={{ overflowX: "auto" }}>
+                            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-xs)" }}>
+                              <thead>
+                                <tr style={{ borderBottom: "var(--border-thin) solid var(--ink)", textAlign: "left" }}>
+                                  <th style={{ padding: "var(--space-1)" }}>{t("sync.colTerminal")}</th>
+                                  <th style={{ padding: "var(--space-1)" }}>{t("sync.colUser")}</th>
+                                  <th style={{ padding: "var(--space-1)" }}>{t("sync.colRole")}</th>
+                                  <th style={{ padding: "var(--space-1)" }}>{t("sync.colIp")}</th>
+                                  <th style={{ padding: "var(--space-1)" }}>{t("sync.colLastSeen")}</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {syncStatus.connectedTerminals.map((term) => (
+                                  <tr
+                                    key={term.terminalId}
+                                    style={{ borderBottom: "var(--border-thin) solid var(--rule)" }}
+                                  >
+                                    <td style={{ padding: "var(--space-1)", fontWeight: 600 }}>
+                                      {term.terminalName}
+                                    </td>
+                                    <td style={{ padding: "var(--space-1)", fontFamily: "var(--font-mono)" }}>
+                                      {term.username ?? "—"}
+                                    </td>
+                                    <td style={{ padding: "var(--space-1)" }}>
+                                      {term.role === "cashier"
+                                        ? t("nav.deskClerk")
+                                        : term.role === "owner"
+                                          ? t("nav.owner")
+                                          : "—"}
+                                    </td>
+                                    <td style={{ padding: "var(--space-1)", fontFamily: "var(--font-mono)" }}>
+                                      {term.ip}
+                                    </td>
+                                    <td style={{ padding: "var(--space-1)", fontFamily: "var(--font-mono)" }}>
+                                      {term.lastSeenAt}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div style={{ display: "flex", gap: "var(--space-2)", justifyContent: "flex-end", flexWrap: "wrap" }}>
+                    {syncConfig.mode === "terminal" && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        disabled={testingSync}
+                        onClick={() => void handleTestSyncConnection()}
+                      >
+                        {testingSync ? t("sync.testingConnection") : t("sync.testConnection")}
+                      </Button>
+                    )}
+                    <Button type="submit" variant="primary" disabled={savingSync}>
+                      {savingSync ? t("sync.saving") : t("sync.saveSyncConfig")}
+                    </Button>
+                  </div>
+                </form>
               </div>
             </Panel>
           </div>

@@ -1,4 +1,5 @@
 import type { AppLanguage } from "./settings";
+import type { SyncMode } from "./sync";
 
 export type UserRole = "owner" | "cashier";
 
@@ -13,6 +14,7 @@ export interface AuthChannels {
       shopName: string | null;
       role?: UserRole;
       language?: AppLanguage;
+      syncMode?: SyncMode;
     };
   };
   "auth:setup": {

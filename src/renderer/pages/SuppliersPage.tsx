@@ -19,6 +19,7 @@ import { useToast } from "../components/Toast";
 import { PageHeader } from "../components/PageHeader";
 import { PageFrame } from "../components/PageFrame";
 import { NavBar } from "../components/NavBar";
+import { useSyncRefresh } from "../sync/events";
 import {
   paisaToRupeesString,
   rupeesToPaisa,
@@ -191,6 +192,14 @@ export function SuppliersPage(): React.JSX.Element {
       })
       .catch(() => {});
   }, [loadSuppliersList, loadProductOptions]);
+
+  useSyncRefresh(["all", "suppliers", "inventory"], () => {
+    void loadSuppliersList();
+    void loadProductOptions();
+    if (selectedSupplierDetail?.id) {
+      void loadSupplierDetail(selectedSupplierDetail.id, true);
+    }
+  });
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {

@@ -73,6 +73,12 @@ export const CHANNELS = [
   "updater:check",
   "updater:download",
   "updater:install",
+  "sync:getConfig",
+  "sync:saveConfig",
+  "sync:regenerateKey",
+  "sync:testConnection",
+  "sync:getStatus",
+  "sync:triggerSync",
 ] as const satisfies readonly ChannelName[];
 
 type Assert<T extends true> = T;

@@ -25,6 +25,7 @@ flowchart LR
     uc16(["Check & install GitHub updates (UPD-1 to UPD-6)"])
     uc17(["Switch windowed, bordered & borderless display modes (WIN-1)"])
     uc18(["Choose English or Nepali interface language (LANG-1)"])
+    uc19(["Pair terminals & sync multi-user shop data live (SYNC-1 to SYNC-4)"])
 
     owner --- uc1
     owner --- uc2
@@ -44,6 +45,7 @@ flowchart LR
     owner --- uc16
     owner --- uc17
     owner --- uc18
+    owner --- uc19
 
     clerk --- uc2
     clerk --- uc7
@@ -54,6 +56,7 @@ flowchart LR
     clerk --- uc12
     clerk --- uc17
     clerk --- uc18
+    clerk --- uc19
 ```
 
 Mermaid has no native use-case notation, so this flowchart follows the standard layout: actors on

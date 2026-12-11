@@ -12,6 +12,7 @@ import type {
 } from "@shared/ipc/settings";
 import type { CashShiftDto } from "@shared/ipc/shifts";
 import type { InvoiceDto } from "@shared/ipc/suppliers";
+import type { SyncConfigDto } from "@shared/ipc/sync";
 import type { UpdaterConfigDto } from "@shared/ipc/updater";
 import { DEFAULT_RETENTION_COUNT } from "../../../main/domain/backup";
 import { DEFAULT_LOW_STOCK_THRESHOLD } from "../../../main/domain/dashboard";
@@ -81,6 +82,7 @@ export interface StoreSaleRecord {
 
 export interface StoreState {
   version: number;
+  syncRevision?: number;
   hasUser: boolean;
   settings: ShopSettingsDto;
   users: StoreUser[];
@@ -98,6 +100,7 @@ export interface StoreState {
   backupSnapshots: Record<string, string>;
   autoBackup: AutoBackupStateDto;
   updaterConfig: UpdaterConfigDto;
+  syncConfig: SyncConfigDto;
   windowMode: WindowMode;
   appLanguage: AppLanguage;
   lowStockThreshold: number;
@@ -139,6 +142,16 @@ export function createDefaultUpdaterConfig(): UpdaterConfigDto {
     autoCheckOnLaunch: true,
     repoOwner: DEFAULT_GITHUB_OWNER,
     repoName: DEFAULT_GITHUB_REPO,
+  };
+}
+
+export function createDefaultSyncConfig(): SyncConfigDto {
+  return {
+    mode: "standalone",
+    hostPort: 38450,
+    pairingKey: "SB-DEMO-7842-SYNC",
+    hostUrl: "",
+    terminalName: "Main Counter",
   };
 }
 
@@ -523,6 +536,7 @@ export function createSeedState(): StoreState {
     backupSnapshots: {},
     autoBackup: createDefaultAutoBackupState(),
     updaterConfig: createDefaultUpdaterConfig(),
+    syncConfig: createDefaultSyncConfig(),
     windowMode: DEFAULT_WINDOW_MODE,
     appLanguage: DEFAULT_APP_LANGUAGE,
     lowStockThreshold: DEFAULT_LOW_STOCK_THRESHOLD,
@@ -549,6 +563,7 @@ let cachedState: StoreState | null = null;
 function hydrateStoreDefaults(state: StoreState): StoreState {
   if (!state.autoBackup) state.autoBackup = createDefaultAutoBackupState();
   if (!state.updaterConfig) state.updaterConfig = createDefaultUpdaterConfig();
+  if (!state.syncConfig) state.syncConfig = createDefaultSyncConfig();
   if (!Array.isArray(state.saleReturns)) state.saleReturns = [];
   if (!Array.isArray(state.expenses)) state.expenses = [];
   if (!Array.isArray(state.cashShifts)) state.cashShifts = [];
@@ -595,6 +610,13 @@ function loadFromStorage(): StoreState | null {
     // Ignore storage read errors
   }
   return null;
+}
+
+export function refreshStoreFromStorage(): void {
+  const fromStorage = loadFromStorage();
+  if (fromStorage) {
+    cachedState = fromStorage;
+  }
 }
 
 export function getStore(): StoreState {

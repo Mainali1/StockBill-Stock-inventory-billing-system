@@ -2,8 +2,9 @@ import type { UserRole } from "@shared/ipc/auth";
 import type { AppLanguage } from "@shared/ipc/settings";
 import type { MockModule } from "../mockApi";
 import { getStore, saveStore } from "./store";
+import { announceTabPresence } from "./sync";
 
-const SESSION_KEY = "stockbill_web_session_v1";
+const SESSION_KEY = "stockbill_web_tab_session_v1";
 
 function initialMockState(): "setup" | "login" | "signedin" {
   if (typeof window === "undefined") {
@@ -29,7 +30,7 @@ function loadSession(): SessionInfo {
   }
   if (typeof window !== "undefined") {
     try {
-      const raw = window.localStorage.getItem(SESSION_KEY);
+      const raw = window.sessionStorage.getItem(SESSION_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as SessionInfo;
         if (typeof parsed.signedIn === "boolean") {
@@ -46,7 +47,7 @@ function loadSession(): SessionInfo {
 function saveSession(next: SessionInfo): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(SESSION_KEY, JSON.stringify(next));
+    window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(next));
   } catch {
     // ignore
   }
@@ -84,6 +85,7 @@ const authMock: MockModule = {
       shopName: hasUser ? store.settings.shopName : null,
       role: session.role,
       language: store.appLanguage ?? "en",
+      syncMode: store.syncConfig.mode,
     };
   },
 
@@ -156,6 +158,7 @@ const authMock: MockModule = {
     lockoutUntil = 0;
     session = { signedIn: true, username: user.username, role: user.role };
     saveSession(session);
+    announceTabPresence();
     return {
       username: user.username,
       shopName: store.settings.shopName,
@@ -166,6 +169,7 @@ const authMock: MockModule = {
   "auth:logout": () => {
     session = { signedIn: false, username: null, role: "owner" };
     saveSession(session);
+    announceTabPresence();
   },
 };
 
