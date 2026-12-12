@@ -43,6 +43,7 @@ const LOCAL_ONLY_CHANNELS = new Set<ChannelName>([
   "sync:getStatus",
   "sync:triggerSync",
   "backup:chooseDirectory",
+  "pdf:saveCurrent",
 ]);
 
 export function isLocalOnlyChannel(channel: ChannelName): boolean {
@@ -54,12 +55,16 @@ const MUTATION_DOMAINS: Partial<Record<ChannelName, SyncDomain[]>> = {
   "inventory:save": ["inventory", "audit"],
   "inventory:delete": ["inventory", "audit"],
   "inventory:adjustStock": ["inventory", "audit"],
+  "inventory:applyStocktake": ["inventory", "audit"],
   "inventory:importCsv": ["inventory", "suppliers", "audit"],
   "suppliers:save": ["suppliers", "audit"],
   "suppliers:delete": ["suppliers", "audit"],
   "suppliers:setProducts": ["suppliers", "inventory", "audit"],
   "invoices:create": ["suppliers", "inventory", "audit"],
   "payments:record": ["suppliers", "audit"],
+  "po:create": ["suppliers", "audit"],
+  "po:updateStatus": ["suppliers", "audit"],
+  "po:convertToInvoice": ["suppliers", "inventory", "audit"],
   "customers:save": ["customers", "audit"],
   "customers:delete": ["customers", "audit"],
   "customers:recordPayment": ["customers", "audit"],

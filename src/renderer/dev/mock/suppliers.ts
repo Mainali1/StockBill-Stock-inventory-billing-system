@@ -1,12 +1,18 @@
 import type {
   InvoiceDto,
   InvoiceInput,
+  LowStockReorderGroupDto,
+  PurchaseOrderCreateInput,
+  PurchaseOrderDto,
+  PurchaseOrderStatus,
   SuppliedProductDto,
   SupplierDetailDto,
   SupplierInput,
   SupplierSummaryDto,
 } from "@shared/ipc/suppliers";
+import { isFractionalUnit, isValidUnitQty, lineAmount, roundQty } from "@shared/units";
 import type { MockModule } from "../mockApi";
+import { nowDbDateTime } from "../../../main/domain/dates";
 import { requireOwnerRole } from "./auth";
 import { applyMockInvoiceItems } from "./inventory";
 import { getStore, saveStore, type StoreProduct, type StoreSupplier } from "./store";
@@ -257,7 +263,19 @@ const suppliersMock: MockModule = {
     }
     let total = 0;
     for (const item of input.items) {
-      total += item.quantity * item.unitCost;
+      const prod = store.products.find((p) => p.id === item.productId && !p.archived);
+      if (!prod) {
+        throw { code: "NOT_FOUND", message: "Product not found." };
+      }
+      if (!isValidUnitQty(item.quantity, prod.unit, { positive: true })) {
+        throw {
+          code: "VALIDATION",
+          message: isFractionalUnit(prod.unit)
+            ? "Enter a quantity greater than 0 (up to 3 decimals)."
+            : "Enter a whole number of 1 or more.",
+        };
+      }
+      total += lineAmount(roundQty(item.quantity), item.unitCost);
     }
     if (input.paidNow > total) {
       throw {
@@ -331,6 +349,142 @@ const suppliersMock: MockModule = {
     }
     saveStore();
     return getSupplierDetailInternal(s.id);
+  },
+
+  "po:list": (payload: unknown) => {
+    requireOwnerRole();
+    const store = getStore();
+    const filter = (payload as { supplierId?: number; status?: PurchaseOrderStatus } | undefined) ?? {};
+    return [...store.purchaseOrders]
+      .filter((po) => {
+        if (filter.supplierId && po.supplierId !== filter.supplierId) return false;
+        if (filter.status && po.status !== filter.status) return false;
+        return true;
+      })
+      .sort((a, b) => b.orderDate.localeCompare(a.orderDate) || b.id - a.id);
+  },
+
+  "po:suggestLowStock": () => {
+    requireOwnerRole();
+    const store = getStore();
+    const groups = new Map<number, LowStockReorderGroupDto>();
+    for (const p of store.products) {
+      if (p.archived || p.quantity > p.reorderLevel) continue;
+      const sup =
+        store.suppliers.find((s) => !s.archived && s.id === p.supplierId) ??
+        store.suppliers.find((s) => !s.archived && (p.supplierIds ?? []).includes(s.id));
+      if (!sup) continue;
+      const target = p.reorderLevel > 0 ? p.reorderLevel * 2 : 5;
+      const suggestedQty = Math.max(1, Math.ceil(target - p.quantity));
+      let g = groups.get(sup.id);
+      if (!g) {
+        g = {
+          supplierId: sup.id,
+          supplierName: sup.name,
+          supplierPhone: sup.phone,
+          items: [],
+          estimatedTotal: 0,
+        };
+        groups.set(sup.id, g);
+      }
+      g.items.push({
+        productId: p.id,
+        productName: p.name,
+        productCode: p.code,
+        unit: p.unit ?? "pcs",
+        onHand: p.quantity,
+        reorderLevel: p.reorderLevel,
+        suggestedQty,
+        unitCost: p.cost,
+      });
+      g.estimatedTotal += suggestedQty * p.cost;
+    }
+    return Array.from(groups.values()).sort((a, b) => a.supplierName.localeCompare(b.supplierName));
+  },
+
+  "po:create": (payload: unknown) => {
+    requireOwnerRole();
+    const store = getStore();
+    const input = payload as PurchaseOrderCreateInput;
+    const s = store.suppliers.find((x) => x.id === input.supplierId && !x.archived);
+    if (!s) throw { code: "NOT_FOUND", message: "Supplier not found." };
+    if (!input.items || input.items.length === 0) {
+      throw { code: "VALIDATION", message: "Add at least one item.", fields: { items: "Add at least one item." } };
+    }
+    const items = input.items.map((it) => {
+      const p = store.products.find((prod) => prod.id === it.productId && !prod.archived);
+      if (!p) throw { code: "NOT_FOUND", message: "Product not found." };
+      return {
+        productId: p.id,
+        productName: p.name,
+        productCode: p.code,
+        unit: p.unit ?? "pcs",
+        quantity: Math.round(it.quantity * 1000) / 1000,
+        unitCost: it.unitCost,
+      };
+    });
+    const seq = store.nextIds.po++;
+    const po: PurchaseOrderDto = {
+      id: seq,
+      poNo: `PO-${String(seq).padStart(4, "0")}`,
+      supplierId: s.id,
+      supplierName: s.name,
+      orderDate: input.orderDate,
+      expectedDate: input.expectedDate?.trim() || null,
+      status: input.status === "ORDERED" ? "ORDERED" : "DRAFT",
+      notes: input.notes?.trim() || null,
+      receivedInvoiceId: null,
+      receivedInvoiceNo: null,
+      createdAt: nowDbDateTime(),
+      total: items.reduce((acc, it) => acc + Math.round(it.quantity * it.unitCost), 0),
+      items,
+    };
+    store.purchaseOrders.unshift(po);
+    saveStore();
+    return po;
+  },
+
+  "po:updateStatus": (payload: unknown) => {
+    requireOwnerRole();
+    const store = getStore();
+    const input = payload as { id: number; status: "DRAFT" | "ORDERED" | "CANCELLED" };
+    const po = store.purchaseOrders.find((p) => p.id === input.id);
+    if (!po) throw { code: "NOT_FOUND", message: "Purchase order not found." };
+    if (po.status === "RECEIVED") {
+      throw { code: "RULE", message: "Received purchase orders cannot be modified." };
+    }
+    po.status = input.status;
+    saveStore();
+    return { ...po };
+  },
+
+  "po:convertToInvoice": (payload: unknown) => {
+    requireOwnerRole();
+    const store = getStore();
+    const input = payload as { poId: number; invoiceNo: string; invoiceDate: string; paidNow: number };
+    const po = store.purchaseOrders.find((p) => p.id === input.poId);
+    if (!po) throw { code: "NOT_FOUND", message: "Purchase order not found." };
+    if (po.status === "RECEIVED") throw { code: "RULE", message: "Purchase order has already been received." };
+    if (po.status === "CANCELLED") throw { code: "RULE", message: "Cancelled purchase orders cannot be received." };
+
+    const invoiceHandler = suppliersMock["invoices:create"]!;
+    const invoice = invoiceHandler({
+      supplierId: po.supplierId,
+      invoiceNo: input.invoiceNo,
+      invoiceDate: input.invoiceDate,
+      paidNow: input.paidNow,
+      items: po.items.map((it) => ({
+        productId: it.productId,
+        quantity: it.quantity,
+        unitCost: it.unitCost,
+      })),
+    }) as InvoiceDto;
+
+    po.status = "RECEIVED";
+    po.receivedInvoiceId = invoice.id;
+    po.receivedInvoiceNo = invoice.invoiceNo;
+    saveStore();
+    return { po: { ...po }, invoice };
   },
 };
 

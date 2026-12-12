@@ -114,6 +114,14 @@ const settingsMock: MockModule = {
     if (Number.isNaN(taxRate) || taxRate < 0 || taxRate > 100) {
       throw { code: "VALIDATION", message: "Tax rate must be between 0% and 100%." };
     }
+    const rawQr = input.paymentQrDataUrl === undefined ? store.settings.paymentQrDataUrl ?? null : input.paymentQrDataUrl;
+    if (
+      rawQr &&
+      rawQr !== "" &&
+      !/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(rawQr)
+    ) {
+      throw { code: "VALIDATION", message: "Upload a valid PNG, JPEG, or WebP QR image." };
+    }
     store.settings = {
       shopName,
       address: input.address?.trim() ?? "",
@@ -121,6 +129,8 @@ const settingsMock: MockModule = {
       panVatNo: input.panVatNo?.trim() ?? "",
       defaultTaxRate: taxRate,
       receiptFooter: input.receiptFooter?.trim() ?? "",
+      paymentQrLabel: input.paymentQrLabel !== undefined ? input.paymentQrLabel.trim() : store.settings.paymentQrLabel ?? "",
+      paymentQrDataUrl: rawQr || null,
     };
     saveStore();
     return { ...store.settings };
@@ -457,6 +467,13 @@ const settingsMock: MockModule = {
     }
     const limit = Math.max(1, Math.min(500, filter.limit ?? 150));
     return rows.slice(0, limit);
+  },
+
+  "pdf:saveCurrent": () => {
+    if (typeof window !== "undefined" && typeof window.print === "function") {
+      window.print();
+    }
+    return { canceled: false, filePath: null, webFallback: true };
   },
 };
 

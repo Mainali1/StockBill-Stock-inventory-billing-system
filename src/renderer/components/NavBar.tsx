@@ -8,6 +8,12 @@ import { call } from "../api";
 import { useTranslation, type TranslationKey } from "../i18n";
 import { useSession } from "../session";
 import { useSyncRefresh } from "../sync/events";
+import {
+  OFFLINE_QUEUE_EVENT,
+  flushOfflineBillQueue,
+  loadOfflineBillQueue,
+} from "../sync/offlineQueue";
+import type { SaveSalePayload } from "../sync/offlineQueue";
 
 const DESK_CLERK_LINKS: { to: string; key: TranslationKey; end: boolean }[] = [
   { to: "/", key: "nav.dashboard", end: true },
@@ -45,6 +51,7 @@ export function NavBar() {
   const [windowMode, setWindowMode] = useState<WindowMode>("windowed");
   const [syncStatus, setSyncStatus] = useState<SyncStatusDto | null>(null);
   const [syncingNow, setSyncingNow] = useState(false);
+  const [queuedCount, setQueuedCount] = useState<number>(() => loadOfflineBillQueue().length);
   const lastNonBorderlessRef = useRef<"windowed" | "bordered">("windowed");
 
   const refreshSyncStatus = useCallback(() => {
@@ -63,6 +70,9 @@ export function NavBar() {
       const updated = await call("sync:triggerSync", undefined);
       if (updated && typeof updated === "object" && "mode" in updated) {
         setSyncStatus(updated);
+      }
+      if (updated?.mode === "terminal" && updated.state === "CONNECTED" && loadOfflineBillQueue().length > 0) {
+        await flushOfflineBillQueue((payload: SaveSalePayload) => call("sales:save", payload));
       }
       window.dispatchEvent(
         new CustomEvent("stockbill:sync-event", {
@@ -189,10 +199,16 @@ export function NavBar() {
           setUsername(session?.username ?? null);
         }
       });
+    const onQueueUpdate = () => setQueuedCount(loadOfflineBillQueue().length);
+    window.addEventListener(OFFLINE_QUEUE_EVENT, onQueueUpdate);
+    window.addEventListener("storage", onQueueUpdate);
+
     return () => {
       cancelled = true;
       window.removeEventListener("stockbill:window-mode", onWindowModeEvent);
       window.removeEventListener("stockbill:inventory-updated", onInventoryUpdated);
+      window.removeEventListener(OFFLINE_QUEUE_EVENT, onQueueUpdate);
+      window.removeEventListener("storage", onQueueUpdate);
       if (delayedTimer) clearTimeout(delayedTimer);
       if (onFocusHandler) window.removeEventListener("focus", onFocusHandler);
     };
@@ -295,6 +311,15 @@ export function NavBar() {
               >
                 {syncLabel}
               </span>
+              {queuedCount > 0 && (
+                <Link
+                  to="/sales"
+                  className="navbar__badge"
+                  title={t("sync.offlineQueueTitle", { count: queuedCount })}
+                >
+                  {t("sync.queuedNavBadge", { count: queuedCount })}
+                </Link>
+              )}
               <button
                 type="button"
                 className="navbar__sync-btn"
@@ -304,6 +329,11 @@ export function NavBar() {
                 {t("sync.syncNow")}
               </button>
             </div>
+          )}
+          {!syncLabel && queuedCount > 0 && (
+            <Link to="/sales" className="navbar__badge" style={{ marginRight: "var(--space-2)" }}>
+              {t("sync.queuedNavBadge", { count: queuedCount })}
+            </Link>
           )}
           <div className="navbar__window-modes" role="group" aria-label={t("nav.windowGroup")}>
             {WINDOW_MODES.map((opt) => (

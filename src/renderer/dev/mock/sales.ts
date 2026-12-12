@@ -1,3 +1,5 @@
+import { parseFallbackBarcodeId } from "@shared/barcode";
+import { isFractionalUnit, isValidUnitQty, lineAmount, roundQty } from "@shared/units";
 import type {
   DaySalesDto,
   PaymentMethod,
@@ -39,8 +41,8 @@ function buildDaySales(date: string): DaySalesDto {
   let profit = 0;
 
   for (const r of dayRecords) {
-    const lineTotal = r.quantity * r.unitPrice;
-    const lineProfit = r.quantity * (r.unitPrice - r.unitCost);
+    const lineTotal = lineAmount(r.quantity, r.unitPrice);
+    const lineProfit = lineTotal - lineAmount(r.quantity, r.unitCost);
     total += lineTotal;
     profit += lineProfit;
     const hr = Number(r.soldAt.slice(11, 13));
@@ -61,7 +63,16 @@ function buildDaySales(date: string): DaySalesDto {
   const isCashier = getMockSessionRole() === "cashier";
   const rows = dayRecords.map((r) => {
     const dto = toSaleRowDto(r);
-    return isCashier ? { ...dto, unitCost: 0, profit: 0 } : dto;
+    const prod = store.products.find((p) => p.id === r.productId);
+    const lineTotal = lineAmount(r.quantity, r.unitPrice);
+    const lineProfit = lineTotal - lineAmount(r.quantity, r.unitCost);
+    const withUnit = {
+      ...dto,
+      unit: prod?.unit ?? "pcs",
+      lineTotal,
+      profit: lineProfit,
+    };
+    return isCashier ? { ...withUnit, unitCost: 0, profit: 0 } : withUnit;
   });
 
   return {
@@ -84,8 +95,12 @@ const salesMock: MockModule = {
 
     if (filter.search && filter.search.trim().length > 0) {
       const q = filter.search.trim().toLowerCase();
+      const fallbackId = parseFallbackBarcodeId(filter.search.trim());
       list = list.filter(
-        (p) => p.name.toLowerCase().includes(q) || (p.code && p.code.toLowerCase().includes(q)),
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          (p.code && p.code.toLowerCase().includes(q)) ||
+          (fallbackId !== null && p.id === fallbackId),
       );
     }
 
@@ -100,6 +115,7 @@ const salesMock: MockModule = {
       new Set(store.products.filter((p) => !p.archived).map((p) => p.category)),
     ).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
 
+    const isCashier = getMockSessionRole() === "cashier";
     const products: SalePickerProductDto[] = list.map((p) => ({
       id: p.id,
       name: p.name,
@@ -107,6 +123,7 @@ const salesMock: MockModule = {
       category: p.category,
       quantity: p.quantity,
       price: p.price,
+      ...(isCashier ? {} : { cost: p.cost }),
       unit: p.unit ?? "pcs",
     }));
 
@@ -134,7 +151,7 @@ const salesMock: MockModule = {
 
     const requiredMap = new Map<number, number>();
     for (const l of input.lines) {
-      requiredMap.set(l.productId, (requiredMap.get(l.productId) ?? 0) + l.quantity);
+      requiredMap.set(l.productId, roundQty((requiredMap.get(l.productId) ?? 0) + l.quantity));
     }
 
     let subtotalPreview = 0;
@@ -143,11 +160,19 @@ const salesMock: MockModule = {
       if (!prod) {
         throw { code: "NOT_FOUND", message: "Product not found." };
       }
+      if (!isValidUnitQty(l.quantity, prod.unit, { positive: true })) {
+        throw {
+          code: "VALIDATION",
+          message: isFractionalUnit(prod.unit)
+            ? "Enter a quantity greater than 0 (up to 3 decimals)."
+            : "Enter a whole number of 1 or more.",
+        };
+      }
       const totalReq = requiredMap.get(l.productId) ?? 0;
-      if (totalReq > prod.quantity) {
+      if (totalReq > prod.quantity + 1e-9) {
         throw { code: "RULE", message: `Only ${prod.quantity} of ${prod.name} in stock.` };
       }
-      subtotalPreview += l.quantity * l.unitPrice;
+      subtotalPreview += lineAmount(l.quantity, l.unitPrice);
     }
 
     const discount = Math.max(0, Math.min(subtotalPreview, input.discount ?? 0));
@@ -186,13 +211,15 @@ const salesMock: MockModule = {
     const billItems: SaleBillDto["items"] = [];
     for (const l of input.lines) {
       const prod = store.products.find((p) => p.id === l.productId && !p.archived)!;
-      prod.quantity -= l.quantity;
-      const lineTotal = l.quantity * l.unitPrice;
+      const qty = roundQty(l.quantity);
+      prod.quantity = Math.max(0, roundQty(prod.quantity - qty));
+      const lineTotal = lineAmount(qty, l.unitPrice);
 
       billItems.push({
         productId: prod.id,
         productName: prod.name,
-        quantity: l.quantity,
+        unit: prod.unit ?? "pcs",
+        quantity: qty,
         unitPrice: l.unitPrice,
         lineTotal,
       });
@@ -260,12 +287,12 @@ const salesMock: MockModule = {
     if (!prod) {
       throw { code: "NOT_FOUND", message: "Product not found." };
     }
-    const diff = input.quantity - sale.quantity;
-    if (diff > prod.quantity) {
+    const diff = roundQty(input.quantity - sale.quantity);
+    if (diff > prod.quantity + 1e-9) {
       throw { code: "RULE", message: `Only ${prod.quantity} more of ${prod.name} in stock.` };
     }
-    prod.quantity -= diff;
-    sale.quantity = input.quantity;
+    prod.quantity = Math.max(0, roundQty(prod.quantity - diff));
+    sale.quantity = roundQty(input.quantity);
     sale.unitPrice = input.unitPrice;
     sale.soldAt = input.soldAt;
     appendAuditLog(store, {
@@ -362,19 +389,20 @@ const salesMock: MockModule = {
       if (!billed) {
         throw { code: "RULE", message: "Returned item is not present on this bill." };
       }
-      const remaining = billed.quantity - (alreadyReturned.get(req.productId) ?? 0);
-      if (req.quantity < 1 || req.quantity > remaining) {
+      const remaining = roundQty(billed.quantity - (alreadyReturned.get(req.productId) ?? 0));
+      const cleanQty = roundQty(req.quantity);
+      if (cleanQty <= 0 || cleanQty > remaining + 1e-9) {
         throw {
           code: "RULE",
           message: `Cannot return ${req.quantity} unit(s); only ${Math.max(0, remaining)} unit(s) remaining.`,
         };
       }
-      const lineTotal = req.quantity * billed.unitPrice;
+      const lineTotal = lineAmount(cleanQty, billed.unitPrice);
       totalRefund += lineTotal;
       returnItems.push({
         productId: req.productId,
         productName: billed.name,
-        quantity: req.quantity,
+        quantity: cleanQty,
         unitPrice: billed.unitPrice,
         lineTotal,
       });
@@ -383,7 +411,7 @@ const salesMock: MockModule = {
     for (const item of returnItems) {
       const prod = store.products.find((p) => p.id === item.productId);
       if (prod) {
-        prod.quantity += item.quantity;
+        prod.quantity = roundQty(prod.quantity + item.quantity);
       }
     }
 

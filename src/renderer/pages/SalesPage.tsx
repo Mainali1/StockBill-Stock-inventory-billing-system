@@ -14,7 +14,19 @@ import { Stamp } from "../components/Stamp";
 import { call, ApiCallError } from "../api";
 import { useToast } from "../components/Toast";
 import { useTranslation } from "../i18n";
-import { useSyncRefresh } from "../sync/events";
+import { saveElementAsPdf } from "../printPdf";
+import { subscribeSyncEvents, useSyncRefresh } from "../sync/events";
+import {
+  OFFLINE_QUEUE_EVENT,
+  enqueueOfflineBill,
+  flushOfflineBillQueue,
+  isNetworkDisconnectError,
+  isQueueEligibleSale,
+  loadOfflineBillQueue,
+  removeOfflineBill,
+  type QueuedSaleEntry,
+} from "../sync/offlineQueue";
+import type { SyncMode } from "@shared/ipc/sync";
 import {
   formatTable,
   formatCard,
@@ -22,6 +34,8 @@ import {
   rupeesToPaisa,
 } from "../../main/domain/money";
 import { nowDbDateTime, dbToInput, inputToDb, formatLong } from "../../main/domain/dates";
+import { formatFallbackBarcode, parseFallbackBarcodeId } from "@shared/barcode";
+import { formatQty, isFractionalUnit, lineAmount, roundQty } from "@shared/units";
 import type { UserRole } from "@shared/ipc/auth";
 import type {
   SalePickerProductDto,
@@ -38,10 +52,12 @@ import type { CashShiftDto } from "@shared/ipc/shifts";
 interface CartLine {
   productId: number;
   productName: string;
+  unit?: string;
   quantity: number;
   maxStock: number;
   unitPricePaisa: number;
   unitPriceRupees: string;
+  costPaisa?: number;
 }
 
 interface ParkedBill {
@@ -117,6 +133,7 @@ export function SalesPage(): React.JSX.Element {
   const [splitCashRupees, setSplitCashRupees] = useState<string>("");
   const [splitQrRupees, setSplitQrRupees] = useState<string>("");
   const [splitCreditRupees, setSplitCreditRupees] = useState<string>("");
+  const [cashTenderedRupees, setCashTenderedRupees] = useState<string>("");
   const [discountRupees, setDiscountRupees] = useState<string>("");
   const [applyTax, setApplyTax] = useState<boolean>(false);
   const [parkedBills, setParkedBills] = useState<ParkedBill[]>(() => loadParkedBills());
@@ -126,6 +143,10 @@ export function SalesPage(): React.JSX.Element {
   const [lines, setLines] = useState<CartLine[]>([]);
   const [ruleError, setRuleError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [belowCostConfirmOpen, setBelowCostConfirmOpen] = useState(false);
+  const [syncMode, setSyncMode] = useState<SyncMode>("standalone");
+  const [offlineQueue, setOfflineQueue] = useState<QueuedSaleEntry[]>(() => loadOfflineBillQueue());
+  const [flushingQueue, setFlushingQueue] = useState(false);
 
   // Receipt / PDF invoice / Credit note modal state
   const [activeReceipt, setActiveReceipt] = useState<SaleBillDto | null>(null);
@@ -216,8 +237,18 @@ export function SalesPage(): React.JSX.Element {
         if (!cancelled && res?.role) setUserRole(res.role);
       })
       .catch(() => {});
+    call("sync:getStatus", undefined)
+      .then((res) => {
+        if (!cancelled && res && typeof res === "object" && "mode" in res) {
+          setSyncMode(res.mode);
+        }
+      })
+      .catch(() => {});
+    const onQueueUpdated = () => setOfflineQueue(loadOfflineBillQueue());
+    window.addEventListener(OFFLINE_QUEUE_EVENT, onQueueUpdated);
     return () => {
       cancelled = true;
+      window.removeEventListener(OFFLINE_QUEUE_EVENT, onQueueUpdated);
     };
   }, []);
 
@@ -263,12 +294,55 @@ export function SalesPage(): React.JSX.Element {
     return () => clearTimeout(timer);
   }, [search, loadProducts]);
 
-  useSyncRefresh(["all", "sales", "inventory", "customers", "shifts"], () => {
+  useSyncRefresh(["all", "sales", "inventory", "customers", "shifts", "settings"], () => {
     void loadProducts();
     if (datePart) {
       void loadDaySales(datePart);
     }
+    call("settings:get", undefined)
+      .then((res) => {
+        if (res) setShopSettings(res);
+      })
+      .catch(() => {});
   });
+
+  const handleFlushOfflineQueue = useCallback(async () => {
+    if (flushingQueue || loadOfflineBillQueue().length === 0) return;
+    setFlushingQueue(true);
+    try {
+      const result = await flushOfflineBillQueue((payload) => call("sales:save", payload));
+      setOfflineQueue(result.remaining);
+      if (result.flushed > 0) {
+        if (result.remaining.length === 0) {
+          toast.success(t("sync.queueFlushedToast", { count: result.flushed }));
+        } else {
+          toast.success(
+            t("sync.queuePartialToast", {
+              flushed: result.flushed,
+              remaining: result.remaining.length,
+            }),
+          );
+        }
+        await Promise.all([loadProducts(), loadDaySales(datePart)]);
+        window.dispatchEvent(new CustomEvent("stockbill:inventory-updated"));
+      }
+    } finally {
+      setFlushingQueue(false);
+    }
+  }, [flushingQueue, toast, t, loadProducts, loadDaySales, datePart]);
+
+  useEffect(() => {
+    return subscribeSyncEvents(() => {
+      if (loadOfflineBillQueue().length === 0) return;
+      call("sync:getStatus", undefined)
+        .then((status) => {
+          if (status && status.mode === "terminal" && status.state === "CONNECTED") {
+            void handleFlushOfflineQueue();
+          }
+        })
+        .catch(() => {});
+    });
+  }, [handleFlushOfflineQueue]);
 
   const handleResetNow = () => {
     setWhenInput(dbToInput(nowDbDateTime()));
@@ -280,16 +354,21 @@ export function SalesPage(): React.JSX.Element {
         return "out";
       }
       const existingLine = lines.find((l) => l.productId === product.id);
-      if (existingLine && existingLine.quantity >= product.quantity) {
+      if (existingLine && existingLine.quantity >= product.quantity - 1e-9) {
         return "max";
       }
+      const initialQty =
+        isFractionalUnit(product.unit) && product.quantity < 1
+          ? roundQty(product.quantity)
+          : 1;
       setRuleError(null);
       setLines((prev) => {
         const existing = prev.find((l) => l.productId === product.id);
         if (existing) {
-          if (existing.quantity >= product.quantity) return prev;
+          if (existing.quantity >= product.quantity - 1e-9) return prev;
+          const nextQty = roundQty(Math.min(product.quantity, existing.quantity + 1));
           return prev.map((l) =>
-            l.productId === product.id ? { ...l, quantity: l.quantity + 1 } : l,
+            l.productId === product.id ? { ...l, quantity: nextQty } : l,
           );
         }
         return [
@@ -297,10 +376,12 @@ export function SalesPage(): React.JSX.Element {
           {
             productId: product.id,
             productName: product.name,
-            quantity: 1,
+            unit: product.unit ?? "pcs",
+            quantity: initialQty,
             maxStock: product.quantity,
             unitPricePaisa: product.price,
             unitPriceRupees: paisaToRupeesString(product.price),
+            costPaisa: product.cost,
           },
         ];
       });
@@ -319,7 +400,11 @@ export function SalesPage(): React.JSX.Element {
       try {
         const res = await call("sales:picker", { search: code, category: null });
         const fetched = res?.products ?? products;
+        const fallbackId = parseFallbackBarcodeId(code);
         let target = fetched.find((p) => p.code && p.code.toLowerCase() === needle);
+        if (!target && fallbackId !== null) {
+          target = fetched.find((p) => p.id === fallbackId);
+        }
         if (!target && fetched.length === 1) {
           const single = fetched[0];
           if (single && (!single.code || single.code.toLowerCase() === needle)) {
@@ -334,9 +419,10 @@ export function SalesPage(): React.JSX.Element {
           return;
         }
 
+        const displayCode = target.code ?? formatFallbackBarcode(target.id);
         const outcome = handleAddToCart(target);
         if (outcome === "out") {
-          const msg = t("sales.scanOutOfStock", { name: target.name, code: target.code ?? code });
+          const msg = t("sales.scanOutOfStock", { name: target.name, code: displayCode });
           setScanStatus({ tone: "error", text: msg });
           toastError(msg);
           return;
@@ -348,7 +434,7 @@ export function SalesPage(): React.JSX.Element {
           return;
         }
 
-        const msg = t("sales.scanAdded", { code: target.code ?? code, name: target.name });
+        const msg = t("sales.scanAdded", { code: displayCode, name: target.name });
         setScanStatus({ tone: "ok", text: msg });
         toast.success(t("sales.toastAdded", { name: target.name }));
       } catch (err) {
@@ -382,7 +468,37 @@ export function SalesPage(): React.JSX.Element {
         return;
       }
 
-      if (editingSale || returningBill || shiftModalOpen || activeReceipt || activeCreditNote) {
+      if (
+        editingSale ||
+        returningBill ||
+        shiftModalOpen ||
+        activeReceipt ||
+        activeCreditNote ||
+        belowCostConfirmOpen
+      ) {
+        return;
+      }
+
+      if (e.key === "F4") {
+        e.preventDefault();
+        hotkeyActionsRef.current.park();
+        return;
+      }
+      if (e.key === "F8") {
+        e.preventDefault();
+        setRuleError(null);
+        setPaymentMethod("CASH");
+        return;
+      }
+      if (e.key === "F9") {
+        e.preventDefault();
+        setRuleError(null);
+        setPaymentMethod("QR");
+        return;
+      }
+      if (e.key === "F12") {
+        e.preventDefault();
+        hotkeyActionsRef.current.save();
         return;
       }
 
@@ -463,7 +579,10 @@ export function SalesPage(): React.JSX.Element {
     setLines((prev) =>
       prev.map((l) => {
         if (l.productId !== productId) return l;
-        const validQty = Math.max(1, Math.min(l.maxStock, qty));
+        const fractional = isFractionalUnit(l.unit);
+        const minQty = fractional ? Math.min(0.001, l.maxStock) : 1;
+        const clamped = Math.max(minQty, Math.min(l.maxStock, qty));
+        const validQty = fractional ? roundQty(clamped) : Math.floor(clamped);
         return { ...l, quantity: validQty };
       }),
     );
@@ -489,7 +608,7 @@ export function SalesPage(): React.JSX.Element {
   };
 
   const cartSubtotal = useMemo(() => {
-    return lines.reduce((acc, l) => acc + l.quantity * l.unitPricePaisa, 0);
+    return lines.reduce((acc, l) => acc + lineAmount(l.quantity, l.unitPricePaisa), 0);
   }, [lines]);
 
   const discountPaisa = useMemo(() => {
@@ -547,6 +666,34 @@ export function SalesPage(): React.JSX.Element {
     }
   };
 
+  const cashPayablePaisa = useMemo(() => {
+    if (paymentMethod === "CASH") return cartTotal;
+    if (paymentMethod === "SPLIT") return splitAmounts.cash;
+    return 0;
+  }, [paymentMethod, cartTotal, splitAmounts.cash]);
+
+  const cashTenderedState = useMemo(() => {
+    if (!cashTenderedRupees.trim()) {
+      return { entered: false, valid: true, tenderedPaisa: 0, changePaisa: 0 };
+    }
+    try {
+      const tendered = Math.max(0, rupeesToPaisa(cashTenderedRupees.trim()));
+      return {
+        entered: true,
+        valid: true,
+        tenderedPaisa: tendered,
+        changePaisa: tendered - cashPayablePaisa,
+      };
+    } catch {
+      return { entered: true, valid: false, tenderedPaisa: 0, changePaisa: 0 };
+    }
+  }, [cashTenderedRupees, cashPayablePaisa]);
+
+  const hasBelowCostLine = useMemo(
+    () => lines.some((l) => l.costPaisa !== undefined && l.unitPricePaisa < l.costPaisa),
+    [lines],
+  );
+
   const handleParkBill = () => {
     if (lines.length === 0) return;
     const parked: ParkedBill = {
@@ -570,6 +717,7 @@ export function SalesPage(): React.JSX.Element {
     setSplitCashRupees("");
     setSplitQrRupees("");
     setSplitCreditRupees("");
+    setCashTenderedRupees("");
     setSelectedCustomerId(null);
     setRuleError(null);
     toast.success("Bill parked. You can resume it anytime.");
@@ -677,6 +825,8 @@ export function SalesPage(): React.JSX.Element {
     }
   };
 
+  const [savingZReportPdf, setSavingZReportPdf] = useState(false);
+
   const handlePrintZReport = () => {
     const prevTitle = document.title;
     document.title = `Z-Report-${selectedPrintShift?.openedAt.slice(0, 10) ?? nowDbDateTime().slice(0, 10)}`;
@@ -692,6 +842,112 @@ export function SalesPage(): React.JSX.Element {
     window.addEventListener("afterprint", cleanup);
     window.print();
     setTimeout(cleanup, 400);
+  };
+
+  const handleSaveZReportPdf = async () => {
+    if (savingZReportPdf || !selectedPrintShift) return;
+    setSavingZReportPdf(true);
+    const dateTag = selectedPrintShift.openedAt.slice(0, 10) || nowDbDateTime().slice(0, 10);
+    try {
+      const res = await saveElementAsPdf({
+        bodyClass: "printing-zreport",
+        documentTitle: `Z-Report-${dateTag}`,
+        defaultFilename: `Z-Report-${dateTag}.pdf`,
+        pageSize: "A4",
+      });
+      if (!res.canceled && res.filePath) {
+        toast.success(t("pdf.savedToast", { path: res.filePath }));
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("pdf.exportFailed"));
+    } finally {
+      setSavingZReportPdf(false);
+    }
+  };
+
+  const executeSaveSales = async () => {
+    if (lines.length === 0 || saving) return;
+    setRuleError(null);
+    setSaving(true);
+
+    const soldAtDb = inputToDb(whenInput);
+    const payloadLines = lines.map((l) => ({
+      productId: l.productId,
+      quantity: l.quantity,
+      unitPrice: l.unitPricePaisa,
+    }));
+
+    const salePayload = {
+      soldAt: soldAtDb,
+      lines: payloadLines,
+      customerId: selectedCustomerId,
+      paymentMethod,
+      cashAmount: paymentMethod === "SPLIT" ? splitAmounts.cash : undefined,
+      qrAmount: paymentMethod === "SPLIT" ? splitAmounts.qr : undefined,
+      creditAmount: paymentMethod === "SPLIT" ? splitAmounts.credit : undefined,
+      discount: discountPaisa,
+      applyTax,
+      taxRate: applyTax ? shopSettings.defaultTaxRate : 0,
+    };
+
+    try {
+      const savedDay = await call("sales:save", salePayload);
+
+      const count = lines.length;
+      const latestBill = savedDay?.bills?.[0] ?? null;
+      if (latestBill) {
+        setLastSavedBill(latestBill);
+      }
+
+      toast.success(`Saved ${count} item(s).`);
+      setLines([]);
+      setDiscountRupees("");
+      setPaymentMethod("CASH");
+      setSplitCashRupees("");
+      setSplitQrRupees("");
+      setSplitCreditRupees("");
+      setCashTenderedRupees("");
+      setSelectedCustomerId(null);
+      await Promise.all([loadProducts(), loadDaySales(datePart)]);
+      window.dispatchEvent(new CustomEvent("stockbill:inventory-updated"));
+    } catch (err) {
+      if (syncMode === "terminal" && isNetworkDisconnectError(err)) {
+        if (isQueueEligibleSale(salePayload)) {
+          enqueueOfflineBill({
+            payload: salePayload,
+            subtotal: cartSubtotal,
+            total: cartTotal,
+            itemCount: lines.length,
+          });
+          setOfflineQueue(loadOfflineBillQueue());
+          toast.success(t("sync.billQueuedToast"));
+          setLines([]);
+          setDiscountRupees("");
+          setPaymentMethod("CASH");
+          setSplitCashRupees("");
+          setSplitQrRupees("");
+          setSplitCreditRupees("");
+          setCashTenderedRupees("");
+          setSelectedCustomerId(null);
+          setRuleError(null);
+        } else {
+          setRuleError(t("sync.creditOfflineBlocked"));
+        }
+        return;
+      }
+
+      if (err instanceof ApiCallError) {
+        if (err.code === "RULE" || err.code === "VALIDATION") {
+          setRuleError(err.message);
+        } else {
+          toast.error(err.message);
+        }
+      } else {
+        toast.error("Something went wrong. Please try again.");
+      }
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleSaveSales = async () => {
@@ -710,60 +966,20 @@ export function SalesPage(): React.JSX.Element {
         return;
       }
     }
-
-    setRuleError(null);
-    setSaving(true);
-
-    try {
-      const soldAtDb = inputToDb(whenInput);
-      const payloadLines = lines.map((l) => ({
-        productId: l.productId,
-        quantity: l.quantity,
-        unitPrice: l.unitPricePaisa,
-      }));
-
-      const savedDay = await call("sales:save", {
-        soldAt: soldAtDb,
-        lines: payloadLines,
-        customerId: selectedCustomerId,
-        paymentMethod,
-        cashAmount: paymentMethod === "SPLIT" ? splitAmounts.cash : undefined,
-        qrAmount: paymentMethod === "SPLIT" ? splitAmounts.qr : undefined,
-        creditAmount: paymentMethod === "SPLIT" ? splitAmounts.credit : undefined,
-        discount: discountPaisa,
-        applyTax,
-        taxRate: applyTax ? shopSettings.defaultTaxRate : 0,
-      });
-
-      const count = lines.length;
-      const latestBill = savedDay?.bills?.[0] ?? null;
-      if (latestBill) {
-        setLastSavedBill(latestBill);
-      }
-
-      toast.success(`Saved ${count} item(s).`);
-      setLines([]);
-      setDiscountRupees("");
-      setPaymentMethod("CASH");
-      setSplitCashRupees("");
-      setSplitQrRupees("");
-      setSplitCreditRupees("");
-      setSelectedCustomerId(null);
-      await Promise.all([loadProducts(), loadDaySales(datePart)]);
-      window.dispatchEvent(new CustomEvent("stockbill:inventory-updated"));
-    } catch (err) {
-      if (err instanceof ApiCallError) {
-        if (err.code === "RULE" || err.code === "VALIDATION") {
-          setRuleError(err.message);
-        } else {
-          toast.error(err.message);
-        }
-      } else {
-        toast.error("Something went wrong. Please try again.");
-      }
-    } finally {
-      setSaving(false);
+    if (hasBelowCostLine) {
+      setBelowCostConfirmOpen(true);
+      return;
     }
+    await executeSaveSales();
+  };
+
+  const hotkeyActionsRef = useRef<{ park: () => void; save: () => void }>({
+    park: () => {},
+    save: () => {},
+  });
+  hotkeyActionsRef.current = {
+    park: handleParkBill,
+    save: () => void handleSaveSales(),
   };
 
   const handleOpenCurrentInvoice = () => {
@@ -796,9 +1012,10 @@ export function SalesPage(): React.JSX.Element {
       items: lines.map((l) => ({
         productId: l.productId,
         productName: l.productName,
+        unit: l.unit ?? "pcs",
         quantity: l.quantity,
         unitPrice: l.unitPricePaisa,
-        lineTotal: l.quantity * l.unitPricePaisa,
+        lineTotal: lineAmount(l.quantity, l.unitPricePaisa),
       })),
     };
 
@@ -975,7 +1192,7 @@ export function SalesPage(): React.JSX.Element {
         header: t("sales.colQty"),
         align: "right",
         mono: true,
-        render: (r) => r.quantity,
+        render: (r) => `${formatQty(r.quantity)}${r.unit && isFractionalUnit(r.unit) ? ` ${r.unit}` : ""}`,
       },
       {
         header: t("sales.colUnitPrice"),
@@ -1083,7 +1300,7 @@ export function SalesPage(): React.JSX.Element {
             color: p.quantity <= 0 ? "var(--red)" : "inherit",
           }}
         >
-          {p.quantity <= 0 ? t("sales.outLabel") : `${p.quantity} ${p.unit ?? t("common.pcs")}`}
+          {p.quantity <= 0 ? t("sales.outLabel") : `${formatQty(p.quantity)} ${p.unit ?? t("common.pcs")}`}
         </span>
       ),
     },
@@ -1139,6 +1356,82 @@ export function SalesPage(): React.JSX.Element {
             </div>
           }
         />
+
+        {offlineQueue.length > 0 && (
+          <div
+            role="status"
+            style={{
+              border: "var(--border-thick) solid var(--ink)",
+              background: "var(--amber-bg)",
+              padding: "var(--space-3) var(--space-4)",
+              marginBottom: "var(--space-5)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "var(--space-2)",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "var(--space-3)", flexWrap: "wrap" }}>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: "var(--text-sm)" }}>
+                  {t("sync.offlineQueueTitle", { count: offlineQueue.length })}
+                </div>
+                <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                  {t("sync.offlineQueueHint")}
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="primary"
+                disabled={flushingQueue}
+                onClick={() => void handleFlushOfflineQueue()}
+                style={{ minHeight: "34px" }}
+              >
+                {flushingQueue
+                  ? t("sync.retryingQueue")
+                  : t("sync.retryQueueBtn", { count: offlineQueue.length })}
+              </Button>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
+              {offlineQueue.map((entry) => (
+                <div
+                  key={entry.id}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "var(--space-2)",
+                    padding: "var(--space-1) var(--space-2)",
+                    background: "var(--paper-hi)",
+                    border: "var(--border-thin) solid var(--rule)",
+                    fontSize: "var(--text-xs)",
+                  }}
+                >
+                  <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap", alignItems: "center" }}>
+                    <span style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>
+                      {entry.payload.soldAt}
+                    </span>
+                    <span>· {entry.itemCount} item(s)</span>
+                    <span>· {entry.payload.paymentMethod ?? "CASH"}</span>
+                    <span style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>
+                      Rs. {formatTable(entry.total)}
+                    </span>
+                    {entry.lastError && (
+                      <span style={{ color: "var(--red)" }}>· {entry.lastError}</span>
+                    )}
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => setOfflineQueue(removeOfflineBill(entry.id))}
+                    style={{ minHeight: "28px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)", color: "var(--red)" }}
+                  >
+                    {t("sales.discard")}
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div
           style={{
@@ -1442,6 +1735,44 @@ export function SalesPage(): React.JSX.Element {
                 </div>
               )}
 
+              {(paymentMethod === "QR" || (paymentMethod === "SPLIT" && splitAmounts.qr > 0)) &&
+                shopSettings.paymentQrDataUrl && (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "var(--space-3)",
+                      border: "var(--border-thin) solid var(--ink)",
+                      background: "var(--paper)",
+                      padding: "var(--space-2) var(--space-3)",
+                    }}
+                  >
+                    <img
+                      src={shopSettings.paymentQrDataUrl}
+                      alt={shopSettings.paymentQrLabel || t("set.paymentQrAlt")}
+                      style={{
+                        width: "76px",
+                        height: "76px",
+                        objectFit: "contain",
+                        background: "#fff",
+                        border: "1px solid var(--ink)",
+                        padding: "3px",
+                      }}
+                    />
+                    <div style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--text-xs)" }}>
+                      <strong style={{ textTransform: "uppercase", letterSpacing: "0.05em" }}>
+                        {t("sales.qrScanToPay")}
+                      </strong>
+                      <span style={{ color: "var(--ink-soft)" }}>
+                        {shopSettings.paymentQrLabel || t("sales.qrDefaultLabel")}
+                      </span>
+                      <span style={{ fontFamily: "var(--font-mono)", fontWeight: 700, fontSize: "var(--text-sm)" }}>
+                        Rs. {formatTable(paymentMethod === "SPLIT" ? splitAmounts.qr : cartTotal)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
               {parkedBills.length > 0 && (
                 <div
                   style={{
@@ -1458,8 +1789,8 @@ export function SalesPage(): React.JSX.Element {
                   </div>
                   <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
                     {parkedBills.map((pb, idx) => {
-                      const pbTotal = pb.lines.reduce((s, l) => s + l.quantity * l.unitPricePaisa, 0);
-                      const pbUnits = pb.lines.reduce((s, l) => s + l.quantity, 0);
+                      const pbTotal = pb.lines.reduce((s, l) => s + lineAmount(l.quantity, l.unitPricePaisa), 0);
+                      const pbUnits = roundQty(pb.lines.reduce((s, l) => s + l.quantity, 0));
                       return (
                         <div
                           key={pb.id}
@@ -1526,29 +1857,52 @@ export function SalesPage(): React.JSX.Element {
                   </div>
                 ) : (
                   lines.map((l) => {
-                    const lineTotal = l.quantity * l.unitPricePaisa;
+                    const lineTotal = lineAmount(l.quantity, l.unitPricePaisa);
+                    const isBelowCost =
+                      l.costPaisa !== undefined && l.unitPricePaisa < l.costPaisa;
+                    const fractional = isFractionalUnit(l.unit);
+                    const minQty = fractional ? Math.min(0.001, l.maxStock) : 1;
                     return (
                       <div
                         key={l.productId}
                         style={{
                           display: "grid",
-                          gridTemplateColumns: "1.5fr 100px 90px 80px 32px",
+                          gridTemplateColumns: "1.5fr 112px 90px 80px 32px",
                           gap: "var(--space-2)",
                           alignItems: "center",
                           padding: "var(--space-2) 0",
                           borderBottom: "var(--border-thin) solid var(--rule)",
                         }}
                       >
-                        <span style={{ fontWeight: 600, fontSize: "var(--text-sm)" }}>
-                          {l.productName}
-                        </span>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                          <span style={{ fontWeight: 600, fontSize: "var(--text-sm)" }}>
+                            {l.productName}
+                          </span>
+                          {fractional && (
+                            <span style={{ fontSize: "11px", color: "var(--ink-soft)", fontFamily: "var(--font-mono)" }}>
+                              {t("sales.maxStockHint", { unit: l.unit ?? "pcs", max: formatQty(l.maxStock) })}
+                            </span>
+                          )}
+                          {isBelowCost && (
+                            <span
+                              role="status"
+                              style={{
+                                fontSize: "11px",
+                                color: "var(--red)",
+                                fontWeight: 600,
+                              }}
+                            >
+                              {t("sales.belowCostWarning")}
+                            </span>
+                          )}
+                        </div>
 
                         {/* Qty minus / input / plus */}
                         <div style={{ display: "flex", alignItems: "center", gap: "2px" }}>
                           <button
                             type="button"
-                            onClick={() => handleQuantityChange(l.productId, l.quantity - 1)}
-                            disabled={l.quantity <= 1}
+                            onClick={() => handleQuantityChange(l.productId, roundQty(l.quantity - (fractional ? 0.5 : 1)))}
+                            disabled={l.quantity <= minQty + 1e-9}
                             style={{
                               width: "24px",
                               height: "28px",
@@ -1561,14 +1915,18 @@ export function SalesPage(): React.JSX.Element {
                           </button>
                           <input
                             type="number"
-                            min="1"
+                            min={fractional ? "0.001" : "1"}
+                            step={fractional ? "0.001" : "1"}
                             max={l.maxStock}
                             value={l.quantity}
-                            onChange={(e) =>
-                              handleQuantityChange(l.productId, parseInt(e.target.value, 10) || 1)
-                            }
+                            onChange={(e) => {
+                              const raw = Number(e.target.value);
+                              if (Number.isFinite(raw) && raw > 0) {
+                                handleQuantityChange(l.productId, fractional ? roundQty(raw) : Math.floor(raw));
+                              }
+                            }}
                             style={{
-                              width: "40px",
+                              width: "52px",
                               height: "28px",
                               textAlign: "center",
                               border: "var(--border-thin) solid var(--ink)",
@@ -1578,8 +1936,8 @@ export function SalesPage(): React.JSX.Element {
                           />
                           <button
                             type="button"
-                            onClick={() => handleQuantityChange(l.productId, l.quantity + 1)}
-                            disabled={l.quantity >= l.maxStock}
+                            onClick={() => handleQuantityChange(l.productId, roundQty(l.quantity + (fractional ? 0.5 : 1)))}
+                            disabled={l.quantity >= l.maxStock - 1e-9}
                             style={{
                               width: "24px",
                               height: "28px",
@@ -1705,6 +2063,77 @@ export function SalesPage(): React.JSX.Element {
                 </label>
               </div>
 
+              {(paymentMethod === "CASH" || (paymentMethod === "SPLIT" && splitAmounts.cash > 0)) &&
+                cashPayablePaisa > 0 && (
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: "var(--space-3)",
+                      flexWrap: "wrap",
+                      padding: "var(--space-2) var(--space-3)",
+                      border: "var(--border-thin) solid var(--rule)",
+                      background: "var(--paper)",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+                      <label
+                        htmlFor="sales-cash-tendered-input"
+                        style={{
+                          fontSize: "var(--text-xs)",
+                          textTransform: "uppercase",
+                          fontWeight: 600,
+                          color: "var(--ink-soft)",
+                        }}
+                      >
+                        {t("sales.cashTendered")}
+                      </label>
+                      <input
+                        id="sales-cash-tendered-input"
+                        aria-label={t("sales.cashTendered")}
+                        type="text"
+                        placeholder={paisaToRupeesString(cashPayablePaisa)}
+                        value={cashTenderedRupees}
+                        onChange={(e) => setCashTenderedRupees(e.target.value)}
+                        style={{
+                          width: "96px",
+                          height: "32px",
+                          padding: "0 var(--space-2)",
+                          textAlign: "right",
+                          border: "var(--border-thin) solid var(--ink)",
+                          background: "var(--paper-hi)",
+                          fontFamily: "var(--font-mono)",
+                          fontSize: "var(--text-sm)",
+                        }}
+                      />
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={() => setCashTenderedRupees(paisaToRupeesString(cashPayablePaisa))}
+                        style={{ minHeight: "32px", padding: "0 8px", fontSize: "var(--text-xs)" }}
+                      >
+                        {t("sales.cashExact")}
+                      </Button>
+                    </div>
+                    {cashTenderedState.entered && cashTenderedState.valid && (
+                      <div
+                        style={{
+                          fontFamily: "var(--font-mono)",
+                          fontSize: "var(--text-sm)",
+                          fontWeight: 700,
+                          color:
+                            cashTenderedState.changePaisa < 0 ? "var(--red)" : "var(--green)",
+                        }}
+                      >
+                        {cashTenderedState.changePaisa < 0
+                          ? `${t("sales.cashShort")}: Rs. ${formatTable(Math.abs(cashTenderedState.changePaisa))}`
+                          : `${t("sales.changeDue")}: Rs. ${formatTable(cashTenderedState.changePaisa)}`}
+                      </div>
+                    )}
+                  </div>
+                )}
+
               {/* Error message */}
               {ruleError && (
                 <div
@@ -1741,9 +2170,9 @@ export function SalesPage(): React.JSX.Element {
                         color: "var(--ink-soft)",
                       }}
                     >
-                      Sub {formatTable(cartSubtotal)}
-                      {discountPaisa > 0 ? ` · Disc -${formatTable(discountPaisa)}` : ""}
-                      {taxAmountPaisa > 0 ? ` · VAT +${formatTable(taxAmountPaisa)}` : ""}
+                      {t("sales.subShort")} {formatTable(cartSubtotal)}
+                      {discountPaisa > 0 ? ` · ${t("sales.discShort")} -${formatTable(discountPaisa)}` : ""}
+                      {taxAmountPaisa > 0 ? ` · ${t("sales.vatShort")} +${formatTable(taxAmountPaisa)}` : ""}
                     </div>
                   )}
                   <div
@@ -1790,6 +2219,9 @@ export function SalesPage(): React.JSX.Element {
                     {t("sales.saveSales")}
                   </Button>
                 </div>
+              </div>
+              <div style={{ fontSize: "11px", color: "var(--ink-soft)", textAlign: "right" }}>
+                {t("sales.hotkeysHint")}
               </div>
             </div>
           </Panel>
@@ -2063,27 +2495,31 @@ export function SalesPage(): React.JSX.Element {
                 <tbody>
                   {returningBill.items.map((item) => {
                     const alreadyReturned = getReturnedQtyForItem(returningBill, item.productId);
-                    const remainingQty = Math.max(0, item.quantity - alreadyReturned);
+                    const remainingQty = Math.max(0, roundQty(item.quantity - alreadyReturned));
                     const chosen = returnQuantities[item.productId] ?? 0;
+                    const fractional = isFractionalUnit(item.unit);
                     return (
                       <tr key={item.productId} style={{ borderBottom: "var(--border-thin) solid var(--rule)" }}>
                         <td style={{ padding: "8px 0", fontWeight: 600 }}>{item.productName}</td>
                         <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", padding: "8px 6px" }}>
-                          {remainingQty} / {item.quantity}
+                          {formatQty(remainingQty)} / {formatQty(item.quantity)}
                         </td>
                         <td style={{ textAlign: "right", padding: "8px 6px" }}>
                           <input
                             type="number"
                             min={0}
+                            step={fractional ? "0.001" : "1"}
                             max={remainingQty}
                             disabled={remainingQty <= 0}
                             value={chosen}
                             onChange={(e) => {
-                              const parsed = Math.max(0, Math.min(remainingQty, parseInt(e.target.value, 10) || 0));
+                              const raw = Number(e.target.value) || 0;
+                              const clamped = Math.max(0, Math.min(remainingQty, raw));
+                              const parsed = fractional ? roundQty(clamped) : Math.floor(clamped);
                               setReturnQuantities((prev) => ({ ...prev, [item.productId]: parsed }));
                             }}
                             style={{
-                              width: "64px",
+                              width: "76px",
                               height: "32px",
                               textAlign: "right",
                               padding: "0 6px",
@@ -2094,7 +2530,7 @@ export function SalesPage(): React.JSX.Element {
                           />
                         </td>
                         <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", padding: "8px 0" }}>
-                          {formatTable(chosen * item.unitPrice)}
+                          {formatTable(lineAmount(chosen, item.unitPrice))}
                         </td>
                       </tr>
                     );
@@ -2137,7 +2573,7 @@ export function SalesPage(): React.JSX.Element {
                   {t("sales.totalRefund")} Rs.{" "}
                   {formatTable(
                     returningBill.items.reduce(
-                      (acc, item) => acc + (returnQuantities[item.productId] ?? 0) * item.unitPrice,
+                      (acc, item) => acc + lineAmount(returnQuantities[item.productId] ?? 0, item.unitPrice),
                       0,
                     ),
                   )}
@@ -2202,9 +2638,19 @@ export function SalesPage(): React.JSX.Element {
                 </div>
                 <div className="no-print" style={{ display: "flex", gap: "var(--space-2)" }}>
                   {selectedPrintShift && (
-                    <Button type="button" variant="secondary" onClick={handlePrintZReport}>
-                      {t("sales.printZReport")}
-                    </Button>
+                    <>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        disabled={savingZReportPdf}
+                        onClick={() => void handleSaveZReportPdf()}
+                      >
+                        {savingZReportPdf ? t("pdf.saving") : t("pdf.saveBtn")}
+                      </Button>
+                      <Button type="button" variant="secondary" onClick={handlePrintZReport}>
+                        {t("sales.printZReport")}
+                      </Button>
+                    </>
                   )}
                   <Button type="button" variant="secondary" onClick={() => setShiftModalOpen(false)}>
                     {t("common.close")}
@@ -2475,9 +2921,13 @@ export function SalesPage(): React.JSX.Element {
                 <TextInput
                   id="edit-sale-qty"
                   type="number"
-                  min="1"
+                  min={isFractionalUnit(editingSale.unit) ? "0.001" : "1"}
+                  step={isFractionalUnit(editingSale.unit) ? "0.001" : "1"}
                   value={editQty}
-                  onChange={(e) => setEditQty(parseInt(e.target.value, 10) || 1)}
+                  onChange={(e) => {
+                    const raw = Number(e.target.value) || 0;
+                    setEditQty(isFractionalUnit(editingSale.unit) ? roundQty(raw) : Math.floor(raw));
+                  }}
                 />
               </div>
 
@@ -2549,6 +2999,19 @@ export function SalesPage(): React.JSX.Element {
           destructive
           onConfirm={handleConfirmDelete}
           onCancel={() => setDeletingSaleId(null)}
+        />
+
+        {/* Below-cost Confirmation Dialog */}
+        <ConfirmDialog
+          open={belowCostConfirmOpen}
+          title={t("sales.belowCostWarning")}
+          message={t("sales.belowCostConfirm")}
+          confirmLabel={t("sales.saveSales")}
+          onConfirm={() => {
+            setBelowCostConfirmOpen(false);
+            void executeSaveSales();
+          }}
+          onCancel={() => setBelowCostConfirmOpen(false)}
         />
       </PageFrame>
     </>

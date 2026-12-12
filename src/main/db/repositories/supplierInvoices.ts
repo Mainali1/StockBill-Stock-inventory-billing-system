@@ -1,4 +1,5 @@
 import type BetterSqlite3 from "better-sqlite3";
+import { isFractionalUnit, isValidUnitQty, lineAmount, roundQty } from "@shared/units";
 import { DomainError } from "../../domain/errors";
 import { nowDbDateTime, isValidDate } from "../../domain/dates";
 import { formatCard } from "../../domain/money";
@@ -51,6 +52,12 @@ export function createInvoice(
     });
   }
 
+  const getProductPreStmt = db.prepare<
+    [number],
+    { name: string; unit: string | null; archived: number }
+  >("SELECT name, unit, archived FROM products WHERE id = ?");
+  const preloadedProducts = new Map<number, { name: string; unit: string | null; archived: number }>();
+
   const productIdsSeen = new Set<number>();
   for (const item of input.items) {
     if (productIdsSeen.has(item.productId)) {
@@ -62,13 +69,18 @@ export function createInvoice(
     }
     productIdsSeen.add(item.productId);
 
-    if (
-      typeof item.quantity !== "number" ||
-      !Number.isInteger(item.quantity) ||
-      item.quantity < 1
-    ) {
-      throw new DomainError("VALIDATION", "Enter a whole number of 1 or more.", {
-        quantity: "Enter a whole number of 1 or more.",
+    const prod = getProductPreStmt.get(item.productId);
+    if (!prod || prod.archived === 1) {
+      throw new DomainError("NOT_FOUND", "Product not found.");
+    }
+    preloadedProducts.set(item.productId, prod);
+
+    if (!isValidUnitQty(item.quantity, prod.unit, { positive: true })) {
+      const msg = isFractionalUnit(prod.unit)
+        ? "Enter a quantity greater than 0 (up to 3 decimals)."
+        : "Enter a whole number of 1 or more.";
+      throw new DomainError("VALIDATION", msg, {
+        quantity: msg,
       });
     }
 
@@ -94,7 +106,7 @@ export function createInvoice(
 
   let total = 0;
   for (const item of input.items) {
-    total += item.quantity * item.unitCost;
+    total += lineAmount(roundQty(item.quantity), item.unitCost);
   }
 
   if (
@@ -131,7 +143,7 @@ export function createInvoice(
     const updateProductStmt = db.prepare(`
       UPDATE products
       SET
-        quantity = quantity + ?,
+        quantity = ROUND(quantity + ?, 3),
         cost = ?,
         batch_no = COALESCE(?, batch_no),
         expiry_date = COALESCE(?, expiry_date)
@@ -145,15 +157,9 @@ export function createInvoice(
       "UPDATE products SET supplier_id = COALESCE(supplier_id, ?) WHERE id = ?",
     );
 
-    const getProductStmt = db.prepare<[number], { name: string; unit: string | null; archived: number }>(
-      "SELECT name, unit, archived FROM products WHERE id = ?"
-    );
-
     for (const item of input.items) {
-      const prod = getProductStmt.get(item.productId);
-      if (!prod || prod.archived === 1) {
-        throw new DomainError("NOT_FOUND", "Product not found.");
-      }
+      const prod = preloadedProducts.get(item.productId)!;
+      const qty = roundQty(item.quantity);
 
       const batchNo = item.batchNo?.trim() ? item.batchNo.trim().slice(0, 40) : null;
       const expiryDate = item.expiryDate?.trim() ? item.expiryDate.trim() : null;
@@ -161,13 +167,13 @@ export function createInvoice(
       insertItemStmt.run(
         invoiceId,
         item.productId,
-        item.quantity,
+        qty,
         item.unitCost,
         batchNo,
         expiryDate,
       );
       const updateResult = updateProductStmt.run(
-        item.quantity,
+        qty,
         item.unitCost,
         batchNo,
         expiryDate,
@@ -182,7 +188,7 @@ export function createInvoice(
       itemsDto.push({
         productId: item.productId,
         productName: prod.name,
-        quantity: item.quantity,
+        quantity: qty,
         unitCost: item.unitCost,
         unit: prod.unit ?? "pcs",
         batchNo,

@@ -27,7 +27,9 @@
   body.printing-zreport .page-frame,
   body.printing-zreport .navbar,
   body.printing-supplier-invoice .page-frame,
-  body.printing-supplier-invoice .navbar {
+  body.printing-supplier-invoice .navbar,
+  body.printing-purchase-order .page-frame,
+  body.printing-purchase-order .navbar {
     display: none !important;
   }
 
@@ -36,7 +38,8 @@
   body.printing-statement .print-modal-backdrop,
   body.printing-labels .print-modal-backdrop,
   body.printing-zreport .print-modal-backdrop,
-  body.printing-supplier-invoice .print-modal-backdrop {
+  body.printing-supplier-invoice .print-modal-backdrop,
+  body.printing-purchase-order .print-modal-backdrop {
     position: static !important;
     background: transparent !important;
     padding: 0 !important;
@@ -57,7 +60,8 @@
   body.printing-statement .print-sheet,
   body.printing-labels .print-sheet,
   body.printing-zreport .print-sheet,
-  body.printing-supplier-invoice .print-sheet {
+  body.printing-supplier-invoice .print-sheet,
+  body.printing-purchase-order .print-sheet {
     border: none !important;
     box-shadow: none !important;
     width: 100% !important;

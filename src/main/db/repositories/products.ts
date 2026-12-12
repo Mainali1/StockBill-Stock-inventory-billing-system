@@ -1,4 +1,6 @@
 import type BetterSqlite3 from "better-sqlite3";
+import { parseFallbackBarcodeId } from "@shared/barcode";
+import { roundQty } from "@shared/units";
 import { escapeLike } from "../sql";
 import { DomainError } from "../../domain/errors";
 import type { SalePickerProductDto } from "@shared/ipc/sales";
@@ -13,12 +15,13 @@ export interface ProductRecord {
   price: number;
   quantity: number;
   reorder_level: number;
+  unit: string | null;
   archived: number;
 }
 
 export function getById(db: BetterSqlite3.Database, id: number): ProductRecord | null {
   const stmt = db.prepare<[number], ProductRecord>(
-    "SELECT id, name, code, category, supplier_id, cost, price, quantity, reorder_level, archived FROM products WHERE id = ?"
+    "SELECT id, name, code, category, supplier_id, cost, price, quantity, reorder_level, unit, archived FROM products WHERE id = ?"
   );
   return stmt.get(id) ?? null;
 }
@@ -28,17 +31,24 @@ export function listForPicker(
   filter: { search?: string; category?: string | null }
 ): SalePickerProductDto[] {
   let query = `
-    SELECT id, name, code, category, quantity, price, unit
+    SELECT id, name, code, category, quantity, price, cost, unit
     FROM products
     WHERE archived = 0
   `;
   const params: (string | number)[] = [];
 
   if (filter.search && filter.search.trim().length > 0) {
-    const escaped = escapeLike(filter.search.trim());
-    query += ` AND (name LIKE ? ESCAPE '\\' OR code LIKE ? ESCAPE '\\')`;
+    const trimmed = filter.search.trim();
+    const escaped = escapeLike(trimmed);
     const pattern = `%${escaped}%`;
-    params.push(pattern, pattern);
+    const fallbackId = parseFallbackBarcodeId(trimmed);
+    if (fallbackId !== null) {
+      query += ` AND (name LIKE ? ESCAPE '\\' OR code LIKE ? ESCAPE '\\' OR id = ?)`;
+      params.push(pattern, pattern, fallbackId);
+    } else {
+      query += ` AND (name LIKE ? ESCAPE '\\' OR code LIKE ? ESCAPE '\\')`;
+      params.push(pattern, pattern);
+    }
   }
 
   if (filter.category && filter.category.trim().length > 0) {
@@ -56,6 +66,7 @@ export function listForPicker(
     category: string;
     quantity: number;
     price: number;
+    cost: number;
     unit: string | null;
   }[];
 
@@ -66,6 +77,7 @@ export function listForPicker(
     category: r.category,
     quantity: r.quantity,
     price: r.price,
+    cost: r.cost,
     unit: r.unit ?? "pcs",
   }));
 }
@@ -80,11 +92,11 @@ export function adjustStock(
     throw new DomainError("NOT_FOUND", "Product not found.");
   }
 
-  const newQty = product.quantity + delta;
-  if (newQty < 0) {
+  const newQty = roundQty(product.quantity + delta);
+  if (newQty < -1e-9) {
     throw new DomainError("RULE", `Only ${product.quantity} of ${product.name} in stock.`);
   }
 
   const stmt = db.prepare<[number, number]>("UPDATE products SET quantity = ? WHERE id = ?");
-  stmt.run(newQty, productId);
+  stmt.run(Math.max(0, newQty), productId);
 }

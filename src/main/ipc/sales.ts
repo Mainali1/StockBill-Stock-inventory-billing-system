@@ -20,7 +20,7 @@ const pickerInputSchema = z.object({
 
 const updateSaleInputSchema = z.object({
   id: z.number().int().positive(),
-  quantity: z.number().int().positive(),
+  quantity: z.number().finite().positive(),
   unitPrice: z.number().int().nonnegative(),
   soldAt: z.string(),
 });
@@ -31,7 +31,7 @@ const deleteSaleInputSchema = z.object({
 
 const saleLineInputSchema = z.object({
   productId: z.number().int().positive(),
-  quantity: z.number().int().positive("Enter a whole number of 1 or more."),
+  quantity: z.number().finite().positive("Enter a quantity greater than 0."),
   unitPrice: z.number().int().nonnegative("Enter an amount of 0 or more, with at most 2 decimals."),
 });
 
@@ -64,13 +64,20 @@ const createReturnInputSchema = z.object({
   items: z.array(
     z.object({
       productId: z.number().int().positive(),
-      quantity: z.number().int().positive(),
+      quantity: z.number().finite().positive(),
     }),
   ),
 });
 
 export const pickerHandler = createHandler(pickerInputSchema, { auth: true }, (input, ctx) => {
-  return getPickerData(ctx.db, input);
+  const data = getPickerData(ctx.db, input);
+  if (getSessionRole(ctx.session) === "cashier") {
+    return {
+      ...data,
+      products: data.products.map(({ cost: _c, ...rest }) => rest),
+    };
+  }
+  return data;
 });
 
 export const saveSaleHandler = createHandler(saveSaleInputSchema, { auth: true }, (input, ctx) => {
@@ -142,7 +149,14 @@ export const createSaleReturnHandler = createHandler(
 
 export function register(_db: BetterSqlite3.Database): void {
   handle("sales:picker", pickerInputSchema, { auth: true }, (input, ctx) => {
-    return getPickerData(ctx.db, input);
+    const data = getPickerData(ctx.db, input);
+    if (getSessionRole(ctx.session) === "cashier") {
+      return {
+        ...data,
+        products: data.products.map(({ cost: _c, ...rest }) => rest),
+      };
+    }
+    return data;
   });
 
   handle("sales:save", saveSaleInputSchema, { auth: true }, (input, ctx) => {

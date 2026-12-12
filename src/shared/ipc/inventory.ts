@@ -84,6 +84,18 @@ export interface InventoryCsvRowInput {
   supplierName?: string | null;
 }
 
+export interface StocktakeEntryInput {
+  productId: number;
+  countedQty: number;
+}
+
+export interface StocktakeResultDto {
+  adjustedCount: number;
+  unchangedCount: number;
+  adjustments: StockAdjustmentDto[];
+  products: ProductDto[];
+}
+
 export interface InventoryChannels {
   "inventory:list": {
     in: {
@@ -103,6 +115,10 @@ export interface InventoryChannels {
   "inventory:adjustStock": {
     in: { productId: number; delta: number; reason: StockAdjustmentReason; note?: string | null };
     out: { product: ProductDto; adjustment: StockAdjustmentDto };
+  };
+  "inventory:applyStocktake": {
+    in: { entries: StocktakeEntryInput[]; note?: string | null };
+    out: StocktakeResultDto;
   };
   "inventory:adjustments": { in: { productId?: number }; out: StockAdjustmentDto[] };
   "inventory:movements": { in: { productId: number }; out: StockMovementDto[] };

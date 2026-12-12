@@ -61,6 +61,7 @@ export function Chip({ selected, onClick, children }: ChipProps): React.JSX.Elem
   return (
     <button
       type="button"
+      aria-pressed={Boolean(selected)}
       onClick={onClick}
       style={{
         display: "inline-flex",

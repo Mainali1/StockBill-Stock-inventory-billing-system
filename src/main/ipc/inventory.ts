@@ -36,8 +36,20 @@ const deleteInputSchema = z.object({
 
 const adjustStockSchema = z.object({
   productId: z.number().int().positive(),
-  delta: z.number().int(),
+  delta: z.number().finite(),
   reason: z.enum(["DAMAGED", "EXPIRED", "RETURN", "COUNT_CORRECTION"]),
+  note: z.string().max(200).nullable().optional(),
+});
+
+const applyStocktakeSchema = z.object({
+  entries: z
+    .array(
+      z.object({
+        productId: z.number().int().positive(),
+        countedQty: z.number().finite().nonnegative(),
+      }),
+    )
+    .min(1),
   note: z.string().max(200).nullable().optional(),
 });
 
@@ -49,8 +61,8 @@ const importCsvSchema = z.object({
       category: z.string(),
       cost: z.number().int().nonnegative(),
       price: z.number().int().nonnegative(),
-      quantity: z.number().int().nonnegative(),
-      reorderLevel: z.number().int().nonnegative(),
+      quantity: z.number().finite().nonnegative(),
+      reorderLevel: z.number().finite().nonnegative(),
       unit: z.string().max(16).optional(),
       supplierId: z.number().int().positive().nullable().optional(),
       supplierName: z.string().max(100).nullable().optional(),
@@ -130,6 +142,25 @@ export function register(_db: BetterSqlite3.Database): void {
         entityType: "product",
         entityId: input.productId,
         summary: `${result.product.name}: ${input.delta > 0 ? "+" : ""}${input.delta} (${input.reason})`,
+      });
+      return result;
+    },
+  );
+
+  handle(
+    "inventory:applyStocktake",
+    applyStocktakeSchema,
+    { auth: true, roles: ["owner"] },
+    async (input, ctx) => {
+      const result = inventoryRepo.applyStocktake(ctx.db, {
+        entries: input.entries,
+        note: input.note,
+        actorUsername: ctx.session?.username ?? "owner",
+      });
+      recordAuditSafe(ctx.db, ctx.session, {
+        action: "STOCK_ADJUSTED",
+        entityType: "product",
+        summary: `Physical stocktake: ${result.adjustedCount} item(s) adjusted, ${result.unchangedCount} unchanged`,
       });
       return result;
     },

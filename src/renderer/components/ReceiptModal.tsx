@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from "react";
 import type { SaleBillDto, SaleReturnDto } from "@shared/ipc/sales";
 import type { ShopSettingsDto } from "@shared/ipc/settings";
+import { formatQty, roundQty } from "@shared/units";
 import { formatTable } from "../../main/domain/money";
+import { useTranslation } from "../i18n";
+import { saveElementAsPdf } from "../printPdf";
 import { Button } from "./Controls";
 import { Stamp } from "./Stamp";
 
@@ -24,10 +27,14 @@ export function ReceiptModal({
   isDraft = false,
   onClose,
 }: ReceiptModalProps): React.JSX.Element | null {
+  const { t } = useTranslation();
   const [mode, setMode] = useState<PrintBillMode>(initialMode);
+  const [savingPdf, setSavingPdf] = useState(false);
+  const [pdfNotice, setPdfNotice] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
 
   useEffect(() => {
     setMode(initialMode);
+    setPdfNotice(null);
   }, [bill, creditNote, initialMode]);
 
   useEffect(() => {
@@ -48,19 +55,35 @@ export function ReceiptModal({
   const isInvoice = mode === "invoice" || isCreditNote;
   const activeBill = bill;
   const taxableAmount = activeBill ? Math.max(0, activeBill.subtotal - activeBill.discount) : 0;
-  const totalUnits = creditNote
-    ? creditNote.items.reduce((acc, item) => acc + item.quantity, 0)
-    : (activeBill?.items.reduce((acc, item) => acc + item.quantity, 0) ?? 0);
+  const totalUnits = roundQty(
+    creditNote
+      ? creditNote.items.reduce((acc, item) => acc + item.quantity, 0)
+      : (activeBill?.items.reduce((acc, item) => acc + item.quantity, 0) ?? 0),
+  );
+  const showBillPaymentQr = Boolean(
+    activeBill &&
+      settings.paymentQrDataUrl &&
+      (activeBill.paymentMethod === "QR" ||
+        activeBill.paymentMethod === "CREDIT" ||
+        isDraft ||
+        (activeBill.paymentMethod === "SPLIT" && (activeBill.qrAmount ?? 0) > 0)),
+  );
 
-  const handlePrint = () => {
+  const buildDocumentMeta = () => {
     const docId = creditNote ? creditNote.returnNo : activeBill!.billNo;
     const bodyClass = isInvoice ? "printing-invoice" : "printing-receipt";
-    const prevTitle = document.title;
-    document.title = creditNote
+    const documentTitle = creditNote
       ? `CreditNote-${docId}`
       : isInvoice
         ? `Invoice-${docId}`
         : `Receipt-${docId}`;
+    return { bodyClass, documentTitle, defaultFilename: `${documentTitle}.pdf` };
+  };
+
+  const handlePrint = () => {
+    const { bodyClass, documentTitle } = buildDocumentMeta();
+    const prevTitle = document.title;
+    document.title = documentTitle;
     document.body.classList.add(bodyClass);
 
     let cleaned = false;
@@ -75,6 +98,31 @@ export function ReceiptModal({
     window.addEventListener("afterprint", cleanup);
     window.print();
     setTimeout(cleanup, 400);
+  };
+
+  const handleSavePdf = async () => {
+    if (savingPdf) return;
+    setSavingPdf(true);
+    setPdfNotice(null);
+    const { bodyClass, documentTitle, defaultFilename } = buildDocumentMeta();
+    try {
+      const res = await saveElementAsPdf({
+        bodyClass,
+        documentTitle,
+        defaultFilename,
+        pageSize: "A4",
+      });
+      if (!res.canceled && res.filePath) {
+        setPdfNotice({ tone: "ok", text: t("pdf.savedToast", { path: res.filePath }) });
+      }
+    } catch (err) {
+      setPdfNotice({
+        tone: "err",
+        text: err instanceof Error ? err.message : t("pdf.exportFailed"),
+      });
+    } finally {
+      setSavingPdf(false);
+    }
   };
 
   if (creditNote) {
@@ -143,28 +191,28 @@ export function ReceiptModal({
               )}
               {settings.panVatNo && (
                 <div style={{ fontSize: "var(--text-xs)", fontFamily: "var(--font-mono)" }}>
-                  PAN / VAT No.: <strong>{settings.panVatNo}</strong>
+                  {t("receipt.panVatColon")} <strong>{settings.panVatNo}</strong>
                 </div>
               )}
             </div>
             <div style={{ textAlign: "right", display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "var(--space-2)" }}>
               <div style={{ fontFamily: "var(--font-display)", fontSize: "var(--text-xl)", fontWeight: 700 }}>
-                CREDIT NOTE / RETURN
+                {t("receipt.creditNoteBanner")}
               </div>
               <div style={{ fontSize: "var(--text-xs)", fontFamily: "var(--font-mono)" }}>
-                <div>Return No.: <strong>{creditNote.returnNo}</strong></div>
-                <div>Original Bill: <strong>{creditNote.billNo}</strong></div>
-                <div>Returned At: <strong>{creditNote.returnedAt}</strong></div>
+                <div>{t("receipt.returnNo")} <strong>{creditNote.returnNo}</strong></div>
+                <div>{t("receipt.originalBill")} <strong>{creditNote.billNo}</strong></div>
+                <div>{t("receipt.returnedAt")} <strong>{creditNote.returnedAt}</strong></div>
               </div>
               <Stamp kind="neutral">{creditNote.refundMethod.replace("_", " ")}</Stamp>
             </div>
           </div>
 
           <div style={{ fontSize: "var(--text-sm)" }}>
-            <strong>Total Units Returned:</strong> {totalUnits}
+            <strong>{t("receipt.totalUnitsReturned")}</strong> {formatQty(totalUnits)}
             {creditNote.reason && (
               <div style={{ color: "var(--ink-soft)", marginTop: "4px" }}>
-                Reason: {creditNote.reason}
+                {t("receipt.reasonLabel")} {creditNote.reason}
               </div>
             )}
           </div>
@@ -172,19 +220,25 @@ export function ReceiptModal({
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-sm)", border: "var(--border-thin) solid var(--ink)" }}>
             <thead>
               <tr style={{ background: "var(--paper)", borderBottom: "var(--border-thin) solid var(--ink)" }}>
-                <th style={{ textAlign: "left", padding: "var(--space-2) var(--space-3)" }}>Item</th>
-                <th style={{ textAlign: "right", padding: "var(--space-2) var(--space-3)" }}>Qty</th>
-                <th style={{ textAlign: "right", padding: "var(--space-2) var(--space-3)" }}>Rate (Rs.)</th>
-                <th style={{ textAlign: "right", padding: "var(--space-2) var(--space-3)" }}>Refund (Rs.)</th>
+                <th style={{ textAlign: "left", padding: "var(--space-2) var(--space-3)" }}>{t("receipt.item")}</th>
+                <th style={{ textAlign: "right", padding: "var(--space-2) var(--space-3)" }}>{t("receipt.qty")}</th>
+                <th style={{ textAlign: "right", padding: "var(--space-2) var(--space-3)" }}>{t("receipt.rateRs")}</th>
+                <th style={{ textAlign: "right", padding: "var(--space-2) var(--space-3)" }}>{t("receipt.refundRs")}</th>
               </tr>
             </thead>
             <tbody>
               {creditNote.items.map((it, idx) => (
                 <tr key={`${it.productId}-${idx}`} style={{ borderBottom: "var(--border-thin) solid var(--rule)" }}>
                   <td style={{ padding: "var(--space-2) var(--space-3)" }}>{it.productName}</td>
-                  <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", padding: "var(--space-2) var(--space-3)" }}>{it.quantity}</td>
-                  <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", padding: "var(--space-2) var(--space-3)" }}>{formatTable(it.unitPrice)}</td>
-                  <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", fontWeight: 600, padding: "var(--space-2) var(--space-3)" }}>{formatTable(it.lineTotal)}</td>
+                  <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", padding: "var(--space-2) var(--space-3)" }}>
+                    {formatQty(it.quantity)}
+                  </td>
+                  <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", padding: "var(--space-2) var(--space-3)" }}>
+                    {formatTable(it.unitPrice)}
+                  </td>
+                  <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", fontWeight: 600, padding: "var(--space-2) var(--space-3)" }}>
+                    {formatTable(it.lineTotal)}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -192,16 +246,36 @@ export function ReceiptModal({
 
           <div style={{ display: "flex", justifyContent: "flex-end" }}>
             <div style={{ border: "var(--border-thin) solid var(--ink)", background: "var(--paper)", padding: "var(--space-3) var(--space-5)", fontFamily: "var(--font-mono)", fontWeight: 700, fontSize: "var(--text-lg)" }}>
-              TOTAL REFUND: Rs. {formatTable(creditNote.totalRefund)}
+              {t("receipt.totalRefundBanner", { amount: formatTable(creditNote.totalRefund) })}
             </div>
           </div>
 
+          {pdfNotice && (
+            <div
+              className="no-print"
+              role={pdfNotice.tone === "err" ? "alert" : "status"}
+              style={{
+                fontSize: "var(--text-xs)",
+                fontFamily: "var(--font-mono)",
+                color: pdfNotice.tone === "err" ? "var(--red)" : "var(--green)",
+                border: `var(--border-thin) solid ${pdfNotice.tone === "err" ? "var(--red)" : "var(--green)"}`,
+                background: "var(--paper)",
+                padding: "var(--space-2) var(--space-3)",
+              }}
+            >
+              {pdfNotice.text}
+            </div>
+          )}
+
           <div className="no-print" style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-2)" }}>
             <Button type="button" variant="secondary" onClick={onClose}>
-              Close
+              {t("common.close")}
+            </Button>
+            <Button type="button" variant="secondary" disabled={savingPdf} onClick={() => void handleSavePdf()}>
+              {savingPdf ? t("pdf.saving") : t("pdf.saveBtn")}
             </Button>
             <Button type="button" variant="primary" onClick={handlePrint}>
-              Print / Save PDF
+              {t("receipt.printSavePdf")}
             </Button>
           </div>
         </div>
@@ -266,7 +340,7 @@ export function ReceiptModal({
               onClick={() => setMode("invoice")}
               style={{ minHeight: "32px", padding: "0 var(--space-3)", fontSize: "var(--text-xs)" }}
             >
-              PDF Invoice (A4)
+              {t("receipt.pdfInvoiceTab")}
             </Button>
             <Button
               type="button"
@@ -274,11 +348,11 @@ export function ReceiptModal({
               onClick={() => setMode("receipt")}
               style={{ minHeight: "32px", padding: "0 var(--space-3)", fontSize: "var(--text-xs)" }}
             >
-              Thermal Receipt (80mm)
+              {t("receipt.thermalReceiptTab")}
             </Button>
           </div>
           <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-            {isDraft ? "Unsaved current transaction preview" : "Saved transaction"}
+            {isDraft ? t("receipt.unsavedPreview") : t("receipt.savedTxn")}
           </span>
         </div>
 
@@ -316,7 +390,7 @@ export function ReceiptModal({
                 )}
                 {settings.phone && (
                   <div style={{ fontSize: "var(--text-sm)", color: "var(--ink-soft)" }}>
-                    Tel: {settings.phone}
+                    {t("receipt.telPrefix")} {settings.phone}
                   </div>
                 )}
                 {settings.panVatNo && (
@@ -328,7 +402,7 @@ export function ReceiptModal({
                       marginTop: "2px",
                     }}
                   >
-                    PAN / VAT No.: <strong>{settings.panVatNo}</strong>
+                    {t("receipt.panVatColon")} <strong>{settings.panVatNo}</strong>
                   </div>
                 )}
               </div>
@@ -351,18 +425,22 @@ export function ReceiptModal({
                     textTransform: "uppercase",
                   }}
                 >
-                  {isDraft ? "PROFORMA INVOICE" : "TAX INVOICE"}
+                  {isDraft ? t("receipt.proformaInvoice") : t("receipt.taxInvoice")}
                 </div>
                 <div style={{ fontSize: "var(--text-xs)", fontFamily: "var(--font-mono)" }}>
                   <div>
-                    Invoice No.: <strong>{bill.billNo}</strong>
+                    {t("receipt.invoiceNoColon")} <strong>{activeBill.billNo}</strong>
                   </div>
                   <div>
-                    Date &amp; Time: <strong>{bill.soldAt}</strong>
+                    {t("receipt.dateTimeColon")} <strong>{activeBill.soldAt}</strong>
                   </div>
                 </div>
-                <Stamp kind={isDraft ? "neutral" : bill.paymentMethod === "CREDIT" ? "due" : "paid"}>
-                  {isDraft ? "CURRENT TXN" : bill.paymentMethod === "CREDIT" ? "DUE" : "PAID"}
+                <Stamp kind={isDraft ? "neutral" : activeBill.paymentMethod === "CREDIT" ? "due" : "paid"}>
+                  {isDraft
+                    ? t("receipt.stampCurrentTxn")
+                    : activeBill.paymentMethod === "CREDIT"
+                      ? t("receipt.stampDue")
+                      : t("receipt.stampPaid")}
                 </Stamp>
               </div>
             </div>
@@ -390,11 +468,16 @@ export function ReceiptModal({
                     marginBottom: "4px",
                   }}
                 >
-                  Bill To
+                  {t("receipt.billTo")}
                 </div>
-                <div style={{ fontWeight: 700 }}>{bill.customerName ?? "Walk-in Customer"}</div>
+                <div style={{ fontWeight: 700 }}>
+                  {activeBill.customerName ?? t("receipt.walkInCustomer")}
+                </div>
                 <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)", marginTop: "2px" }}>
-                  Counter sale · {bill.items.length} line item(s), {totalUnits} total unit(s)
+                  {t("receipt.counterSummary", {
+                    items: activeBill.items.length,
+                    units: formatQty(totalUnits),
+                  })}
                 </div>
               </div>
               <div
@@ -409,16 +492,20 @@ export function ReceiptModal({
                 }}
               >
                 <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span style={{ color: "var(--ink-soft)" }}>PAYMENT:</span>
-                  <strong>{bill.paymentMethod}</strong>
+                  <span style={{ color: "var(--ink-soft)" }}>{t("receipt.paymentMeta")}</span>
+                  <strong>{activeBill.paymentMethod}</strong>
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span style={{ color: "var(--ink-soft)" }}>TAX APPLIED:</span>
-                  <strong>{bill.taxAmount > 0 ? `VAT ${bill.taxRate}%` : "No VAT"}</strong>
+                  <span style={{ color: "var(--ink-soft)" }}>{t("receipt.taxAppliedMeta")}</span>
+                  <strong>
+                    {activeBill.taxAmount > 0
+                      ? t("receipt.vatPercent", { rate: activeBill.taxRate })
+                      : t("receipt.noVat")}
+                  </strong>
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span style={{ color: "var(--ink-soft)" }}>CURRENCY:</span>
-                  <strong>NPR (Rs.)</strong>
+                  <span style={{ color: "var(--ink-soft)" }}>{t("receipt.currencyMeta")}</span>
+                  <strong>{t("receipt.currencyValue")}</strong>
                 </div>
               </div>
             </div>
@@ -458,7 +545,7 @@ export function ReceiptModal({
                       textTransform: "uppercase",
                     }}
                   >
-                    Item Description
+                    {t("receipt.colItemDesc")}
                   </th>
                   <th
                     style={{
@@ -468,7 +555,7 @@ export function ReceiptModal({
                       textTransform: "uppercase",
                     }}
                   >
-                    Qty
+                    {t("receipt.qty")}
                   </th>
                   <th
                     style={{
@@ -478,7 +565,7 @@ export function ReceiptModal({
                       textTransform: "uppercase",
                     }}
                   >
-                    Unit Rate (Rs.)
+                    {t("receipt.colUnitRateRs")}
                   </th>
                   <th
                     style={{
@@ -488,12 +575,12 @@ export function ReceiptModal({
                       textTransform: "uppercase",
                     }}
                   >
-                    Amount (Rs.)
+                    {t("receipt.colAmountRs")}
                   </th>
                 </tr>
               </thead>
               <tbody>
-                {bill.items.map((it, idx) => (
+                {activeBill.items.map((it, idx) => (
                   <tr
                     key={`${it.productId}-${idx}`}
                     style={{ borderBottom: "var(--border-thin) solid var(--rule)" }}
@@ -517,7 +604,7 @@ export function ReceiptModal({
                         padding: "var(--space-2) var(--space-3)",
                       }}
                     >
-                      {it.quantity}
+                      {formatQty(it.quantity)}
                     </td>
                     <td
                       style={{
@@ -562,11 +649,44 @@ export function ReceiptModal({
                     fontWeight: 600,
                   }}
                 >
-                  Terms &amp; Notes
+                  {t("receipt.termsNotes")}
                 </div>
                 <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                  {settings.receiptFooter || "Thank you for your business."}
+                  {settings.receiptFooter || t("receipt.defaultFooter")}
                 </div>
+                {showBillPaymentQr && settings.paymentQrDataUrl && (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "var(--space-3)",
+                      marginTop: "var(--space-2)",
+                      padding: "var(--space-2) var(--space-3)",
+                      border: "var(--border-thin) solid var(--ink)",
+                      background: "#fff",
+                      alignSelf: "flex-start",
+                    }}
+                  >
+                    <img
+                      src={settings.paymentQrDataUrl}
+                      alt={settings.paymentQrLabel || t("set.paymentQrAlt")}
+                      style={{ width: "84px", height: "84px", objectFit: "contain" }}
+                    />
+                    <div style={{ fontSize: "var(--text-xs)", color: "#111" }}>
+                      <div style={{ fontWeight: 700, textTransform: "uppercase" }}>
+                        {t("receipt.scanToPay")}
+                      </div>
+                      {settings.paymentQrLabel && (
+                        <div style={{ marginTop: "2px" }}>{settings.paymentQrLabel}</div>
+                      )}
+                      {activeBill.paymentMethod === "SPLIT" && (activeBill.qrAmount ?? 0) > 0 && (
+                        <div style={{ marginTop: "2px", fontFamily: "var(--font-mono)" }}>
+                          {t("receipt.qrDue", { amount: formatTable(activeBill.qrAmount ?? 0) })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div
@@ -582,24 +702,24 @@ export function ReceiptModal({
                 }}
               >
                 <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span>Subtotal</span>
-                  <span>{formatTable(bill.subtotal)}</span>
+                  <span>{t("receipt.subtotal")}</span>
+                  <span>{formatTable(activeBill.subtotal)}</span>
                 </div>
-                {bill.discount > 0 && (
+                {activeBill.discount > 0 && (
                   <div style={{ display: "flex", justifyContent: "space-between", color: "var(--green)" }}>
-                    <span>Discount</span>
-                    <span>-{formatTable(bill.discount)}</span>
+                    <span>{t("receipt.discount")}</span>
+                    <span>-{formatTable(activeBill.discount)}</span>
                   </div>
                 )}
-                {bill.taxAmount > 0 && (
+                {activeBill.taxAmount > 0 && (
                   <>
                     <div style={{ display: "flex", justifyContent: "space-between" }}>
-                      <span>Taxable Amount</span>
+                      <span>{t("receipt.taxableAmount")}</span>
                       <span>{formatTable(taxableAmount)}</span>
                     </div>
                     <div style={{ display: "flex", justifyContent: "space-between" }}>
-                      <span>VAT ({bill.taxRate}%)</span>
-                      <span>{formatTable(bill.taxAmount)}</span>
+                      <span>{t("receipt.vatLabel", { rate: activeBill.taxRate })}</span>
+                      <span>{formatTable(activeBill.taxAmount)}</span>
                     </div>
                   </>
                 )}
@@ -614,8 +734,8 @@ export function ReceiptModal({
                     fontWeight: 700,
                   }}
                 >
-                  <span>GRAND TOTAL</span>
-                  <span>Rs. {formatTable(bill.total)}</span>
+                  <span>{t("receipt.grandTotal")}</span>
+                  <span>Rs. {formatTable(activeBill.total)}</span>
                 </div>
               </div>
             </div>
@@ -633,7 +753,7 @@ export function ReceiptModal({
               }}
             >
               <div style={{ borderTop: "var(--border-thin) solid var(--ink)", paddingTop: "6px" }}>
-                Customer Signature
+                {t("receipt.customerSignature")}
               </div>
               <div
                 style={{
@@ -642,7 +762,7 @@ export function ReceiptModal({
                   textAlign: "right",
                 }}
               >
-                Authorized Signatory ({settings.shopName})
+                {t("receipt.authorizedSignatory", { shopName: settings.shopName })}
               </div>
             </div>
           </>
@@ -672,7 +792,7 @@ export function ReceiptModal({
               )}
               {settings.phone && (
                 <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                  Tel: {settings.phone}
+                  {t("receipt.telPrefix")} {settings.phone}
                 </div>
               )}
               {settings.panVatNo && (
@@ -684,7 +804,7 @@ export function ReceiptModal({
                     marginTop: "2px",
                   }}
                 >
-                  PAN/VAT: {settings.panVatNo}
+                  {t("receipt.panVatShort")} {settings.panVatNo}
                 </div>
               )}
             </div>
@@ -701,20 +821,25 @@ export function ReceiptModal({
             >
               <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                 <div>
-                  <strong>Bill:</strong> {bill.billNo}
+                  <strong>{t("receipt.billColon")}</strong> {activeBill.billNo}
                 </div>
                 <div>
-                  <strong>Date:</strong> {bill.soldAt}
+                  <strong>{t("receipt.dateColon")}</strong> {activeBill.soldAt}
                 </div>
                 <div>
-                  <strong>Customer:</strong> {bill.customerName ?? "Walk-in"}
+                  <strong>{t("receipt.customerColon")}</strong>{" "}
+                  {activeBill.customerName ?? t("sales.walkInShort")}
                 </div>
                 <div>
-                  <strong>Pay:</strong> {bill.paymentMethod}
+                  <strong>{t("receipt.payColon")}</strong> {activeBill.paymentMethod}
                 </div>
               </div>
-              <Stamp kind={isDraft ? "neutral" : bill.paymentMethod === "CREDIT" ? "due" : "paid"}>
-                {isDraft ? "DRAFT" : bill.paymentMethod === "CREDIT" ? "DUE" : "PAID"}
+              <Stamp kind={isDraft ? "neutral" : activeBill.paymentMethod === "CREDIT" ? "due" : "paid"}>
+                {isDraft
+                  ? t("receipt.stampDraft")
+                  : activeBill.paymentMethod === "CREDIT"
+                    ? t("receipt.stampDue")
+                    : t("receipt.stampPaid")}
               </Stamp>
             </div>
 
@@ -730,18 +855,18 @@ export function ReceiptModal({
             >
               <thead>
                 <tr style={{ borderBottom: "var(--border-thin) dashed var(--rule)" }}>
-                  <th style={{ textAlign: "left", padding: "6px 0" }}>Item</th>
-                  <th style={{ textAlign: "right", padding: "6px 4px" }}>Qty</th>
-                  <th style={{ textAlign: "right", padding: "6px 4px" }}>Rate</th>
-                  <th style={{ textAlign: "right", padding: "6px 0" }}>Amt</th>
+                  <th style={{ textAlign: "left", padding: "6px 0" }}>{t("receipt.item")}</th>
+                  <th style={{ textAlign: "right", padding: "6px 4px" }}>{t("receipt.qty")}</th>
+                  <th style={{ textAlign: "right", padding: "6px 4px" }}>{t("receipt.rateShort")}</th>
+                  <th style={{ textAlign: "right", padding: "6px 0" }}>{t("receipt.amtShort")}</th>
                 </tr>
               </thead>
               <tbody>
-                {bill.items.map((it, idx) => (
+                {activeBill.items.map((it, idx) => (
                   <tr key={`${it.productId}-${idx}`} style={{ borderBottom: "1px dotted var(--rule)" }}>
                     <td style={{ padding: "5px 4px 5px 0" }}>{it.productName}</td>
                     <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", padding: "5px 4px" }}>
-                      {it.quantity}
+                      {formatQty(it.quantity)}
                     </td>
                     <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", padding: "5px 4px" }}>
                       {formatTable(it.unitPrice)}
@@ -765,19 +890,19 @@ export function ReceiptModal({
               }}
             >
               <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span>Subtotal</span>
-                <span>{formatTable(bill.subtotal)}</span>
+                <span>{t("receipt.subtotal")}</span>
+                <span>{formatTable(activeBill.subtotal)}</span>
               </div>
-              {bill.discount > 0 && (
+              {activeBill.discount > 0 && (
                 <div style={{ display: "flex", justifyContent: "space-between", color: "var(--green)" }}>
-                  <span>Discount</span>
-                  <span>-{formatTable(bill.discount)}</span>
+                  <span>{t("receipt.discount")}</span>
+                  <span>-{formatTable(activeBill.discount)}</span>
                 </div>
               )}
-              {bill.taxAmount > 0 && (
+              {activeBill.taxAmount > 0 && (
                 <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span>VAT ({bill.taxRate}%)</span>
-                  <span>{formatTable(bill.taxAmount)}</span>
+                  <span>{t("receipt.vatLabel", { rate: activeBill.taxRate })}</span>
+                  <span>{formatTable(activeBill.taxAmount)}</span>
                 </div>
               )}
               <div
@@ -791,10 +916,41 @@ export function ReceiptModal({
                   fontWeight: 700,
                 }}
               >
-                <span>TOTAL (Rs.)</span>
-                <span>{formatTable(bill.total)}</span>
+                <span>{t("receipt.totalRs")}</span>
+                <span>{formatTable(activeBill.total)}</span>
               </div>
             </div>
+
+            {/* Payment QR on 80mm receipt */}
+            {showBillPaymentQr && settings.paymentQrDataUrl && (
+              <div
+                style={{
+                  textAlign: "center",
+                  paddingTop: "var(--space-2)",
+                  borderTop: "var(--border-thin) dashed var(--rule)",
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  gap: "4px",
+                }}
+              >
+                <div style={{ fontSize: "var(--text-xs)", fontWeight: 700, textTransform: "uppercase" }}>
+                  {settings.paymentQrLabel || t("receipt.scanToPay")}
+                </div>
+                <img
+                  src={settings.paymentQrDataUrl}
+                  alt={settings.paymentQrLabel || t("set.paymentQrAlt")}
+                  style={{
+                    width: "112px",
+                    height: "112px",
+                    objectFit: "contain",
+                    background: "#fff",
+                    padding: "4px",
+                    border: "1px solid #000",
+                  }}
+                />
+              </div>
+            )}
 
             {/* Footer */}
             {settings.receiptFooter && (
@@ -813,6 +969,23 @@ export function ReceiptModal({
           </>
         )}
 
+        {pdfNotice && (
+          <div
+            className="no-print"
+            role={pdfNotice.tone === "err" ? "alert" : "status"}
+            style={{
+              fontSize: "var(--text-xs)",
+              fontFamily: "var(--font-mono)",
+              color: pdfNotice.tone === "err" ? "var(--red)" : "var(--green)",
+              border: `var(--border-thin) solid ${pdfNotice.tone === "err" ? "var(--red)" : "var(--green)"}`,
+              background: "var(--paper)",
+              padding: "var(--space-2) var(--space-3)",
+            }}
+          >
+            {pdfNotice.text}
+          </div>
+        )}
+
         <div
           className="no-print"
           style={{
@@ -823,10 +996,13 @@ export function ReceiptModal({
           }}
         >
           <Button type="button" variant="secondary" onClick={onClose}>
-            Close
+            {t("common.close")}
+          </Button>
+          <Button type="button" variant="secondary" disabled={savingPdf} onClick={() => void handleSavePdf()}>
+            {savingPdf ? t("pdf.saving") : t("pdf.saveBtn")}
           </Button>
           <Button type="button" variant="primary" onClick={handlePrint}>
-            {isInvoice ? "Print / Save PDF" : "Print receipt"}
+            {isInvoice ? t("receipt.printSavePdf") : t("receipt.printReceipt")}
           </Button>
         </div>
       </div>

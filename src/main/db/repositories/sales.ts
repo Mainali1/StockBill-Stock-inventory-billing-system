@@ -11,10 +11,11 @@ import type {
   SalesCreateReturnInput,
   SalesSaveInput,
 } from "@shared/ipc/sales";
+import { isFractionalUnit, isValidUnitQty, lineAmount, roundQty } from "@shared/units";
 import { addDays, hourOf, isValidDateTime } from "../../domain/dates";
 import { DomainError } from "../../domain/errors";
 import * as settingsRepo from "./settings";
-import { getById, listForPicker } from "./products";
+import { getById, listForPicker, type ProductRecord } from "./products";
 
 export function getPickerData(
   db: BetterSqlite3.Database,
@@ -64,9 +65,10 @@ function getReturnsForBillId(db: BetterSqlite3.Database, billId: number): SaleRe
     `SELECT
        ri.product_id AS productId,
        p.name AS productName,
+       COALESCE(p.unit, 'pcs') AS unit,
        ri.quantity,
        ri.unit_price AS unitPrice,
-       (ri.quantity * ri.unit_price) AS lineTotal
+       CAST(ROUND(ri.quantity * ri.unit_price) AS INTEGER) AS lineTotal
      FROM sale_return_items ri
      JOIN products p ON p.id = ri.product_id
      WHERE ri.return_id = ?
@@ -130,9 +132,10 @@ export function getBillByNo(db: BetterSqlite3.Database, billNo: string): SaleBil
       `SELECT
          bi.product_id AS productId,
          p.name AS productName,
+         COALESCE(p.unit, 'pcs') AS unit,
          bi.quantity,
          bi.unit_price AS unitPrice,
-         (bi.quantity * bi.unit_price) AS lineTotal
+         CAST(ROUND(bi.quantity * bi.unit_price) AS INTEGER) AS lineTotal
        FROM sale_bill_items bi
        JOIN products p ON p.id = bi.product_id
        WHERE bi.bill_id = ?
@@ -163,6 +166,7 @@ export function getDaySales(db: BetterSqlite3.Database, date: string): DaySalesD
         id: number;
         product_id: number;
         product_name: string;
+        unit: string | null;
         quantity: number;
         unit_price: number;
         unit_cost: number;
@@ -170,7 +174,7 @@ export function getDaySales(db: BetterSqlite3.Database, date: string): DaySalesD
         bill_no: string | null;
       }
     >(
-      `SELECT s.id, s.product_id, p.name as product_name, s.quantity, s.unit_price, s.unit_cost, s.sold_at, s.bill_no
+      `SELECT s.id, s.product_id, p.name as product_name, p.unit, s.quantity, s.unit_price, s.unit_cost, s.sold_at, s.bill_no
        FROM sales s
        JOIN products p ON s.product_id = p.id
        WHERE s.sold_at >= ? AND s.sold_at < ?
@@ -204,8 +208,8 @@ export function getDaySales(db: BetterSqlite3.Database, date: string): DaySalesD
   const saleRows: SaleRowDto[] = [];
 
   for (const r of rows) {
-    const lineTotal = r.quantity * r.unit_price;
-    const lineCost = r.quantity * r.unit_cost;
+    const lineTotal = lineAmount(r.quantity, r.unit_price);
+    const lineCost = lineAmount(r.quantity, r.unit_cost);
     const lineProfit = lineTotal - lineCost;
 
     total += lineTotal;
@@ -222,6 +226,7 @@ export function getDaySales(db: BetterSqlite3.Database, date: string): DaySalesD
       soldAt: r.sold_at,
       productId: r.product_id,
       productName: r.product_name,
+      unit: r.unit ?? "pcs",
       quantity: r.quantity,
       unitPrice: r.unit_price,
       unitCost: r.unit_cost,
@@ -273,8 +278,8 @@ export function saveSale(db: BetterSqlite3.Database, input: SalesSaveInput): Day
   }
 
   for (const line of input.lines) {
-    if (!Number.isInteger(line.quantity) || line.quantity < 1) {
-      throw new DomainError("VALIDATION", "Enter a whole number of 1 or more.");
+    if (typeof line.quantity !== "number" || !Number.isFinite(line.quantity) || line.quantity <= 0) {
+      throw new DomainError("VALIDATION", "Enter a quantity greater than 0.");
     }
     if (!Number.isInteger(line.unitPrice) || line.unitPrice < 0) {
       throw new DomainError("VALIDATION", "Enter an amount of 0 or more, with at most 2 decimals.");
@@ -294,23 +299,40 @@ export function saveSale(db: BetterSqlite3.Database, input: SalesSaveInput): Day
     }
   }
 
+  const productCache = new Map<number, ProductRecord>();
   const requiredStockMap = new Map<number, number>();
   for (const line of input.lines) {
-    requiredStockMap.set(line.productId, (requiredStockMap.get(line.productId) ?? 0) + line.quantity);
+    let product = productCache.get(line.productId);
+    if (!product) {
+      const fetched = getById(db, line.productId);
+      if (!fetched || fetched.archived === 1) {
+        throw new DomainError("NOT_FOUND", "Product not found.");
+      }
+      product = fetched;
+      productCache.set(line.productId, product);
+    }
+    if (!isValidUnitQty(line.quantity, product.unit, { positive: true })) {
+      throw new DomainError(
+        "VALIDATION",
+        isFractionalUnit(product.unit)
+          ? "Enter a quantity greater than 0 (up to 3 decimals)."
+          : "Enter a whole number of 1 or more.",
+      );
+    }
+    requiredStockMap.set(
+      line.productId,
+      roundQty((requiredStockMap.get(line.productId) ?? 0) + line.quantity),
+    );
   }
 
   let subtotal = 0;
   for (const line of input.lines) {
-    const product = getById(db, line.productId);
-    if (!product || product.archived === 1) {
-      throw new DomainError("NOT_FOUND", "Product not found.");
-    }
-
+    const product = productCache.get(line.productId)!;
     const needed = requiredStockMap.get(line.productId) ?? 0;
-    if (needed > product.quantity) {
+    if (needed > product.quantity + 1e-9) {
       throw new DomainError("RULE", `Only ${product.quantity} of ${product.name} in stock.`);
     }
-    subtotal += line.quantity * line.unitPrice;
+    subtotal += lineAmount(line.quantity, line.unitPrice);
   }
 
   const discount = Math.max(0, Math.min(subtotal, Math.round(input.discount ?? 0)));
@@ -413,17 +435,18 @@ export function saveSale(db: BetterSqlite3.Database, input: SalesSaveInput): Day
     );
 
     const updateStockStmt = db.prepare<[number, number]>(
-      "UPDATE products SET quantity = quantity - ? WHERE id = ?",
+      "UPDATE products SET quantity = ROUND(MAX(0, quantity - ?), 3) WHERE id = ?",
     );
 
     for (const line of input.lines) {
-      const product = getById(db, line.productId)!;
-      insertBillItemStmt.run(billId, line.productId, line.quantity, line.unitPrice, product.cost);
-      insertStmt.run(line.productId, line.quantity, line.unitPrice, product.cost, input.soldAt, billNo);
+      const product = productCache.get(line.productId)!;
+      const qty = roundQty(line.quantity);
+      insertBillItemStmt.run(billId, line.productId, qty, line.unitPrice, product.cost);
+      insertStmt.run(line.productId, qty, line.unitPrice, product.cost, input.soldAt, billNo);
     }
 
     for (const [prodId, qty] of requiredStockMap.entries()) {
-      updateStockStmt.run(qty, prodId);
+      updateStockStmt.run(roundQty(qty), prodId);
     }
   });
 
@@ -451,15 +474,16 @@ export function createSaleReturn(
     );
   }
 
-  const billedQtyByProduct = new Map<number, { quantity: number; unitPrice: number }>();
+  const billedQtyByProduct = new Map<number, { quantity: number; unitPrice: number; unit?: string }>();
   for (const item of bill.items) {
     const existing = billedQtyByProduct.get(item.productId);
     if (existing) {
-      existing.quantity += item.quantity;
+      existing.quantity = roundQty(existing.quantity + item.quantity);
     } else {
       billedQtyByProduct.set(item.productId, {
         quantity: item.quantity,
         unitPrice: item.unitPrice,
+        unit: item.unit,
       });
     }
   }
@@ -469,17 +493,29 @@ export function createSaleReturn(
     for (const item of ret.items) {
       alreadyReturnedMap.set(
         item.productId,
-        (alreadyReturnedMap.get(item.productId) ?? 0) + item.quantity,
+        roundQty((alreadyReturnedMap.get(item.productId) ?? 0) + item.quantity),
       );
     }
   }
 
   const consolidatedRequest = new Map<number, number>();
   for (const req of input.items) {
-    if (!Number.isInteger(req.quantity) || req.quantity < 1) {
-      throw new DomainError("VALIDATION", "Return quantity must be 1 or more.");
+    const billed = billedQtyByProduct.get(req.productId);
+    if (!billed) {
+      throw new DomainError("RULE", "Returned item is not present on this bill.");
     }
-    consolidatedRequest.set(req.productId, (consolidatedRequest.get(req.productId) ?? 0) + req.quantity);
+    if (!isValidUnitQty(req.quantity, billed.unit, { positive: true })) {
+      throw new DomainError(
+        "VALIDATION",
+        isFractionalUnit(billed.unit)
+          ? "Return quantity must be greater than 0 (up to 3 decimals)."
+          : "Return quantity must be 1 or more.",
+      );
+    }
+    consolidatedRequest.set(
+      req.productId,
+      roundQty((consolidatedRequest.get(req.productId) ?? 0) + req.quantity),
+    );
   }
 
   let totalRefund = 0;
@@ -489,15 +525,15 @@ export function createSaleReturn(
     if (!billed) {
       throw new DomainError("RULE", "Returned item is not present on this bill.");
     }
-    const maxReturnable = billed.quantity - (alreadyReturnedMap.get(productId) ?? 0);
-    if (reqQty > maxReturnable) {
+    const maxReturnable = roundQty(billed.quantity - (alreadyReturnedMap.get(productId) ?? 0));
+    if (reqQty > maxReturnable + 1e-9) {
       throw new DomainError(
         "RULE",
         `Cannot return ${reqQty} unit(s); only ${Math.max(0, maxReturnable)} unit(s) remaining on ${bill.billNo}.`,
       );
     }
-    totalRefund += reqQty * billed.unitPrice;
-    returnLines.push({ productId, quantity: reqQty, unitPrice: billed.unitPrice });
+    totalRefund += lineAmount(reqQty, billed.unitPrice);
+    returnLines.push({ productId, quantity: roundQty(reqQty), unitPrice: billed.unitPrice });
   }
 
   const reason = input.reason?.trim() || null;
@@ -521,7 +557,7 @@ export function createSaleReturn(
        VALUES (?, ?, ?, ?)`,
     );
     const restoreStock = db.prepare<[number, number]>(
-      "UPDATE products SET quantity = quantity + ? WHERE id = ?",
+      "UPDATE products SET quantity = ROUND(quantity + ?, 3) WHERE id = ?",
     );
 
     for (const rl of returnLines) {
@@ -546,8 +582,8 @@ export function updateSale(
   if (!isValidDateTime(input.soldAt)) {
     throw new DomainError("VALIDATION", "Enter a valid date and time.");
   }
-  if (!Number.isInteger(input.quantity) || input.quantity < 1) {
-    throw new DomainError("VALIDATION", "Enter a whole number of 1 or more.");
+  if (typeof input.quantity !== "number" || !Number.isFinite(input.quantity) || input.quantity <= 0) {
+    throw new DomainError("VALIDATION", "Enter a quantity greater than 0.");
   }
   if (!Number.isInteger(input.unitPrice) || input.unitPrice < 0) {
     throw new DomainError("VALIDATION", "Enter an amount of 0 or more, with at most 2 decimals.");
@@ -568,22 +604,31 @@ export function updateSale(
     throw new DomainError("NOT_FOUND", "Product not found.");
   }
 
-  const delta = existing.quantity - input.quantity;
-  const availableStock = product.quantity + existing.quantity;
+  if (!isValidUnitQty(input.quantity, product.unit, { positive: true })) {
+    throw new DomainError(
+      "VALIDATION",
+      isFractionalUnit(product.unit)
+        ? "Enter a quantity greater than 0 (up to 3 decimals)."
+        : "Enter a whole number of 1 or more.",
+    );
+  }
 
-  if (product.quantity + delta < 0) {
+  const roundedQty = roundQty(input.quantity);
+  const delta = roundQty(existing.quantity - roundedQty);
+  const availableStock = roundQty(product.quantity + existing.quantity);
+
+  if (product.quantity + delta < -1e-9) {
     throw new DomainError("RULE", `Only ${availableStock} of ${product.name} in stock.`);
   }
 
   const runTransaction = db.transaction(() => {
-    db.prepare<[number, number]>("UPDATE products SET quantity = quantity + ? WHERE id = ?").run(
-      delta,
-      product.id,
-    );
+    db.prepare<[number, number]>(
+      "UPDATE products SET quantity = ROUND(MAX(0, quantity + ?), 3) WHERE id = ?",
+    ).run(delta, product.id);
 
     db.prepare<[number, number, string, number]>(
       "UPDATE sales SET quantity = ?, unit_price = ?, sold_at = ? WHERE id = ?",
-    ).run(input.quantity, input.unitPrice, input.soldAt, input.id);
+    ).run(roundedQty, input.unitPrice, input.soldAt, input.id);
   });
 
   runTransaction();
@@ -601,10 +646,9 @@ export function deleteSale(db: BetterSqlite3.Database, id: number): void {
   }
 
   const runTransaction = db.transaction(() => {
-    db.prepare<[number, number]>("UPDATE products SET quantity = quantity + ? WHERE id = ?").run(
-      existing.quantity,
-      existing.product_id,
-    );
+    db.prepare<[number, number]>(
+      "UPDATE products SET quantity = ROUND(quantity + ?, 3) WHERE id = ?",
+    ).run(roundQty(existing.quantity), existing.product_id);
 
     db.prepare<[number]>("DELETE FROM sales WHERE id = ?").run(id);
   });

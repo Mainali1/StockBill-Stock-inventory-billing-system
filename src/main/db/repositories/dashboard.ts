@@ -17,8 +17,8 @@ export function getDashboardData(db: BetterSqlite3.Database, date: string): Dash
   // 1. Sales and profit on that date
   const salesRow = db.prepare<[string, string], { totalSales: number; totalProfit: number }>(`
     SELECT
-      COALESCE(SUM(quantity * unit_price), 0) AS totalSales,
-      COALESCE(SUM(quantity * (unit_price - unit_cost)), 0) AS totalProfit
+      COALESCE(SUM(CAST(ROUND(quantity * unit_price) AS INTEGER)), 0) AS totalSales,
+      COALESCE(SUM(CAST(ROUND(quantity * (unit_price - unit_cost)) AS INTEGER)), 0) AS totalProfit
     FROM sales
     WHERE sold_at >= ? AND sold_at <= ?
   `).get(`${date} 00:00`, `${date} 23:59`);
@@ -43,8 +43,8 @@ export function getDashboardData(db: BetterSqlite3.Database, date: string): Dash
   const weekSalesRows = db.prepare<[string, string], { dayDate: string; daySales: number; dayProfit: number }>(`
     SELECT
       substr(sold_at, 1, 10) AS dayDate,
-      COALESCE(SUM(quantity * unit_price), 0) AS daySales,
-      COALESCE(SUM(quantity * (unit_price - unit_cost)), 0) AS dayProfit
+      COALESCE(SUM(CAST(ROUND(quantity * unit_price) AS INTEGER)), 0) AS daySales,
+      COALESCE(SUM(CAST(ROUND(quantity * (unit_price - unit_cost)) AS INTEGER)), 0) AS dayProfit
     FROM sales
     WHERE sold_at >= ? AND sold_at <= ?
     GROUP BY dayDate

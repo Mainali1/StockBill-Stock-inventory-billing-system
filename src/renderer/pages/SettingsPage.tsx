@@ -42,6 +42,8 @@ export function SettingsPage(): React.JSX.Element {
     panVatNo: "",
     defaultTaxRate: 13,
     receiptFooter: "",
+    paymentQrLabel: "",
+    paymentQrDataUrl: null,
   });
   const [savingSettings, setSavingSettings] = useState(false);
 
@@ -239,12 +241,67 @@ export function SettingsPage(): React.JSX.Element {
     try {
       const saved = await call("settings:save", settings);
       setSettings(saved);
+      window.dispatchEvent(
+        new CustomEvent("stockbill:sync-event", {
+          detail: { revision: Date.now(), domains: ["settings"], channel: "settings:save" },
+        }),
+      );
       success("Shop profile and tax settings saved.");
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Failed to save settings.");
     } finally {
       setSavingSettings(false);
     }
+  };
+
+  const handlePaymentQrFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!/^image\/(png|jpeg|jpg|webp)$/i.test(file.type)) {
+      toastError(t("set.paymentQrInvalid"));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawDataUrl = typeof reader.result === "string" ? reader.result : "";
+      if (!rawDataUrl) {
+        toastError(t("set.paymentQrInvalid"));
+        return;
+      }
+      const applyDataUrl = (url: string) => {
+        if (url.length > 700_000) {
+          toastError(t("set.paymentQrInvalid"));
+          return;
+        }
+        setSettings((s) => ({ ...s, paymentQrDataUrl: url }));
+      };
+      if (typeof Image === "undefined" || typeof document === "undefined") {
+        applyDataUrl(rawDataUrl);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const maxSide = 480;
+        const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+        const targetW = Math.max(1, Math.round(img.width * scale));
+        const targetH = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx2d = canvas.getContext("2d");
+        if (!ctx2d) {
+          applyDataUrl(rawDataUrl);
+          return;
+        }
+        ctx2d.drawImage(img, 0, 0, targetW, targetH);
+        const compressed = canvas.toDataURL("image/png");
+        applyDataUrl(compressed.length <= rawDataUrl.length ? compressed : rawDataUrl);
+      };
+      img.onerror = () => applyDataUrl(rawDataUrl);
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleCreateStaff = async (e: React.FormEvent) => {
@@ -1149,6 +1206,92 @@ export function SettingsPage(): React.JSX.Element {
                     onChange={(e) => setSettings((s) => ({ ...s, receiptFooter: e.target.value }))}
                   />
                 </Field>
+                <div
+                  style={{
+                    borderTop: "var(--border-thin) dashed var(--rule)",
+                    paddingTop: "var(--space-3)",
+                    marginTop: "var(--space-1)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "var(--space-2)",
+                  }}
+                >
+                  <Field label={t("set.paymentQrLabel")}>
+                    <TextInput
+                      placeholder={t("set.paymentQrLabelPlaceholder")}
+                      value={settings.paymentQrLabel ?? ""}
+                      onChange={(e) =>
+                        setSettings((s) => ({ ...s, paymentQrLabel: e.target.value }))
+                      }
+                    />
+                  </Field>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+                    <span
+                      style={{
+                        fontSize: "var(--text-xs)",
+                        textTransform: "uppercase",
+                        letterSpacing: "0.06em",
+                        fontWeight: 600,
+                        color: "var(--ink-soft)",
+                      }}
+                    >
+                      {t("set.paymentQrImage")}
+                    </span>
+                    <span style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                      {t("set.paymentQrHint")}
+                    </span>
+                    <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", flexWrap: "wrap" }}>
+                      <label
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          minHeight: "34px",
+                          padding: "0 var(--space-3)",
+                          border: "var(--border-thin) solid var(--ink)",
+                          background: "var(--paper)",
+                          fontSize: "var(--text-xs)",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        {t("set.paymentQrUpload")}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          onChange={handlePaymentQrFileChange}
+                          style={{ display: "none" }}
+                        />
+                      </label>
+                      {settings.paymentQrDataUrl && (
+                        <>
+                          <img
+                            src={settings.paymentQrDataUrl}
+                            alt={t("set.paymentQrAlt")}
+                            style={{
+                              width: "68px",
+                              height: "68px",
+                              objectFit: "contain",
+                              border: "var(--border-thin) solid var(--ink)",
+                              background: "#fff",
+                              padding: "4px",
+                            }}
+                          />
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            onClick={() =>
+                              setSettings((s) => ({ ...s, paymentQrDataUrl: null }))
+                            }
+                            style={{ minHeight: "34px", fontSize: "var(--text-xs)", color: "var(--red)" }}
+                          >
+                            {t("set.paymentQrRemove")}
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
                 <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "var(--space-2)" }}>
                   <Button type="submit" variant="primary" disabled={savingSettings}>
                     {t("set.saveSettings")}

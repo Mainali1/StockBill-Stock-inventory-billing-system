@@ -1,4 +1,5 @@
 import type { DayBucketDto } from "@shared/ipc/reports";
+import { lineAmount, roundQty } from "@shared/units";
 import { eachDay, hourOf, monthRange, weekRange } from "./dates";
 import { paisaToRupeesString } from "./money";
 import { productStatus } from "./stock";
@@ -42,21 +43,24 @@ export function resolveRange(
  * Sums sales (quantity * unitPrice) across rows in integer paisa.
  */
 export function sumSales(rows: SaleFact[]): number {
-  return rows.reduce((acc, r) => acc + r.quantity * r.unitPrice, 0);
+  return rows.reduce((acc, r) => acc + lineAmount(r.quantity, r.unitPrice), 0);
 }
 
 /**
  * Sums cost of goods (quantity * unitCost) across rows in integer paisa.
  */
 export function sumCost(rows: SaleFact[]): number {
-  return rows.reduce((acc, r) => acc + r.quantity * r.unitCost, 0);
+  return rows.reduce((acc, r) => acc + lineAmount(r.quantity, r.unitCost), 0);
 }
 
 /**
  * Sums gross profit (quantity * (unitPrice - unitCost)) across rows in integer paisa.
  */
 export function sumProfit(rows: SaleFact[]): number {
-  return rows.reduce((acc, r) => acc + r.quantity * (r.unitPrice - r.unitCost), 0);
+  return rows.reduce(
+    (acc, r) => acc + (lineAmount(r.quantity, r.unitPrice) - lineAmount(r.quantity, r.unitCost)),
+    0,
+  );
 }
 
 /**
@@ -78,8 +82,10 @@ export function bucketByDay(
     const dateStr = r.soldAt.slice(0, 10);
     const entry = map.get(dateStr);
     if (entry) {
-      entry.sales += r.quantity * r.unitPrice;
-      entry.profit += r.quantity * (r.unitPrice - r.unitCost);
+      const s = lineAmount(r.quantity, r.unitPrice);
+      const c = lineAmount(r.quantity, r.unitCost);
+      entry.sales += s;
+      entry.profit += s - c;
       entry.count += 1;
     }
   }
@@ -104,7 +110,7 @@ export function bucketByHour(rows: SaleFact[]): number[] {
     const h = hourOf(r.soldAt);
     if (h >= 0 && h < 24) {
       const current = hours[h] ?? 0;
-      hours[h] = current + r.quantity * r.unitPrice;
+      hours[h] = current + lineAmount(r.quantity, r.unitPrice);
     }
   }
   return hours;
@@ -134,9 +140,11 @@ export function topProducts(
       };
       map.set(r.productId, entry);
     }
-    entry.sold += r.quantity;
-    entry.sales += r.quantity * r.unitPrice;
-    entry.profit += r.quantity * (r.unitPrice - r.unitCost);
+    const s = lineAmount(r.quantity, r.unitPrice);
+    const c = lineAmount(r.quantity, r.unitCost);
+    entry.sold = roundQty(entry.sold + r.quantity);
+    entry.sales += s;
+    entry.profit += s - c;
   }
 
   const items = Array.from(map.values());
@@ -156,7 +164,7 @@ export function topProducts(
 export function stockValuation(
   products: { quantity: number; cost: number }[]
 ): number {
-  return products.reduce((acc, p) => acc + p.quantity * p.cost, 0);
+  return products.reduce((acc, p) => acc + lineAmount(p.quantity, p.cost), 0);
 }
 
 function escapeCsvField(val: string | number): string {
@@ -213,9 +221,11 @@ export function buildProfitCsv(
     const d = r.soldAt.slice(0, 10);
     const entry = map.get(d);
     if (entry) {
-      entry.sales += r.quantity * r.unitPrice;
-      entry.cost += r.quantity * r.unitCost;
-      entry.profit += r.quantity * (r.unitPrice - r.unitCost);
+      const s = lineAmount(r.quantity, r.unitPrice);
+      const c = lineAmount(r.quantity, r.unitCost);
+      entry.sales += s;
+      entry.cost += c;
+      entry.profit += s - c;
     }
   }
 
@@ -265,7 +275,7 @@ export function buildStockCsv(products: StockCsvItem[]): string {
       p.quantity,
       p.reorderLevel,
       paisaToRupeesString(p.cost),
-      paisaToRupeesString(p.quantity * p.cost),
+      paisaToRupeesString(lineAmount(p.quantity, p.cost)),
       statusLabel,
     ];
   });

@@ -533,3 +533,100 @@ describe("SAL-3: Day sales totals, hourly buckets and day panel", () => {
     }
   });
 });
+
+describe("SAL-9: Fallback SB-<id> barcode lookup", () => {
+  let db: BetterSqlite3.Database;
+
+  beforeEach(() => {
+    db = openDatabase(":memory:");
+    setDatabase(db);
+    setSession({ userId: 1, username: "admin" });
+    db.prepare("INSERT INTO suppliers (id, name) VALUES (1, 'Supplier A')").run();
+    db.prepare(`
+      INSERT INTO products (id, name, code, category, supplier_id, cost, price, quantity, reorder_level, archived)
+      VALUES (1, 'Basmati Rice 5kg', 'RICE5', 'Grocery', 1, 98000, 115000, 24, 10, 0),
+             (12, 'Unlabelled Dal 1kg', NULL, 'Grocery', 1, 12000, 15000, 10, 5, 0)
+    `).run();
+  });
+
+  it("SAL-9: matches products without custom SKU when scanned by SB-<id> fallback barcode", async () => {
+    const { pickerHandler } = await import("./sales");
+    const res = await pickerHandler(
+      { search: "SB-0012" },
+      { db, session: { userId: 1, username: "admin" } },
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.data.products.some((p) => p.id === 12 && p.name === "Unlabelled Dal 1kg")).toBe(true);
+  });
+});
+
+describe("SAL-12: Fractional quantities for weight/volume items", () => {
+  let db: BetterSqlite3.Database;
+
+  beforeEach(() => {
+    db = openDatabase(":memory:");
+    setDatabase(db);
+    setSession({ userId: 1, username: "admin", role: "owner" });
+    db.prepare("INSERT INTO suppliers (id, name) VALUES (1, 'Supplier A')").run();
+    db.prepare(`
+      INSERT INTO products (id, name, code, category, unit, supplier_id, cost, price, quantity, reorder_level, archived)
+      VALUES (1, 'Bulk Lentils', 'DAL-KG', 'Grocery', 'kg', 1, 14000, 18500, 10.5, 2, 0),
+             (2, 'Soap Pack', 'SOAP', 'Household', 'pcs', 1, 3000, 4000, 10, 2, 0)
+    `).run();
+  });
+
+  it("SAL-12: sells 1.5 kg, computes exact paisa totals, handles 0.25 kg return, and blocks decimal qty on pcs", async () => {
+    const { saveSaleHandler, createSaleReturnHandler } = await import("./sales");
+
+    const badPcs = await saveSaleHandler(
+      {
+        soldAt: "2026-11-05 11:00",
+        lines: [{ productId: 2, quantity: 1.5, unitPrice: 4000 }],
+      },
+      { db, session: { userId: 1, username: "admin", role: "owner" } },
+    );
+    expect(badPcs.ok).toBe(false);
+
+    const saleRes = await saveSaleHandler(
+      {
+        soldAt: "2026-11-05 11:15",
+        lines: [{ productId: 1, quantity: 1.5, unitPrice: 18500 }],
+      },
+      { db, session: { userId: 1, username: "admin", role: "owner" } },
+    );
+    expect(saleRes.ok).toBe(true);
+    if (!saleRes.ok) return;
+
+    // 1.5 * 18500 = 27750; profit = 1.5 * (18500 - 14000) = 6750
+    expect(saleRes.data.total).toBe(27750);
+    expect(saleRes.data.profit).toBe(6750);
+    expect(saleRes.data.rows[0]?.quantity).toBe(1.5);
+    expect(saleRes.data.rows[0]?.unit).toBe("kg");
+
+    const prodAfterSale = db.prepare("SELECT quantity FROM products WHERE id = 1").get() as {
+      quantity: number;
+    };
+    expect(prodAfterSale.quantity).toBe(9);
+
+    const billNo = saleRes.data.bills?.[0]?.billNo ?? "";
+    const retRes = await createSaleReturnHandler(
+      {
+        billNo,
+        returnedAt: "2026-11-05 12:00",
+        refundMethod: "CASH",
+        items: [{ productId: 1, quantity: 0.25 }],
+      },
+      { db, session: { userId: 1, username: "admin", role: "owner" } },
+    );
+    expect(retRes.ok).toBe(true);
+    if (!retRes.ok) return;
+    expect(retRes.data.totalRefund).toBe(4625);
+
+    const prodAfterReturn = db.prepare("SELECT quantity FROM products WHERE id = 1").get() as {
+      quantity: number;
+    };
+    expect(prodAfterReturn.quantity).toBe(9.25);
+  });
+});
+

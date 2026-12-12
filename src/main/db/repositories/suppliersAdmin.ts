@@ -158,7 +158,13 @@ export function deleteSupplier(
     )
     .get(id)?.count ?? 0;
 
-  if (invoicesCount > 0 || productsCount > 0 || linkedProductsCount > 0) {
+  const poCount = db
+    .prepare<[number], { count: number }>(
+      "SELECT COUNT(*) AS count FROM purchase_orders WHERE supplier_id = ?",
+    )
+    .get(id)?.count ?? 0;
+
+  if (invoicesCount > 0 || productsCount > 0 || linkedProductsCount > 0 || poCount > 0) {
     db.prepare("UPDATE suppliers SET archived = 1 WHERE id = ?").run(id);
     return { result: "archived" };
   } else {

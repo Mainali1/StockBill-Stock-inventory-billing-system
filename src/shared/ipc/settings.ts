@@ -7,6 +7,8 @@ export interface ShopSettingsDto {
   panVatNo: string;
   defaultTaxRate: number;
   receiptFooter: string;
+  paymentQrLabel?: string;
+  paymentQrDataUrl?: string | null;
 }
 
 export interface StaffUserDto {
@@ -81,5 +83,9 @@ export interface SettingsChannels {
   "audit:list": {
     in: { limit?: number; entityType?: string; actor?: string } | void;
     out: AuditLogDto[];
+  };
+  "pdf:saveCurrent": {
+    in: { defaultFilename: string; landscape?: boolean; pageSize?: "A4" | "A5" };
+    out: { canceled: boolean; filePath: string | null; webFallback?: boolean };
   };
 }

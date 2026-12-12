@@ -9,6 +9,7 @@ export interface SalePickerProductDto {
   category: string;
   quantity: number;
   price: number;
+  cost?: number;
   unit?: string;
 }
 
@@ -21,6 +22,7 @@ export interface SaleLineInput {
 export interface SaleBillItemDto {
   productId: number;
   productName: string;
+  unit?: string;
   quantity: number;
   unitPrice: number;
   lineTotal: number;
@@ -29,6 +31,7 @@ export interface SaleBillItemDto {
 export interface SaleReturnItemDto {
   productId: number;
   productName: string;
+  unit?: string;
   quantity: number;
   unitPrice: number;
   lineTotal: number;
@@ -71,6 +74,7 @@ export interface SaleRowDto {
   soldAt: string;
   productId: number;
   productName: string;
+  unit?: string;
   quantity: number;
   unitPrice: number;
   unitCost: number;

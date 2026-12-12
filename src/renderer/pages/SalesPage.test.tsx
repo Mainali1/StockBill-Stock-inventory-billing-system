@@ -727,6 +727,179 @@ describe("SalesPage component tests", () => {
       ).toBeGreaterThan(0);
     });
   });
+
+  it("SAL-10: shows Shop Payment QR image on QR checkout when configured", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, "call").mockImplementation(
+      <C extends ChannelName>(channel: C): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "sales:picker") {
+          return Promise.resolve(mockPickerData as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "settings:get") {
+          return Promise.resolve({
+            shopName: "Test Shop",
+            address: "Kathmandu",
+            phone: "9800000000",
+            panVatNo: "",
+            defaultTaxRate: 13,
+            receiptFooter: "Thanks",
+            paymentQrLabel: "eSewa Merchant QR",
+            paymentQrDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      },
+    );
+
+    renderSalesPage();
+    await waitFor(() => {
+      expect(screen.getByText("Basmati Rice 5kg")).toBeInTheDocument();
+    });
+
+    const addBtn = screen.getByText("Basmati Rice 5kg").closest("tr")!.querySelector("button")!;
+    await user.click(addBtn);
+
+    await user.click(screen.getByRole("button", { name: "QR" }));
+    await waitFor(() => {
+      expect(screen.getByText("Scan to pay")).toBeInTheDocument();
+      expect(screen.getByText("eSewa Merchant QR")).toBeInTheDocument();
+    });
+  });
+
+  it("SAL-11: calculates cash change due, supports F8/F9 hotkeys, and warns when selling below cost", async () => {
+    const user = userEvent.setup();
+    const ownerPickerData = {
+      products: [
+        {
+          id: 1,
+          name: "Basmati Rice 5kg",
+          code: "RICE5",
+          category: "Grocery",
+          quantity: 24,
+          price: 115000,
+          cost: 98000,
+        },
+      ],
+      categories: ["Grocery"],
+    };
+
+    const callSpy = vi.spyOn(api, "call").mockImplementation(
+      <C extends ChannelName>(channel: C): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "sales:picker") {
+          return Promise.resolve(ownerPickerData as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "sales:save") {
+          return Promise.resolve({
+            date: "2026-11-03",
+            total: 90000,
+            profit: -8000,
+            count: 1,
+            hourly: new Array(24).fill(0),
+            rows: [],
+            bills: [],
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      },
+    );
+
+    renderSalesPage();
+    await waitFor(() => {
+      expect(screen.getByText("Basmati Rice 5kg")).toBeInTheDocument();
+    });
+
+    const addBtn = screen.getByText("Basmati Rice 5kg").closest("tr")!.querySelector("button")!;
+    await user.click(addBtn);
+
+    // Cash tendered -> calculates Change Due (Rs. 1,500 tendered - Rs. 1,150 = Rs. 350.00)
+    const tenderedInput = screen.getByLabelText(/Cash received/i);
+    await user.type(tenderedInput, "1500");
+    expect(screen.getByText(/Change due: Rs\. 350\.00/i)).toBeInTheDocument();
+
+    // Hotkey F9 switches to QR, F8 switches back to Cash
+    await user.keyboard("{F9}");
+    expect(screen.getByRole("button", { name: "QR" })).toHaveAttribute("aria-pressed", "true");
+    await user.keyboard("{F8}");
+    expect(screen.getByRole("button", { name: "Cash" })).toHaveAttribute("aria-pressed", "true");
+
+    // Drop selling price below cost (Rs. 900 < Rs. 980 cost) -> shows inline warning and confirmation dialog
+    const priceInputs = screen.getAllByDisplayValue("1150.00");
+    await user.clear(priceInputs[0]!);
+    await user.type(priceInputs[0]!, "900.00");
+
+    expect(screen.getByText("Unit price is below purchase cost.")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save sales" }));
+    expect(screen.getByText("One or more items are priced below cost. Save anyway?")).toBeInTheDocument();
+    expect(callSpy).not.toHaveBeenCalledWith("sales:save", expect.anything());
+  });
+
+  it("SYNC-5: queues Cash bill locally when terminal host is offline, blocks Credit offline, and flushes on Retry Sync", async () => {
+    window.localStorage.removeItem("stockbill_offline_bill_queue_v1");
+    const user = userEvent.setup();
+    let hostOnline = false;
+
+    const callSpy = vi.spyOn(api, "call").mockImplementation(
+      <C extends ChannelName>(channel: C): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "sync:getStatus") {
+          return Promise.resolve({
+            mode: "terminal",
+            state: hostOnline ? "CONNECTED" : "OFFLINE",
+            revision: 1,
+            listenUrls: [],
+            error: hostOnline ? null : "Offline",
+            lastSyncAt: null,
+            connectedTerminals: [],
+            hostShopName: "Main Counter",
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "sales:picker") {
+          return Promise.resolve(mockPickerData as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "customers:listActive") {
+          return Promise.resolve([{ id: 5, name: "Sita Traders", due: 0 }] as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "sales:save") {
+          if (!hostOnline) {
+            return Promise.reject(
+              new api.ApiCallError("RULE", "Sync offline — cannot reach Host server (http://192.168.1.10:38450)."),
+            );
+          }
+          return Promise.resolve({
+            date: "2026-11-03",
+            total: 115000,
+            profit: 17000,
+            count: 1,
+            hourly: new Array(24).fill(0),
+            rows: [],
+            bills: [],
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      },
+    );
+
+    renderSalesPage();
+    await waitFor(() => {
+      expect(screen.getByText("Basmati Rice 5kg")).toBeInTheDocument();
+    });
+
+    // Add Basmati Rice and submit Cash sale while Host is offline -> queued locally
+    const addBtn = screen.getByText("Basmati Rice 5kg").closest("tr")!.querySelector("button")!;
+    await user.click(addBtn);
+    await user.click(screen.getByRole("button", { name: "Save sales" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Offline bills waiting to sync (1)")).toBeInTheDocument();
+    });
+
+    // Host comes back online and user clicks Retry Sync (1) -> flushes queue and clears banner
+    hostOnline = true;
+    await user.click(screen.getByRole("button", { name: "Retry Sync (1)" }));
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Offline bills waiting to sync/i)).not.toBeInTheDocument();
+    });
+    expect(callSpy).toHaveBeenCalledWith("sales:save", expect.objectContaining({ paymentMethod: "CASH" }));
+  });
 });
-
-

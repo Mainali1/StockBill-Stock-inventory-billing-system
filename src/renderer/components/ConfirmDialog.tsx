@@ -30,11 +30,19 @@ export function ConfirmDialog({
     if (open) {
       previouslyFocusedElementRef.current = document.activeElement as HTMLElement | null;
       if (!dialog.open) {
-        dialog.showModal();
+        if (typeof dialog.showModal === "function") {
+          dialog.showModal();
+        } else {
+          dialog.setAttribute("open", "");
+        }
       }
     } else {
       if (dialog.open) {
-        dialog.close();
+        if (typeof dialog.close === "function") {
+          dialog.close();
+        } else {
+          dialog.removeAttribute("open");
+        }
       }
       if (previouslyFocusedElementRef.current) {
         previouslyFocusedElementRef.current.focus();

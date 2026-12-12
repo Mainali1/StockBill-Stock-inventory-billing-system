@@ -11,6 +11,8 @@ import type {
   StockAlertFilter,
   StockMovementDto,
 } from "@shared/ipc/inventory";
+import { encodeCode128B, formatFallbackBarcode, parseFallbackBarcodeId } from "@shared/barcode";
+import { formatQty, isFractionalUnit, isValidUnitQty, lineAmount, roundQty } from "@shared/units";
 import { isNearingReorder, stockAlertLevel } from "../../main/domain/stock";
 import { ApiCallError, call } from "../api";
 import { DataTable, type Column } from "../components/DataTable";
@@ -28,6 +30,7 @@ import { NavBar } from "../components/NavBar";
 import { useSession } from "../session";
 import { useTranslation } from "../i18n";
 import { formatCard, paisaToRupeesString, rupeesToPaisa, formatTable } from "../money";
+import { saveElementAsPdf } from "../printPdf";
 import { todayDb } from "../dates";
 import { toCsv } from "../../main/domain/reports";
 
@@ -89,35 +92,26 @@ function getExpiryState(expiryDate: string | null | undefined, today: string): "
   return expiryDate <= cutoff ? "EXPIRING_SOON" : null;
 }
 
-function encodeBarcodeBars(text: string): number[] {
-  const input = text || "000000";
-  const widths: number[] = [2, 1, 2];
-  for (let i = 0; i < input.length; i++) {
-    const code = input.charCodeAt(i);
-    for (let b = 0; b < 5; b++) {
-      widths.push(((code >> b) & 1) === 1 ? 2.5 : 1.2);
-    }
-  }
-  widths.push(2, 1, 2);
-  return widths;
-}
-
 function BarcodeSvg({ value }: { value: string }): React.JSX.Element {
-  const bars = encodeBarcodeBars(value);
-  let x = 2;
+  const encoded = encodeCode128B(value);
+  const quietZone = 10;
+  let x = quietZone;
   const rects: React.JSX.Element[] = [];
-  bars.forEach((w, idx) => {
+  encoded.modules.forEach((w, idx) => {
     if (idx % 2 === 0) {
       rects.push(<rect key={idx} x={x} y={2} width={w} height={32} fill="#111" />);
     }
-    x += w + 1;
+    x += w;
   });
+  const totalWidth = encoded.totalModules + quietZone * 2;
   return (
     <svg
-      viewBox={`0 0 ${Math.max(80, x + 2)} 36`}
-      style={{ width: "100%", height: "34px", display: "block" }}
-      aria-label={`Barcode ${value}`}
+      viewBox={`0 0 ${totalWidth} 36`}
+      shapeRendering="crispEdges"
+      style={{ width: "100%", height: "34px", display: "block", background: "#fff" }}
+      aria-label={`Code 128 barcode ${encoded.value}`}
     >
+      <rect x={0} y={0} width={totalWidth} height={36} fill="#fff" />
       {rects}
     </svg>
   );
@@ -194,6 +188,15 @@ export function InventoryPage(): React.JSX.Element {
   // Printable barcode label modal
   const [labelsOpen, setLabelsOpen] = useState(false);
   const [labelCounts, setLabelCounts] = useState<Record<number, number>>({});
+
+  // Bulk physical stocktake modal
+  const [stocktakeOpen, setStocktakeOpen] = useState(false);
+  const [stocktakeCounts, setStocktakeCounts] = useState<Record<number, string>>({});
+  const [stocktakeFilter, setStocktakeFilter] = useState("");
+  const [stocktakeNote, setStocktakeNote] = useState("");
+  const [stocktakeError, setStocktakeError] = useState<string | null>(null);
+  const [stocktakeSaving, setStocktakeSaving] = useState(false);
+  const stocktakeRowInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
 
   // Debounce search 200ms
   const searchTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -365,7 +368,7 @@ export function InventoryPage(): React.JSX.Element {
   );
 
   useEffect(() => {
-    if (!adjustOpen && !csvOpen && !labelsOpen && !quickSupplierOpen) return;
+    if (!adjustOpen && !csvOpen && !labelsOpen && !quickSupplierOpen && !stocktakeOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
@@ -373,10 +376,11 @@ export function InventoryPage(): React.JSX.Element {
       if (adjustOpen) setAdjustOpen(false);
       if (csvOpen) setCsvOpen(false);
       if (labelsOpen) setLabelsOpen(false);
+      if (stocktakeOpen && !stocktakeSaving) setStocktakeOpen(false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [adjustOpen, csvOpen, labelsOpen, quickSupplierOpen]);
+  }, [adjustOpen, csvOpen, labelsOpen, quickSupplierOpen, stocktakeOpen, stocktakeSaving]);
 
   // Handle URL query parameter ?product=<id> or ?filter=<stockAlert>
   useEffect(() => {
@@ -536,19 +540,23 @@ export function InventoryPage(): React.JSX.Element {
     }
 
     const qtyNum = Number(formData.quantity);
-    if (!Number.isInteger(qtyNum) || qtyNum < 0 || formData.quantity.trim() === "") {
-      errors["quantity"] = t("inv.errWholeNumber");
+    if (formData.quantity.trim() === "" || !isValidUnitQty(qtyNum, formData.unit, { min: 0 })) {
+      errors["quantity"] = isFractionalUnit(formData.unit)
+        ? t("inv.errFractionalQty")
+        : t("inv.errWholeNumber");
       qty = 0;
     } else {
-      qty = qtyNum;
+      qty = roundQty(qtyNum);
     }
 
     const reorderNum = Number(formData.reorderLevel);
-    if (!Number.isInteger(reorderNum) || reorderNum < 0 || formData.reorderLevel.trim() === "") {
-      errors["reorderLevel"] = t("inv.errWholeNumber");
+    if (formData.reorderLevel.trim() === "" || !isValidUnitQty(reorderNum, formData.unit, { min: 0 })) {
+      errors["reorderLevel"] = isFractionalUnit(formData.unit)
+        ? t("inv.errFractionalQty")
+        : t("inv.errWholeNumber");
       reorder = 0;
     } else {
-      reorder = reorderNum;
+      reorder = roundQty(reorderNum);
     }
 
     if (Object.keys(errors).length > 0) {
@@ -628,14 +636,23 @@ export function InventoryPage(): React.JSX.Element {
     if (!selectedProduct) return;
     setAdjustError(null);
     const delta = Number(adjustDelta);
-    if (!Number.isInteger(delta) || delta === 0) {
-      setAdjustError("Enter a non-zero whole number (e.g. -2 or 5).");
+    if (
+      !Number.isFinite(delta) ||
+      delta === 0 ||
+      !isValidUnitQty(Math.abs(delta), selectedProduct.unit, { positive: true })
+    ) {
+      setAdjustError(
+        isFractionalUnit(selectedProduct.unit)
+          ? "Enter a non-zero number with up to 3 decimals (e.g. -0.5 or 2.25)."
+          : "Enter a non-zero whole number (e.g. -2 or 5).",
+      );
       return;
     }
+    const cleanDelta = delta < 0 ? -roundQty(Math.abs(delta)) : roundQty(delta);
     try {
       const res = await call("inventory:adjustStock", {
         productId: selectedProduct.id,
-        delta,
+        delta: cleanDelta,
         reason: adjustReason,
         note: adjustNote.trim() || null,
       });
@@ -650,6 +667,71 @@ export function InventoryPage(): React.JSX.Element {
       loadMovements(res.product.id);
     } catch (err) {
       setAdjustError(err instanceof Error ? err.message : "Failed to adjust stock.");
+    }
+  };
+
+  const handleOpenStocktake = () => {
+    const initial: Record<number, string> = {};
+    for (const p of products) {
+      initial[p.id] = formatQty(p.quantity, p.unit);
+    }
+    setStocktakeCounts(initial);
+    setStocktakeFilter("");
+    setStocktakeNote("");
+    setStocktakeError(null);
+    setStocktakeOpen(true);
+  };
+
+  const handleApplyStocktake = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (stocktakeSaving) return;
+    setStocktakeError(null);
+
+    const changedEntries: { productId: number; countedQty: number }[] = [];
+    for (const p of products) {
+      const raw = (stocktakeCounts[p.id] ?? String(p.quantity)).trim();
+      const num = Number(raw);
+      if (raw === "" || !isValidUnitQty(num, p.unit, { min: 0 })) {
+        setStocktakeError(
+          isFractionalUnit(p.unit)
+            ? `${p.name}: ${t("inv.errFractionalQty")}`
+            : `${p.name}: ${t("inv.errWholeNumber")}`,
+        );
+        return;
+      }
+      const clean = roundQty(num);
+      if (Math.abs(clean - p.quantity) > 1e-9) {
+        changedEntries.push({ productId: p.id, countedQty: clean });
+      }
+    }
+
+    if (changedEntries.length === 0) {
+      setStocktakeError(t("inv.stocktakeNoChanges"));
+      return;
+    }
+
+    setStocktakeSaving(true);
+    try {
+      const res = await call("inventory:applyStocktake", {
+        entries: changedEntries,
+        note: stocktakeNote.trim() || null,
+      });
+      setStocktakeOpen(false);
+      success(t("inv.stocktakeDoneToast", { count: res.adjustedCount }));
+      await loadProducts();
+      window.dispatchEvent(new CustomEvent("stockbill:inventory-updated"));
+      if (selectedProduct && !isNew) {
+        const refreshed = res.products.find((pr) => pr.id === selectedProduct.id);
+        if (refreshed) {
+          selectProductInternal(refreshed, false);
+          loadAdjustments(refreshed.id);
+          loadMovements(refreshed.id);
+        }
+      }
+    } catch (err) {
+      setStocktakeError(err instanceof Error ? err.message : "Failed to apply stocktake.");
+    } finally {
+      setStocktakeSaving(false);
     }
   };
 
@@ -669,9 +751,15 @@ export function InventoryPage(): React.JSX.Element {
       const category = cols[2] || "General";
       const cost = rupeesToPaisa(cols[3] || "0");
       const price = rupeesToPaisa(cols[4] || "0");
-      const quantity = Math.max(0, Math.floor(Number(cols[5] || "0")));
-      const reorderLevel = Math.max(0, Math.floor(Number(cols[6] || "5")));
       const unit = cols[7]?.trim() || "pcs";
+      const rawQty = Number(cols[5] || "0");
+      const rawReorder = Number(cols[6] || "5");
+      const quantity = isFractionalUnit(unit)
+        ? Math.max(0, roundQty(Number.isFinite(rawQty) ? rawQty : 0))
+        : Math.max(0, Math.floor(Number.isFinite(rawQty) ? rawQty : 0));
+      const reorderLevel = isFractionalUnit(unit)
+        ? Math.max(0, roundQty(Number.isFinite(rawReorder) ? rawReorder : 5))
+        : Math.max(0, Math.floor(Number.isFinite(rawReorder) ? rawReorder : 5));
       const supplierName = cols[8]?.trim() || null;
       rows.push({
         name,
@@ -734,6 +822,8 @@ export function InventoryPage(): React.JSX.Element {
     setLabelsOpen(true);
   };
 
+  const [savingLabelsPdf, setSavingLabelsPdf] = useState(false);
+
   const handlePrintLabels = () => {
     const prevTitle = document.title;
     document.title = "StockBill-Labels";
@@ -751,6 +841,26 @@ export function InventoryPage(): React.JSX.Element {
     setTimeout(cleanup, 400);
   };
 
+  const handleSaveLabelsPdf = async () => {
+    if (savingLabelsPdf) return;
+    setSavingLabelsPdf(true);
+    try {
+      const res = await saveElementAsPdf({
+        bodyClass: "printing-labels",
+        documentTitle: "StockBill-Labels",
+        defaultFilename: `StockBill-Labels-${todayDb()}.pdf`,
+        pageSize: "A4",
+      });
+      if (!res.canceled && res.filePath) {
+        success(t("pdf.savedToast", { path: res.filePath }));
+      }
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : t("pdf.exportFailed"));
+    } finally {
+      setSavingLabelsPdf(false);
+    }
+  };
+
   const today = todayDb();
 
   const kpiSummary = useMemo(() => {
@@ -761,9 +871,9 @@ export function InventoryPage(): React.JSX.Element {
     let nearingCount = 0;
     let expiringCount = 0;
     for (const p of products) {
-      totalUnits += p.quantity;
-      costValue += p.quantity * p.cost;
-      retailValue += p.quantity * p.price;
+      totalUnits = roundQty(totalUnits + p.quantity);
+      costValue += lineAmount(p.quantity, p.cost);
+      retailValue += lineAmount(p.quantity, p.price);
       if (p.status === "LOW" || p.status === "OUT") {
         lowOrOut += 1;
       } else if (isNearingReorder(p.quantity, p.reorderLevel)) {
@@ -905,7 +1015,7 @@ export function InventoryPage(): React.JSX.Element {
         const level = p.alertLevel ?? stockAlertLevel(p.quantity, p.reorderLevel);
         const isCritical = level === "LOW" || level === "OUT";
         const isNearing = level === "NEARING";
-        const deltaToReorder = p.quantity - p.reorderLevel;
+        const deltaToReorder = roundQty(p.quantity - p.reorderLevel);
         return (
           <div>
             <span
@@ -914,11 +1024,11 @@ export function InventoryPage(): React.JSX.Element {
                 color: isCritical ? "var(--red)" : isNearing ? "var(--amber)" : "var(--ink)",
               }}
             >
-              {p.quantity} {p.unit ?? t("common.pcs")}
+              {formatQty(p.quantity, p.unit)} {p.unit ?? t("common.pcs")}
             </span>
             {isNearing && (
               <div style={{ fontSize: "var(--text-xs)", color: "var(--amber)" }}>
-                {t("inv.aboveReorder", { delta: deltaToReorder, level: p.reorderLevel })}
+                {t("inv.aboveReorder", { delta: deltaToReorder, level: formatQty(p.reorderLevel, p.unit) })}
               </div>
             )}
           </div>
@@ -1012,6 +1122,14 @@ export function InventoryPage(): React.JSX.Element {
               </Button>
               {isOwner && (
                 <>
+                  <Button
+                    variant="secondary"
+                    onClick={handleOpenStocktake}
+                    disabled={products.length === 0}
+                    style={{ minHeight: "40px" }}
+                  >
+                    {t("inv.stocktakeBtn")}
+                  </Button>
                   <Button
                     variant="secondary"
                     onClick={() => {
@@ -1519,10 +1637,15 @@ export function InventoryPage(): React.JSX.Element {
                           mono
                           type="number"
                           min="0"
-                          step="1"
+                          step={isFractionalUnit(formData.unit) ? "0.001" : "1"}
                           value={formData.quantity}
                           onChange={(e) => handleFieldChange("quantity", e.target.value)}
                         />
+                        {isFractionalUnit(formData.unit) && (
+                          <span style={{ fontSize: "11px", color: "var(--ink-soft)", marginTop: "2px", display: "block" }}>
+                            {t("inv.fractionalHint")}
+                          </span>
+                        )}
                       </Field>
                     </div>
 
@@ -1532,7 +1655,7 @@ export function InventoryPage(): React.JSX.Element {
                           mono
                           type="number"
                           min="0"
-                          step="1"
+                          step={isFractionalUnit(formData.unit) ? "0.001" : "1"}
                           value={formData.reorderLevel}
                           onChange={(e) => handleFieldChange("reorderLevel", e.target.value)}
                         />
@@ -1812,7 +1935,7 @@ export function InventoryPage(): React.JSX.Element {
                 <TextInput
                   mono
                   type="number"
-                  step="1"
+                  step={isFractionalUnit(selectedProduct.unit) ? "0.001" : "1"}
                   value={adjustDelta}
                   onChange={(e) => setAdjustDelta(e.target.value)}
                 />
@@ -2100,6 +2223,14 @@ export function InventoryPage(): React.JSX.Element {
                     </Button>
                     <Button
                       type="button"
+                      variant="secondary"
+                      disabled={labelsToPrint.length === 0 || savingLabelsPdf}
+                      onClick={() => void handleSaveLabelsPdf()}
+                    >
+                      {savingLabelsPdf ? t("pdf.saving") : t("pdf.saveBtn")}
+                    </Button>
+                    <Button
+                      type="button"
                       variant="primary"
                       disabled={labelsToPrint.length === 0}
                       onClick={handlePrintLabels}
@@ -2163,7 +2294,7 @@ export function InventoryPage(): React.JSX.Element {
                     }}
                   >
                     {labelsToPrint.map((p, idx) => {
-                      const barcodeVal = p.code || `SB-${String(p.id).padStart(4, "0")}`;
+                      const barcodeVal = p.code || formatFallbackBarcode(p.id);
                       return (
                         <div
                           key={`${p.id}-${idx}`}
@@ -2186,7 +2317,8 @@ export function InventoryPage(): React.JSX.Element {
                           </div>
                           {(p.batchNo || p.expiryDate) && (
                             <div style={{ fontSize: "10px", fontFamily: "var(--font-mono)", color: "#444" }}>
-                              {p.batchNo ? `B:${p.batchNo}` : ""} {p.expiryDate ? `Exp:${p.expiryDate}` : ""}
+                              {p.batchNo ? t("inv.labelBatchShort", { batch: p.batchNo }) : ""}{" "}
+                              {p.expiryDate ? t("inv.labelExpShort", { date: p.expiryDate }) : ""}
                             </div>
                           )}
                         </div>
@@ -2195,6 +2327,204 @@ export function InventoryPage(): React.JSX.Element {
                   </div>
                 )}
               </div>
+            </div>
+          );
+        })()}
+        {/* Bulk Physical Stocktake Modal */}
+        {stocktakeOpen && (() => {
+          const needle = stocktakeFilter.trim().toLowerCase();
+          const fallbackId = parseFallbackBarcodeId(stocktakeFilter.trim());
+          const visibleRows = products.filter((p) => {
+            if (!needle) return true;
+            return (
+              p.name.toLowerCase().includes(needle) ||
+              (p.code && p.code.toLowerCase().includes(needle)) ||
+              (fallbackId !== null && p.id === fallbackId)
+            );
+          });
+
+          let changedCount = 0;
+          for (const p of products) {
+            const raw = (stocktakeCounts[p.id] ?? String(p.quantity)).trim();
+            const parsed = Number(raw);
+            if (raw !== "" && Number.isFinite(parsed) && Math.abs(roundQty(parsed) - p.quantity) > 1e-9) {
+              changedCount += 1;
+            }
+          }
+
+          return (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="stocktake-modal-title"
+              style={{
+                position: "fixed",
+                inset: 0,
+                background: "rgba(59, 42, 26, 0.45)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: "var(--space-6)",
+                zIndex: 1000,
+              }}
+              onClick={() => !stocktakeSaving && setStocktakeOpen(false)}
+            >
+              <form
+                onSubmit={(e) => {
+                  void handleApplyStocktake(e);
+                }}
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  background: "var(--paper-hi)",
+                  border: "var(--border-thick) solid var(--ink)",
+                  boxShadow: "var(--shadow-frame)",
+                  padding: "var(--space-6)",
+                  width: "760px",
+                  maxWidth: "96vw",
+                  maxHeight: "90vh",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "var(--space-4)",
+                }}
+              >
+                <div style={{ borderBottom: "var(--border-thin) solid var(--rule)", paddingBottom: "var(--space-3)" }}>
+                  <h3 id="stocktake-modal-title" style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "var(--text-xl)" }}>
+                    {t("inv.stocktakeTitle")}
+                  </h3>
+                  <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)", marginTop: "4px" }}>
+                    {t("inv.stocktakeHint")}
+                  </div>
+                </div>
+
+                {stocktakeError && (
+                  <div
+                    role="alert"
+                    style={{
+                      padding: "var(--space-2)",
+                      border: "var(--border-thin) solid var(--red)",
+                      color: "var(--red)",
+                      fontSize: "var(--text-sm)",
+                    }}
+                  >
+                    {stocktakeError}
+                  </div>
+                )}
+
+                <TextInput
+                  aria-label={t("inv.stocktakeScanPlaceholder")}
+                  placeholder={t("inv.stocktakeScanPlaceholder")}
+                  value={stocktakeFilter}
+                  onChange={(e) => setStocktakeFilter(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && visibleRows.length > 0) {
+                      e.preventDefault();
+                      const first = visibleRows[0]!;
+                      const el = stocktakeRowInputRefs.current[first.id];
+                      el?.focus();
+                      el?.select();
+                    }
+                  }}
+                />
+
+                <div style={{ maxHeight: "340px", overflowY: "auto", border: "var(--border-thin) solid var(--ink)", background: "var(--paper)" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-sm)" }}>
+                    <thead>
+                      <tr style={{ borderBottom: "var(--border-thin) solid var(--ink)", background: "var(--paper-hi)" }}>
+                        <th style={{ textAlign: "left", padding: "8px 10px" }}>{t("inv.colProduct")}</th>
+                        <th style={{ textAlign: "right", padding: "8px 10px" }}>{t("inv.stocktakeSystemCol")}</th>
+                        <th style={{ textAlign: "right", padding: "8px 10px" }}>{t("inv.stocktakeCountedCol")}</th>
+                        <th style={{ textAlign: "right", padding: "8px 10px" }}>{t("inv.stocktakeVarianceCol")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {visibleRows.map((p) => {
+                        const rawVal = stocktakeCounts[p.id] ?? formatQty(p.quantity, p.unit);
+                        const numVal = Number(rawVal);
+                        const valid = rawVal.trim() !== "" && Number.isFinite(numVal) && numVal >= 0;
+                        const variance = valid ? roundQty(roundQty(numVal) - p.quantity) : 0;
+                        return (
+                          <tr key={p.id} style={{ borderBottom: "var(--border-thin) solid var(--rule)" }}>
+                            <td style={{ padding: "8px 10px" }}>
+                              <div style={{ fontWeight: 600 }}>{p.name}</div>
+                              <div style={{ fontSize: "var(--text-xs)", fontFamily: "var(--font-mono)", color: "var(--ink-soft)" }}>
+                                {p.code || formatFallbackBarcode(p.id)} · {p.unit ?? "pcs"}
+                              </div>
+                            </td>
+                            <td style={{ textAlign: "right", padding: "8px 10px", fontFamily: "var(--font-mono)" }}>
+                              {formatQty(p.quantity, p.unit)} {p.unit ?? "pcs"}
+                            </td>
+                            <td style={{ textAlign: "right", padding: "8px 10px" }}>
+                              <input
+                                ref={(el) => {
+                                  stocktakeRowInputRefs.current[p.id] = el;
+                                }}
+                                type="number"
+                                min="0"
+                                step={isFractionalUnit(p.unit) ? "0.001" : "1"}
+                                aria-label={`${t("inv.stocktakeCountedCol")} ${p.name}`}
+                                value={rawVal}
+                                onChange={(e) => {
+                                  setStocktakeError(null);
+                                  const nextVal = e.target.value;
+                                  setStocktakeCounts((prev) => ({ ...prev, [p.id]: nextVal }));
+                                }}
+                                style={{
+                                  width: "88px",
+                                  height: "32px",
+                                  textAlign: "right",
+                                  padding: "0 6px",
+                                  border: "var(--border-thin) solid var(--ink)",
+                                  background: "var(--paper-hi)",
+                                  fontFamily: "var(--font-mono)",
+                                }}
+                              />
+                            </td>
+                            <td
+                              style={{
+                                textAlign: "right",
+                                padding: "8px 10px",
+                                fontFamily: "var(--font-mono)",
+                                fontWeight: 700,
+                                color:
+                                  variance > 0
+                                    ? "var(--green)"
+                                    : variance < 0
+                                      ? "var(--red)"
+                                      : "var(--ink-soft)",
+                              }}
+                            >
+                              {variance > 0
+                                ? `+${formatQty(variance, p.unit)}`
+                                : variance < 0
+                                  ? formatQty(variance, p.unit)
+                                  : "0"}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <Field label={t("inv.stocktakeNoteLabel")}>
+                  <TextInput
+                    value={stocktakeNote}
+                    onChange={(e) => setStocktakeNote(e.target.value)}
+                    placeholder={t("inv.stocktakeNotePlaceholder")}
+                  />
+                </Field>
+
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-2)" }}>
+                  <Button type="button" variant="secondary" disabled={stocktakeSaving} onClick={() => setStocktakeOpen(false)}>
+                    {t("common.cancel")}
+                  </Button>
+                  <Button type="submit" variant="primary" disabled={stocktakeSaving || changedCount === 0}>
+                    {changedCount > 0
+                      ? t("inv.stocktakeApplyBtn", { count: changedCount })
+                      : t("inv.stocktakeApplyBtnNone")}
+                  </Button>
+                </div>
+              </form>
             </div>
           );
         })()}

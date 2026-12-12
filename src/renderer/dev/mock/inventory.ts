@@ -2,10 +2,14 @@ import type {
   InventoryCsvRowInput,
   ProductDto,
   ProductInput,
+  StockAdjustmentDto,
   StockAdjustmentReason,
   StockAlertFilter,
   StockMovementDto,
+  StocktakeEntryInput,
+  StocktakeResultDto,
 } from "@shared/ipc/inventory";
+import { isFractionalUnit, isValidUnitQty, roundQty } from "@shared/units";
 import { addDays, nowDbDateTime, todayDb } from "../../../main/domain/dates";
 import {
   isNearingReorder,
@@ -321,19 +325,30 @@ const inventoryMock: MockModule = {
     if (!p) {
       throw new MockError("Product not found.", "NOT_FOUND");
     }
-    if (!Number.isInteger(input.delta) || input.delta === 0) {
-      throw new MockError("Adjustment quantity must be a non-zero whole number.", "VALIDATION");
+    if (
+      typeof input.delta !== "number" ||
+      !Number.isFinite(input.delta) ||
+      input.delta === 0 ||
+      !isValidUnitQty(Math.abs(input.delta), p.unit, { positive: true })
+    ) {
+      throw new MockError(
+        isFractionalUnit(p.unit)
+          ? "Adjustment quantity must be a non-zero number with up to 3 decimals."
+          : "Adjustment quantity must be a non-zero whole number.",
+        "VALIDATION",
+      );
     }
-    const nextQty = p.quantity + input.delta;
-    if (nextQty < 0) {
+    const cleanDelta = input.delta < 0 ? -roundQty(Math.abs(input.delta)) : roundQty(input.delta);
+    const nextQty = roundQty(p.quantity + cleanDelta);
+    if (nextQty < -1e-9) {
       throw new MockError(`Cannot reduce below 0 (current stock: ${p.quantity}).`, "RULE");
     }
-    p.quantity = nextQty;
+    p.quantity = Math.max(0, nextQty);
     const adjustment = {
       id: store.nextIds.adjustment++,
       productId: p.id,
       productName: p.name,
-      delta: input.delta,
+      delta: cleanDelta,
       reason: input.reason,
       note: input.note?.trim() || null,
       createdAt: nowDbDateTime(),
@@ -341,6 +356,77 @@ const inventoryMock: MockModule = {
     store.stockAdjustments.unshift(adjustment);
     saveStore();
     return { product: toDto(p), adjustment };
+  },
+
+  "inventory:applyStocktake": (payload: unknown): StocktakeResultDto => {
+    requireOwnerRole();
+    const store = getStore();
+    const input = payload as { entries: StocktakeEntryInput[]; note?: string | null };
+    if (!Array.isArray(input.entries) || input.entries.length === 0) {
+      throw new MockError("Enter at least one counted product.", "VALIDATION");
+    }
+    const noteText = input.note?.trim() || "Physical stocktake count";
+    let adjustedCount = 0;
+    const adjustedProducts: ProductDto[] = [];
+    const createdAdjustments: StockAdjustmentDto[] = [];
+    const seen = new Set<number>();
+
+    for (const entry of input.entries) {
+      if (seen.has(entry.productId)) {
+        throw new MockError("Duplicate product in stocktake.", "VALIDATION");
+      }
+      seen.add(entry.productId);
+      const p = store.products.find((prod) => prod.id === entry.productId && !prod.archived);
+      if (!p) {
+        throw new MockError("Product not found.", "NOT_FOUND");
+      }
+      if (!isValidUnitQty(entry.countedQty, p.unit, { min: 0 })) {
+        throw new MockError(
+          isFractionalUnit(p.unit)
+            ? `Counted quantity for ${p.name} must be 0 or more (up to 3 decimals).`
+            : `Counted quantity for ${p.name} must be a whole number of 0 or more.`,
+          "VALIDATION",
+        );
+      }
+      const cleanCounted = roundQty(entry.countedQty);
+      const delta = roundQty(cleanCounted - p.quantity);
+      if (Math.abs(delta) < 1e-9) continue;
+
+      p.quantity = cleanCounted;
+      const adj: StockAdjustmentDto = {
+        id: store.nextIds.adjustment++,
+        productId: p.id,
+        productName: p.name,
+        delta,
+        reason: "COUNT_CORRECTION",
+        note: noteText,
+        createdAt: nowDbDateTime(),
+      };
+      store.stockAdjustments.unshift(adj);
+      createdAdjustments.push(adj);
+      adjustedCount += 1;
+      adjustedProducts.push(toDto(p));
+    }
+
+    const unchangedCount = input.entries.length - adjustedCount;
+
+    if (adjustedCount > 0) {
+      appendAuditLog(store, {
+        actorUsername: getMockSessionUsername() ?? "owner",
+        actorRole: getMockSessionRole() ?? "owner",
+        action: "STOCKTAKE_APPLIED",
+        entityType: "product",
+        summary: `Applied physical stocktake across ${adjustedCount} item(s)`,
+      });
+      saveStore();
+    }
+
+    return {
+      adjustedCount,
+      unchangedCount,
+      adjustments: createdAdjustments,
+      products: adjustedProducts,
+    };
   },
 
   "inventory:adjustments": (payload: unknown) => {
@@ -496,7 +582,7 @@ const inventoryMock: MockModule = {
         );
         existing.cost = row.cost;
         existing.price = row.price;
-        existing.quantity = row.quantity;
+        existing.quantity = isFractionalUnit(unit) ? roundQty(row.quantity) : Math.round(row.quantity);
         existing.reorderLevel = row.reorderLevel;
         existing.unit = unit;
         updated += 1;
@@ -518,7 +604,7 @@ const inventoryMock: MockModule = {
           supplierIds: [resolvedSupplierId],
           cost: row.cost,
           price: row.price,
-          quantity: row.quantity,
+          quantity: isFractionalUnit(unit) ? roundQty(row.quantity) : Math.round(row.quantity),
           reorderLevel: row.reorderLevel,
           unit,
           archived: false,
@@ -546,7 +632,7 @@ export function applyMockInvoiceItems(
   for (const item of items) {
     const prod = store.products.find((p) => p.id === item.productId && !p.archived);
     if (prod) {
-      prod.quantity += item.quantity;
+      prod.quantity = roundQty(prod.quantity + item.quantity);
       prod.cost = item.unitCost;
       if (item.batchNo?.trim()) prod.batchNo = item.batchNo.trim();
       if (item.expiryDate?.trim()) prod.expiryDate = item.expiryDate.trim();

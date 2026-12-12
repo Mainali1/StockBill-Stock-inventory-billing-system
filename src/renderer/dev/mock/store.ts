@@ -11,7 +11,7 @@ import type {
   WindowMode,
 } from "@shared/ipc/settings";
 import type { CashShiftDto } from "@shared/ipc/shifts";
-import type { InvoiceDto } from "@shared/ipc/suppliers";
+import type { InvoiceDto, PurchaseOrderDto } from "@shared/ipc/suppliers";
 import type { SyncConfigDto } from "@shared/ipc/sync";
 import type { UpdaterConfigDto } from "@shared/ipc/updater";
 import { DEFAULT_RETENTION_COUNT } from "../../../main/domain/backup";
@@ -88,6 +88,7 @@ export interface StoreState {
   users: StoreUser[];
   products: StoreProduct[];
   suppliers: StoreSupplier[];
+  purchaseOrders: PurchaseOrderDto[];
   customers: StoreCustomer[];
   customerPayments: CustomerPaymentDto[];
   sales: StoreSaleRecord[];
@@ -109,6 +110,7 @@ export interface StoreState {
     product: number;
     supplier: number;
     invoice: number;
+    po: number;
     customer: number;
     customerPayment: number;
     sale: number;
@@ -472,6 +474,7 @@ export function createSeedState(): StoreState {
     ],
     products,
     suppliers,
+    purchaseOrders: [],
     customers,
     customerPayments,
     sales,
@@ -545,6 +548,7 @@ export function createSeedState(): StoreState {
       product: 13,
       supplier: 6,
       invoice: 7,
+      po: 1,
       customer: 4,
       customerPayment: 2,
       sale: 15,
@@ -564,6 +568,7 @@ function hydrateStoreDefaults(state: StoreState): StoreState {
   if (!state.autoBackup) state.autoBackup = createDefaultAutoBackupState();
   if (!state.updaterConfig) state.updaterConfig = createDefaultUpdaterConfig();
   if (!state.syncConfig) state.syncConfig = createDefaultSyncConfig();
+  if (!Array.isArray(state.purchaseOrders)) state.purchaseOrders = [];
   if (!Array.isArray(state.saleReturns)) state.saleReturns = [];
   if (!Array.isArray(state.expenses)) state.expenses = [];
   if (!Array.isArray(state.cashShifts)) state.cashShifts = [];
@@ -582,6 +587,7 @@ function hydrateStoreDefaults(state: StoreState): StoreState {
   if (state.appLanguage !== "en" && state.appLanguage !== "ne") {
     state.appLanguage = DEFAULT_APP_LANGUAGE;
   }
+  if (!state.nextIds.po) state.nextIds.po = state.purchaseOrders.length + 1;
   if (!state.nextIds.returnId) state.nextIds.returnId = 1;
   if (!state.nextIds.expense) state.nextIds.expense = state.expenses.length + 1;
   if (!state.nextIds.shift) state.nextIds.shift = state.cashShifts.length + 1;

@@ -526,7 +526,119 @@ describe("SuppliersPage component tests", () => {
       expect(screen.getByText("2 items")).toBeInTheDocument();
     });
   });
+
+  it("PO-2: opens Grouped Low-Stock Reorder modal and creates a PO for a supplier", async () => {
+    const poListState: unknown[] = [];
+    const callSpy = vi.spyOn(api, "call").mockImplementation(
+      <C extends ChannelName>(channel: C, payload?: unknown): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "suppliers:list") {
+          return Promise.resolve({
+            suppliers: dummySuppliers,
+            totalDue: 4500000,
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "suppliers:get") {
+          return Promise.resolve(dummyDetail as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "suppliers:productOptions") {
+          return Promise.resolve([
+            { id: 1, name: "Basmati Rice 5kg", code: "RICE5", cost: 98000, unit: "pcs" },
+          ] as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "po:list") {
+          return Promise.resolve(poListState as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "po:suggestLowStock") {
+          return Promise.resolve([
+            {
+              supplierId: 1,
+              supplierName: "Koshi Wholesale",
+              supplierPhone: "9800000001",
+              estimatedTotal: 1568000,
+              items: [
+                {
+                  productId: 1,
+                  productName: "Basmati Rice 5kg",
+                  productCode: "RICE5",
+                  unit: "bag",
+                  onHand: 4,
+                  reorderLevel: 10,
+                  suggestedQty: 16,
+                  unitCost: 98000,
+                },
+              ],
+            },
+          ] as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "po:create") {
+          const input = payload as { supplierId: number; orderDate: string; status?: string };
+          const created = {
+            id: 1,
+            poNo: "PO-0001",
+            supplierId: input.supplierId,
+            supplierName: "Koshi Wholesale",
+            orderDate: input.orderDate,
+            expectedDate: null,
+            status: input.status ?? "ORDERED",
+            notes: null,
+            receivedInvoiceId: null,
+            receivedInvoiceNo: null,
+            createdAt: "2026-12-11 09:00",
+            total: 1568000,
+            items: [
+              {
+                productId: 1,
+                productName: "Basmati Rice 5kg",
+                productCode: "RICE5",
+                unit: "bag",
+                quantity: 16,
+                unitCost: 98000,
+              },
+            ],
+          };
+          poListState.unshift(created);
+          return Promise.resolve(created as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      },
+    );
+
+    render(
+      <MemoryRouter initialEntries={["/suppliers"]}>
+        <ToastProvider>
+          <Routes>
+            <Route path="/suppliers" element={<SuppliersPage />} />
+          </Routes>
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Koshi Wholesale").length).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Reorder low stock" }));
+    const dialog = await screen.findByRole("dialog", { name: /Grouped Low-Stock Reorder/i });
+    expect(dialog).toHaveTextContent("Basmati Rice 5kg");
+
+    const qtyInput = screen.getByLabelText("Basmati Rice 5kg order quantity");
+    fireEvent.change(qtyInput, { target: { value: "20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Ordered PO" }));
+
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith(
+        "po:create",
+        expect.objectContaining({
+          supplierId: 1,
+          status: "ORDERED",
+          items: [expect.objectContaining({ productId: 1, quantity: 20 })],
+        }),
+      );
+      expect(screen.getByText("PO-0001")).toBeInTheDocument();
+    });
+  });
 });
+
 
 
 

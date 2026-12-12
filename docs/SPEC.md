@@ -24,11 +24,13 @@ All money columns are INTEGER paisa. All `*_at`/`*_date` text columns follow the
 | `supplier_invoices` | id PK, supplier_id FK NOT NULL, invoice_no TEXT NOT NULL, invoice_date TEXT NOT NULL (date only), total INTEGER NOT NULL, paid_amount INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, UNIQUE(supplier_id, invoice_no), CHECK(paid_amount<=total) |
 | `supplier_invoice_items` | id PK, invoice_id FK NOT NULL, product_id FK NOT NULL, quantity INTEGER NOT NULL CHECK(quantity>0), unit_cost INTEGER NOT NULL, batch_no TEXT NULL, expiry_date TEXT NULL |
 | `supplier_payments` | id PK, supplier_id FK NOT NULL, amount INTEGER NOT NULL CHECK(amount>0), paid_at TEXT NOT NULL |
+| `purchase_orders` | id PK, po_no TEXT NOT NULL UNIQUE, supplier_id INTEGER NOT NULL FK suppliers, order_date TEXT NOT NULL, expected_date TEXT NULL, status TEXT NOT NULL DEFAULT 'DRAFT' CHECK(status IN ('DRAFT','ORDERED','RECEIVED','CANCELLED')), notes TEXT NULL, received_invoice_id INTEGER NULL FK supplier_invoices, created_at TEXT NOT NULL |
+| `purchase_order_items` | id PK, po_id INTEGER NOT NULL FK purchase_orders ON DELETE CASCADE, product_id INTEGER NOT NULL FK products, quantity REAL NOT NULL CHECK(quantity>0), unit_cost INTEGER NOT NULL CHECK(unit_cost>=0) |
 | `expenses` | id PK, expense_date TEXT NOT NULL (YYYY-MM-DD), category TEXT NOT NULL, description TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount>0), created_by TEXT NULL, created_at TEXT NOT NULL |
 | `cash_shifts` | id PK, opened_by TEXT NOT NULL, opened_at TEXT NOT NULL, opening_cash INTEGER NOT NULL, closed_by TEXT NULL, closed_at TEXT NULL, expected_cash INTEGER NULL, counted_cash INTEGER NULL, variance INTEGER NULL, qr_total INTEGER NULL, credit_total INTEGER NULL, cash_refunds INTEGER NULL, notes TEXT NULL, status TEXT NOT NULL DEFAULT 'OPEN' |
 | `audit_logs` | id PK, actor_username TEXT NOT NULL, actor_role TEXT NOT NULL, action TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NULL, summary TEXT NOT NULL, created_at TEXT NOT NULL |
 
-Indexes: `sales(sold_at)`, `sales(product_id)`, `products(name)`, `supplier_products(product_id)`, `supplier_invoices(supplier_id, invoice_date)`, `sale_bills(sold_at)`, `sale_bills(customer_id)`, `sale_returns(bill_id)`, `stock_adjustments(product_id)`, `expenses(expense_date)`, `cash_shifts(status)`, `audit_logs(created_at)`.
+Indexes: `sales(sold_at)`, `sales(product_id)`, `products(name)`, `supplier_products(product_id)`, `supplier_invoices(supplier_id, invoice_date)`, `purchase_orders(supplier_id, order_date)`, `purchase_order_items(po_id)`, `sale_bills(sold_at)`, `sale_bills(customer_id)`, `sale_returns(bill_id)`, `stock_adjustments(product_id)`, `expenses(expense_date)`, `cash_shifts(status)`, `audit_logs(created_at)`.
 
 Derived values (never stored): product status, supplier due, customer Khata due (`credit + split credit - payments - credit note returns`), invoice status (PAID when paid_amount = total, else DUE), live shift drawer balance, and net profit (`gross_profit - operating_expenses`).
 
@@ -51,15 +53,21 @@ Derived values (never stored): product status, supplier due, customer Khata due 
 - **INV-7** Generate and print A4 sticker sheets with SVG barcodes, SKUs, retail prices, and batch/expiry metadata via `window.print()`.
 - **INV-8** Track product units of measure (`unit`), view unified chronological stock movement ledgers (`inventory:movements` across purchases, sales, returns, adjustments with cost redaction for Desk Clerks), preview margin/profit metrics, export active inventory CSVs, and create new suppliers inline without leaving the product form.
 - **INV-9** Display a live low-stock alert notification badge on `NavBar` and summary alert banner on `InventoryPage`, highlight items nearing their reorder threshold (`0 < quantity - reorder_level <= max(2, ceil(reorder_level * 0.25))`), and provide dedicated threshold filter chips (`All alerts`, `Out of stock`, `Low stock only`, `Nearing reorder`).
+- **INV-10** Encode real ISO/GS1 Code-128 Set B SVG barcodes (with Start B, modulo-103 checksum, and STOP patterns) alongside automatic `SB-<id>` fallback labels when an item has no custom SKU.
+- **INV-11** Support bulk physical stocktake sheets (`inventory:applyStocktake`) in Inventory that compute variance live and commit all changed counts atomically in one SQLite transaction (`COUNT_CORRECTION`).
+- **INV-12** Support fractional quantities up to 3 decimals for weight/volume units (`kg`, `g`, `L`, `ml`, `lb`, `oz`, `m`, `cm`) across Inventory, Suppliers, and Sales while keeping whole-integer validation for piece units.
 
 ### Suppliers and supplier invoices
 - **SUP-1** Create and edit suppliers (name required and unique). Archive instead of delete when invoices exist.
 - **SUP-2** Supplier list shows name, supplies (with supplied item count), last invoice date, and due (sum of total minus paid_amount over its invoices). A footer shows total dues across suppliers. Search by supplier name or supplies text.
-- **SUP-3** Create a supplier invoice: supplier, supplier's own invoice number (typed, required, unique per supplier), invoice date, at least one item (product, whole quantity > 0, unit cost >= 0), and an optional amount paid now (0 to total). Total is computed from the items. In one transaction: insert the invoice and items, add each quantity to the product's stock, set each product's cost to that item's unit cost, and set paid_amount.
+- **SUP-3** Create a supplier invoice: supplier, supplier's own invoice number (typed, required, unique per supplier), invoice date, at least one item (product, quantity > 0, unit cost >= 0), and an optional amount paid now (0 to total). Total is computed from the items. In one transaction: insert the invoice and items, add each quantity to the product's stock, set each product's cost to that item's unit cost, and set paid_amount.
 - **SUP-4** Record a payment against a supplier: amount > 0 and <= its total due. It is applied to the oldest unpaid invoices first (by invoice_date, then id), possibly part-paying the last one, and a `supplier_payments` row is written, all in one transaction.
 - **SUP-5** The supplier detail panel shows contact info, balance due, supplied items, and invoice history (invoice number, date, total, PAID/DUE stamp) where each row expands to its items.
 - **SUP-6** Allow quick-creating products for a chosen supplier directly inside supplier purchase invoices (`New invoice`), capture optional line batch numbers and expiry dates that update product records transactionally, and print supplier purchase invoices via `window.print()`.
 - **SUP-7** Support many-to-many supplier-product assignments (`supplier_products`) so a supplier can supply multiple inventory items and items can link to additional suppliers, with assignment checklists in Suppliers/Inventory, automatic invoice linking, and orphan protection preventing unlinking a product's last supplier.
+- **PO-1** Create and track multi-item Purchase Orders (`purchase_orders`, `purchase_order_items`) through `DRAFT`, `ORDERED`, `RECEIVED`, and `CANCELLED` states with printable PO previews.
+- **PO-2** Group low and out-of-stock products by their primary supplier (`po:suggestLowStock`) with suggested order quantities for one-click Draft or Ordered PO creation.
+- **PO-3** Convert an active Purchase Order into a supplier invoice (`po:convertToInvoice`) in one SQLite transaction, atomically receiving stock into Inventory and marking the PO `RECEIVED`.
 
 ### Sales
 - **SAL-1** The Sales screen has a date-time field (HTML `datetime-local`, local time) that defaults to the current moment and can be set to any past or future moment. Product picker with search by name or code and category chips. Adding a product creates an entry line with quantity (default 1, adjustable with minus/plus and typing) and unit price (defaults to the product price, editable).
@@ -70,7 +78,11 @@ Derived values (never stored): product status, supplier due, customer Khata due 
 - **SAL-6** Generate and print a professional A4 PDF invoice (and switchable 80mm thermal receipt) via `window.print()` for the current transaction (`PROFORMA INVOICE`) or any saved bill (`TAX INVOICE`), showing shop letterhead, PAN/VAT, customer details, itemized ledger, discount/VAT totals, and signatory lines.
 - **SAL-7** Park and resume incomplete bills locally (`localStorage`) and accept split tender payments (`SPLIT`) combining Cash, QR, and Credit amounts validated against the bill total.
 - **SAL-8** Process partial or full sales returns against saved bills in one SQLite transaction, restocking returned items, guarding against returning more than sold, reducing Khata due for credit notes, and printing Credit Notes.
-- **SAL-9** Provide a dedicated barcode scanner input handler (`F2`) and USB HID keyboard-wedge burst listener on Sales that immediately resolves scanned barcodes/SKUs via `sales:picker`, increments the active bill line, and surfaces clear in-stock, out-of-stock, or unknown-code status feedback.
+- **SAL-9** Provide a dedicated barcode scanner input handler (`F2`) and USB HID keyboard-wedge burst listener on Sales that immediately resolves scanned barcodes/SKUs or `SB-<id>` fallback labels via `sales:picker`, increments the active bill line, and surfaces clear in-stock, out-of-stock, or unknown-code status feedback.
+- **SAL-10** Store an optional shop payment QR image (`payment_qr_data_url`, `payment_qr_label`) in `settings` and display it live on QR/Split checkout and on printed A4 invoices and 80mm thermal receipts.
+- **SAL-11** Provide a POS cash tendered & change-due calculator, F-key checkout shortcuts (`F2` Scan, `F4` Park, `F8` Cash, `F9` QR, `F12` Save), and a non-blocking below-cost selling price guard with confirmation.
+- **SAL-12** Support fractional quantities in sales and returns for weight/volume items (`kg`, `g`, `L`, `ml`, etc.) with exact paisa rounding while enforcing integer quantities for piece items.
+- **SAL-13** Provide one-click native PDF saving (`pdf:saveCurrent`) via Electron `webContents.printToPDF` with sanitized filenames and `@media print` isolation across invoices, receipts, credit notes, Khata statements, barcode labels, supplier invoices, purchase orders, and Z-reports.
 
 ### Customers (Khata)
 - **CUS-1** Manage customer credit ledgers (`customers`, `customer_payments`), track overdue aging buckets (`0-15d`, `16-30d`, `30+d`) on unpaid bills, and print date-range A4 Khata account statements via `window.print()`.
@@ -141,12 +153,14 @@ Derived values (never stored): product status, supplier due, customer Khata due 
 
 ### Language & Localization
 - **LANG-1** Support switching the interface language between English (`en`) and Nepali (`ne`) on the startup Setup and Login cards and in Settings, translating all screen labels, navigation, dialogs, and validation messages contextually while persisting `app_language` in `settings` via `language:get` and `language:set`.
+- **LANG-2** Translate printable A4 Tax/Proforma Invoices, 80mm Thermal Receipts, Credit Notes, Customer Khata Account Statements, Barcode Label sheets, and Sales cart summaries across English (`en`) and Nepali (`ne`) with full dictionary key parity.
 
 ### Multi-User Live Synchronization
 - **SYNC-1** Configure multi-user shop sync modes (`standalone`, `host`, `terminal`) in `settings`, generate and regenerate timing-safe Pairing Keys (`SB-XXXX-XXXX-XXXX`), normalize Host LAN URLs, and verify Host reachability via `/api/pair-check`.
 - **SYNC-2** Run an embedded LAN HTTP Host Shop Server (`SyncHostServer`) with isolated per-terminal authentication sessions so Admin (`owner`) and Desk Clerk (`cashier`) terminals share one authoritative SQLite ledger and staff directory while preserving RBAC rules and preventing concurrent overselling.
 - **SYNC-3** Push real-time Server-Sent Events (`sync:event` / `/api/events`) whenever any user or terminal commits a domain mutation (`sales`, `inventory`, `customers`, `suppliers`, `expenses`, `shifts`, `staff`, `settings`) and synchronize multi-tab browser preview via `BroadcastChannel` + `localStorage`.
 - **SYNC-4** Provide Setup/Login terminal pairing controls, live NavBar sync badge + manual Sync button, Settings host/terminal configuration + live connected terminals monitor, and automatic background screen refresh across all views.
+- **SYNC-5** Queue Cash and QR bills locally FIFO (`localStorage`) on Desk Clerk terminals whenever the Host Shop Server is temporarily unreachable, block offline Khata credit sales with a clear alert, surface a queued counter badge in `NavBar`, and flush queued bills automatically upon reconnection or manual `Sync`.
 
 ## 3. Screens and visual language
 

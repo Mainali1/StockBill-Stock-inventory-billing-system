@@ -613,4 +613,107 @@ describe("INV-9 requirement tests", () => {
   });
 });
 
+describe("INV-11 and INV-12 requirement tests", () => {
+  it("INV-11: bulk stocktake updates multiple products in one transaction and records COUNT_CORRECTION movements", () => {
+    const db = openDatabase(":memory:");
+    const supplierId = ensureSupplier(db);
+
+    const p1 = inventoryRepo.saveProduct(db, {
+      name: "Basmati Rice",
+      code: "BR1",
+      category: "Grocery",
+      unit: "kg",
+      supplierId,
+      cost: 12000,
+      price: 15000,
+      quantity: 20,
+      reorderLevel: 5,
+    }).product;
+
+    const p2 = inventoryRepo.saveProduct(db, {
+      name: "Soap Bar",
+      code: "SB1",
+      category: "Personal",
+      unit: "pcs",
+      supplierId,
+      cost: 3000,
+      price: 4500,
+      quantity: 12,
+      reorderLevel: 4,
+    }).product;
+
+    const result = inventoryRepo.applyStocktake(db, {
+      entries: [
+        { productId: p1.id, countedQty: 18.25 },
+        { productId: p2.id, countedQty: 12 }, // unchanged
+      ],
+      note: "Monthly physical count",
+      actorUsername: "admin",
+    });
+
+    expect(result.adjustedCount).toBe(1);
+    expect(result.unchangedCount).toBe(1);
+    expect(inventoryRepo.getProductDtoById(db, p1.id)?.quantity).toBe(18.25);
+    expect(inventoryRepo.getProductDtoById(db, p2.id)?.quantity).toBe(12);
+
+    const moves = inventoryRepo.listStockMovements(db, p1.id, { includePurchaseCost: true });
+    const countMove = moves.find((m) => m.type === "ADJUSTMENT");
+    expect(countMove).toMatchObject({
+      delta: -1.75,
+      reference: "COUNT_CORRECTION",
+      note: "Monthly physical count",
+    });
+
+    // Rejects discrete pcs non-integer counted qty and leaves DB untouched
+    expect(() =>
+      inventoryRepo.applyStocktake(db, {
+        entries: [{ productId: p2.id, countedQty: 10.5 }],
+        actorUsername: "admin",
+      }),
+    ).toThrow(/Invalid counted quantity for Soap Bar/i);
+    expect(inventoryRepo.getProductDtoById(db, p2.id)?.quantity).toBe(12);
+  });
+
+  it("INV-12: allows fractional quantities (up to 3 decimals) for kg/g/L/ml and still rejects decimals for pcs", () => {
+    const db = openDatabase(":memory:");
+    const supplierId = ensureSupplier(db);
+
+    const { product: sugar } = inventoryRepo.saveProduct(db, {
+      name: "Bulk Sugar",
+      code: "SUG-KG",
+      category: "Grocery",
+      unit: "kg",
+      supplierId,
+      cost: 9000,
+      price: 11000,
+      quantity: 12.75,
+      reorderLevel: 2.5,
+    });
+
+    expect(sugar.quantity).toBe(12.75);
+    expect(sugar.reorderLevel).toBe(2.5);
+
+    const adj = inventoryRepo.adjustProductStock(db, {
+      productId: sugar.id,
+      delta: -0.25,
+      reason: "DAMAGED",
+      note: "Spilled pack",
+    });
+    expect(adj.product.quantity).toBe(12.5);
+
+    expect(() =>
+      inventoryRepo.saveProduct(db, {
+        name: "Packet Noodles",
+        code: "NOOD",
+        category: "Grocery",
+        unit: "pcs",
+        supplierId,
+        cost: 2000,
+        price: 2500,
+        quantity: 2.5,
+        reorderLevel: 5,
+      }),
+    ).toThrow("Enter a whole number of 0 or more.");
+  });
+});
 

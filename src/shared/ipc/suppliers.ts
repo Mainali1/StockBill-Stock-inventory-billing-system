@@ -79,6 +79,65 @@ export interface InvoiceInput {
   paidNow: number;
 }
 
+export type PurchaseOrderStatus = "DRAFT" | "ORDERED" | "RECEIVED" | "CANCELLED";
+
+export interface PurchaseOrderItemDto {
+  productId: number;
+  productName: string;
+  productCode: string | null;
+  unit: string;
+  quantity: number;
+  unitCost: number;
+}
+
+export interface PurchaseOrderDto {
+  id: number;
+  poNo: string;
+  supplierId: number;
+  supplierName: string;
+  orderDate: string;
+  expectedDate: string | null;
+  status: PurchaseOrderStatus;
+  notes: string | null;
+  receivedInvoiceId: number | null;
+  receivedInvoiceNo: string | null;
+  createdAt: string;
+  total: number;
+  items: PurchaseOrderItemDto[];
+}
+
+export interface PurchaseOrderCreateInput {
+  supplierId: number;
+  orderDate: string;
+  expectedDate?: string | null;
+  notes?: string | null;
+  status?: "DRAFT" | "ORDERED";
+  items: {
+    productId: number;
+    quantity: number;
+    unitCost: number;
+  }[];
+}
+
+export interface LowStockReorderItemDto {
+  productId: number;
+  productName: string;
+  productCode: string | null;
+  unit: string;
+  onHand: number;
+  reorderLevel: number;
+  suggestedQty: number;
+  unitCost: number;
+}
+
+export interface LowStockReorderGroupDto {
+  supplierId: number;
+  supplierName: string;
+  supplierPhone: string | null;
+  items: LowStockReorderItemDto[];
+  estimatedTotal: number;
+}
+
 export interface SuppliersChannels {
   "suppliers:listActive": { in: void; out: { id: number; name: string }[] };
   "suppliers:productOptions": {
@@ -95,4 +154,13 @@ export interface SuppliersChannels {
   };
   "invoices:create": { in: InvoiceInput; out: InvoiceDto };
   "payments:record": { in: { supplierId: number; amount: number }; out: SupplierDetailDto };
+  "po:list": { in: { supplierId?: number; status?: PurchaseOrderStatus } | void; out: PurchaseOrderDto[] };
+  "po:suggestLowStock": { in: void; out: LowStockReorderGroupDto[] };
+  "po:create": { in: PurchaseOrderCreateInput; out: PurchaseOrderDto };
+  "po:updateStatus": { in: { id: number; status: "DRAFT" | "ORDERED" | "CANCELLED" }; out: PurchaseOrderDto };
+  "po:convertToInvoice": {
+    in: { poId: number; invoiceNo: string; invoiceDate: string; paidNow: number };
+    out: { po: PurchaseOrderDto; invoice: InvoiceDto };
+  };
 }
+

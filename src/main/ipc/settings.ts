@@ -9,6 +9,8 @@ import { nowDbDateTime } from "../domain/dates";
 import { DomainError } from "../domain/errors";
 import { handle, type HandlerContext } from "./handle";
 
+const DATA_URL_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i;
+
 export const saveSettingsSchema = z.object({
   shopName: z.string().trim().min(1, "Shop name is required.").max(120),
   address: z.string().max(240),
@@ -16,6 +18,16 @@ export const saveSettingsSchema = z.object({
   panVatNo: z.string().max(40),
   defaultTaxRate: z.number().min(0).max(100),
   receiptFooter: z.string().max(240),
+  paymentQrLabel: z.string().max(80).optional(),
+  paymentQrDataUrl: z
+    .string()
+    .max(700_000, "Payment QR image is too large (max 500 KB).")
+    .refine(
+      (val) => val === "" || DATA_URL_IMAGE_RE.test(val),
+      "Upload a valid PNG, JPEG, or WebP QR image.",
+    )
+    .nullable()
+    .optional(),
 });
 
 export const createStaffSchema = z.object({
@@ -40,6 +52,7 @@ export const resetStaffPasswordSchema = z.object({
 
 function readShopSettings(db: BetterSqlite3.Database): ShopSettingsDto {
   const taxRaw = Number(settingsRepo.get(db, "default_tax_rate") ?? "13");
+  const rawQr = settingsRepo.get(db, "payment_qr_data_url");
   return {
     shopName: settingsRepo.get(db, "shop_name") ?? "",
     address: settingsRepo.get(db, "shop_address") ?? "",
@@ -47,6 +60,8 @@ function readShopSettings(db: BetterSqlite3.Database): ShopSettingsDto {
     panVatNo: settingsRepo.get(db, "shop_pan_vat") ?? "",
     defaultTaxRate: Number.isFinite(taxRaw) ? taxRaw : 13,
     receiptFooter: settingsRepo.get(db, "receipt_footer") ?? "",
+    paymentQrLabel: settingsRepo.get(db, "payment_qr_label") ?? "",
+    paymentQrDataUrl: rawQr && DATA_URL_IMAGE_RE.test(rawQr) ? rawQr : null,
   };
 }
 
@@ -73,6 +88,12 @@ export function buildSettingsHandlers() {
         settingsRepo.set(ctx.db, "shop_pan_vat", input.panVatNo.trim());
         settingsRepo.set(ctx.db, "default_tax_rate", String(input.defaultTaxRate));
         settingsRepo.set(ctx.db, "receipt_footer", input.receiptFooter.trim());
+        if (input.paymentQrLabel !== undefined) {
+          settingsRepo.set(ctx.db, "payment_qr_label", input.paymentQrLabel.trim());
+        }
+        if (input.paymentQrDataUrl !== undefined) {
+          settingsRepo.set(ctx.db, "payment_qr_data_url", input.paymentQrDataUrl ?? "");
+        }
       })();
       recordAuditSafe(ctx.db, ctx.session, {
         action: "SETTINGS_UPDATED",

@@ -9,11 +9,11 @@ flowchart LR
 
     uc1(["Set up shop (AUTH-1)"])
     uc2(["Sign in (AUTH-2, AUTH-3)"])
-    uc3(["Manage products, alerts, batches & barcode labels (INV-1 to INV-9)"])
+    uc3(["Manage products, barcodes, stocktake & decimal units (INV-1 to INV-12)"])
     uc4(["Manage suppliers & multi-item links (SUP-1, SUP-2, SUP-5, SUP-7)"])
-    uc5(["Record supplier invoice & restock orders (SUP-3, SUP-6, DASH-7)"])
+    uc5(["Record supplier invoices & purchase orders (SUP-3, SUP-6, PO-1 to PO-3, DASH-7)"])
     uc6(["Record supplier payment (SUP-4)"])
-    uc7(["Record sales, barcode scan, split pay & PDFs (SAL-1, SAL-2, SAL-6, SAL-7, SAL-9)"])
+    uc7(["Record sales, barcode scan, QR, shortcuts & native PDFs (SAL-1, SAL-2, SAL-6, SAL-7, SAL-9 to SAL-13)"])
     uc8(["Review, return & credit note sales (SAL-3, SAL-4, SAL-8)"])
     uc9(["Open/close cash shifts & print Z-Reports (ZREP-1)"])
     uc10(["Manage customer Khata, aging & statements (CUS-1)"])
@@ -24,8 +24,8 @@ flowchart LR
     uc15(["Configure & restore automated SQLite backups (BKP-1 to BKP-8)"])
     uc16(["Check & install GitHub updates (UPD-1 to UPD-6)"])
     uc17(["Switch windowed, bordered & borderless display modes (WIN-1)"])
-    uc18(["Choose English or Nepali interface language (LANG-1)"])
-    uc19(["Pair terminals & sync multi-user shop data live (SYNC-1 to SYNC-4)"])
+    uc18(["Choose English or Nepali language & print sheets (LANG-1, LANG-2)"])
+    uc19(["Pair terminals, queue offline bills & sync live (SYNC-1 to SYNC-5)"])
 
     owner --- uc1
     owner --- uc2
@@ -66,9 +66,9 @@ the left, linked by plain lines to rounded use-case nodes.
 
 - **Set up shop** runs once, on first launch, and signs the initial owner in. Every later start uses **Sign in**.
   Session, role, and audit checks across every screen and IPC channel are covered by AUTH-3, RBAC-1 to RBAC-7, and AUD-1.
-- **Record supplier invoice** adds stock and creates an amount owed, and can be launched pre-filled directly from Dashboard low-stock rows (`DASH-7`). **Record supplier payment** reduces that amount, oldest invoice first.
-- **Manage products, batches & barcode labels** tracks expiry dates, damaged/expired stock adjustments (`INV-6`), CSV imports, and A4 SVG barcode sticker sheets (`INV-7`).
-- **Record sales, split pay, park bills & print PDFs** supports local cart parking, Cash+QR+Credit split tenders (`SAL-7`), A4 PDF invoices / 80mm receipts (`SAL-6`), transactional returns & Credit Notes (`SAL-8`), and end-of-day Cash Shift / Z-Report drawer reconciliation (`ZREP-1`).
+- **Record supplier invoices & purchase orders** drafts multi-item Purchase Orders (`PO-1`), auto-groups low-stock reorder lists by supplier (`PO-2`), receives POs directly into stock (`PO-3`), and launches pre-filled restock invoices from Dashboard (`DASH-7`). **Record supplier payment** reduces dues oldest invoice first.
+- **Manage products, barcodes & stocktake** encodes Code-128 Set B + `SB-<id>` barcodes (`INV-10`), supports batch/expiry filters and A4 SVG label sheets (`INV-6`, `INV-7`), runs transactional bulk physical stocktakes (`INV-11`), and allows decimal quantities for weight/volume units (`INV-12`).
+- **Record sales, QR, shortcuts & native PDFs** supports local cart parking, Cash+QR+Credit split tenders (`SAL-7`), shop payment QR (`SAL-10`), cash change calculator, POS F-key hotkeys, below-cost warnings (`SAL-11`), decimal units (`SAL-12`), one-click native PDF saving & bilingual EN/NE print sheets (`SAL-13`, `LANG-2`), transactional returns (`SAL-8`), and Z-Reports (`ZREP-1`).
 - **Manage customer Khata** tracks customer dues across single/split credit sales, overdue aging buckets, payments, and printable A4 account statements (`CUS-1`).
-- **View reports & operating net profit** tracks categorized shop expenses (`EXP-1`) and subtracts them from Gross Profit to show true Net Profit alongside Sales, Stock, and Supplier dues (`REP-1` to `REP-7`).
+- **Pair terminals & offline resilience** lets Desk Clerk terminals sync live with the Admin Host (`SYNC-1` to `SYNC-4`) and safely queue Cash/QR sales locally when the Host is temporarily offline (`SYNC-5`).
 - **Configure & restore automated SQLite backups** (`BKP-1` to `BKP-8`) and **Check & install GitHub updates** (`UPD-1` to `UPD-6`) keep shop data durable and recoverable in one click.

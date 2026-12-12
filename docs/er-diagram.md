@@ -1,6 +1,6 @@
 # Entity relationship diagram
 
-The database has nineteen tables across core stock-keeping, multi-supplier assignments, customer Khata ledgers, multi-tender billing & returns, expenses, cash shifts, and audit logging. The exact column definitions, constraints and indexes are in
+The database has twenty-one tables across core stock-keeping, multi-supplier assignments, purchase orders, customer Khata ledgers, multi-tender billing & returns, expenses, cash shifts, and audit logging. The exact column definitions, constraints and indexes are in
 [`schema.sql`](schema.sql), which mirrors the migrations. `tests/docs.test.ts` fails if this diagram
 and the migrated schema disagree about a table or a column.
 
@@ -160,6 +160,26 @@ erDiagram
         INTEGER product_id PK
     }
 
+    purchase_orders {
+        INTEGER id PK
+        TEXT po_no UK
+        INTEGER supplier_id FK
+        TEXT order_date
+        TEXT expected_date
+        TEXT status
+        TEXT notes
+        INTEGER received_invoice_id FK
+        TEXT created_at
+    }
+
+    purchase_order_items {
+        INTEGER id PK
+        INTEGER po_id FK
+        INTEGER product_id FK
+        REAL quantity
+        INTEGER unit_cost
+    }
+
     expenses {
         INTEGER id PK
         TEXT expense_date
@@ -210,8 +230,12 @@ erDiagram
     products ||--o{ sale_bill_items : "billed in"
     products ||--o{ sale_return_items : "returned in"
     suppliers ||--o{ supplier_invoices : "bills through"
+    suppliers ||--o{ purchase_orders : "ordered via"
     suppliers ||--o{ supplier_payments : "is paid by"
     supplier_invoices ||--|{ supplier_invoice_items : "lists"
+    purchase_orders ||--|{ purchase_order_items : "requests"
+    purchase_orders |o--o| supplier_invoices : "received as"
+    products ||--o{ purchase_order_items : "ordered in"
     products ||--o{ sales : "is sold in"
     products ||--o{ supplier_invoice_items : "is received in"
 ```

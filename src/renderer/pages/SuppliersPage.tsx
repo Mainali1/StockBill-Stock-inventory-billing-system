@@ -6,6 +6,8 @@ import type {
   SupplierInput,
   InvoiceDto,
   InvoiceInput,
+  LowStockReorderGroupDto,
+  PurchaseOrderDto,
 } from "@shared/ipc/suppliers";
 import type { ShopSettingsDto } from "@shared/ipc/settings";
 import { ApiCallError, call } from "../api";
@@ -27,7 +29,9 @@ import {
   formatTable,
 } from "../money";
 import { todayDb, formatShort } from "../dates";
+import { saveElementAsPdf } from "../printPdf";
 import { useTranslation } from "../i18n";
+import { formatQty, isFractionalUnit, isValidUnitQty, lineAmount, roundQty } from "@shared/units";
 
 interface ProductOption {
   id: number;
@@ -60,7 +64,7 @@ export function SuppliersPage(): React.JSX.Element {
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
 
-  const [mode, setMode] = useState<"detail" | "supplierForm" | "invoiceForm">("detail");
+  const [mode, setMode] = useState<"detail" | "supplierForm" | "invoiceForm" | "poForm">("detail");
   const [isNewSupplier, setIsNewSupplier] = useState(false);
 
   const [supplierFormData, setSupplierFormData] = useState<SupplierInput>({
@@ -108,6 +112,32 @@ export function SuppliersPage(): React.JSX.Element {
   const [assignSaving, setAssignSaving] = useState(false);
   const [assignError, setAssignError] = useState<string | null>(null);
 
+  // Purchase Orders & Reorder state
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderDto[]>([]);
+  const [expandedPoIds, setExpandedPoIds] = useState<Set<number>>(new Set());
+  const [printingPo, setPrintingPo] = useState<PurchaseOrderDto | null>(null);
+
+  const [poOrderDate, setPoOrderDate] = useState(todayDb());
+  const [poExpectedDate, setPoExpectedDate] = useState("");
+  const [poNotes, setPoNotes] = useState("");
+  const [poStatusChoice, setPoStatusChoice] = useState<"DRAFT" | "ORDERED">("ORDERED");
+  const [poItems, setPoItems] = useState<{ productId: number; quantity: string; unitCostRupees: string }[]>([]);
+  const [poFieldErrors, setPoFieldErrors] = useState<Record<string, string>>({});
+  const [poSaving, setPoSaving] = useState(false);
+
+  const [receivePoTarget, setReceivePoTarget] = useState<PurchaseOrderDto | null>(null);
+  const [receiveInvNo, setReceiveInvNo] = useState("");
+  const [receiveInvDate, setReceiveInvDate] = useState(todayDb());
+  const [receivePaidRupees, setReceivePaidRupees] = useState("0");
+  const [receiveError, setReceiveError] = useState<string | null>(null);
+  const [receiveSaving, setReceiveSaving] = useState(false);
+
+  const [reorderOpen, setReorderOpen] = useState(false);
+  const [reorderLoading, setReorderLoading] = useState(false);
+  const [reorderGroups, setReorderGroups] = useState<LowStockReorderGroupDto[]>([]);
+  const [reorderQtyMap, setReorderQtyMap] = useState<Record<number, string>>({});
+  const [reorderCreatingSuppId, setReorderCreatingSuppId] = useState<number | null>(null);
+
   const newInvoiceOpenerRef = useRef<HTMLElement | null>(null);
   const recordPaymentOpenerRef = useRef<HTMLElement | null>(null);
 
@@ -120,11 +150,23 @@ export function SuppliersPage(): React.JSX.Element {
     }, 200);
   };
 
+  const loadSupplierPurchaseOrders = useCallback(async (supplierId: number) => {
+    try {
+      const list = await call("po:list", { supplierId });
+      if (Array.isArray(list)) {
+        setPurchaseOrders(list);
+      }
+    } catch {
+      // Ignore in partial test mocks
+    }
+  }, []);
+
   const loadSupplierDetail = useCallback(async (id: number, preserveRestock = false) => {
     try {
       setLoadingDetail(true);
       const detail = await call("suppliers:get", { id });
       setSelectedSupplierDetail(detail);
+      void loadSupplierPurchaseOrders(id);
       if (!preserveRestock) {
         setSearchParams({ supplier: String(id) });
       }
@@ -134,7 +176,7 @@ export function SuppliersPage(): React.JSX.Element {
     } finally {
       setLoadingDetail(false);
     }
-  }, [setSearchParams, toastError]);
+  }, [loadSupplierPurchaseOrders, setSearchParams, toastError]);
 
   const searchParamsRef = useRef(searchParams);
   searchParamsRef.current = searchParams;
@@ -204,7 +246,16 @@ export function SuppliersPage(): React.JSX.Element {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (assignItemsOpen) {
+        if (reorderOpen) {
+          e.preventDefault();
+          setReorderOpen(false);
+        } else if (receivePoTarget) {
+          e.preventDefault();
+          setReceivePoTarget(null);
+        } else if (printingPo) {
+          e.preventDefault();
+          setPrintingPo(null);
+        } else if (assignItemsOpen) {
           e.preventDefault();
           setAssignItemsOpen(false);
         } else if (quickProdOpen) {
@@ -217,7 +268,7 @@ export function SuppliersPage(): React.JSX.Element {
           e.preventDefault();
           setPaymentDialogOpen(false);
           recordPaymentOpenerRef.current?.focus();
-        } else if (mode === "invoiceForm") {
+        } else if (mode === "invoiceForm" || mode === "poForm") {
           e.preventDefault();
           setMode("detail");
           newInvoiceOpenerRef.current?.focus();
@@ -226,7 +277,16 @@ export function SuppliersPage(): React.JSX.Element {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [assignItemsOpen, quickProdOpen, printingInvoice, paymentDialogOpen, mode]);
+  }, [
+    reorderOpen,
+    receivePoTarget,
+    printingPo,
+    assignItemsOpen,
+    quickProdOpen,
+    printingInvoice,
+    paymentDialogOpen,
+    mode,
+  ]);
 
   useEffect(() => {
     const suppIdParam = searchParams.get("supplier");
@@ -518,18 +578,19 @@ export function SuppliersPage(): React.JSX.Element {
   const computedInvoiceTotal = useMemo(() => {
     let tot = 0;
     for (const item of invoiceItems) {
-      const q = parseInt(item.quantity, 10);
-      if (Number.isInteger(q) && q > 0) {
+      const prod = productOptions.find((p) => p.id === item.productId);
+      const q = Number(item.quantity);
+      if (isValidUnitQty(q, prod?.unit, { positive: true })) {
         try {
           const costPaisa = rupeesToPaisa(item.unitCostRupees);
-          tot += q * costPaisa;
+          tot += lineAmount(roundQty(q), costPaisa);
         } catch {
           // ignore parsing error while typing
         }
       }
     }
     return tot;
-  }, [invoiceItems]);
+  }, [invoiceItems, productOptions]);
 
   const handleSaveInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -555,10 +616,14 @@ export function SuppliersPage(): React.JSX.Element {
       }
       seenProds.add(it.productId);
 
-      const q = parseInt(it.quantity, 10);
-      if (!Number.isInteger(q) || q < 1) {
-        errors["quantity"] = "Enter a whole number of 1 or more.";
+      const prod = productOptions.find((p) => p.id === it.productId);
+      const rawQty = Number(it.quantity);
+      if (!isValidUnitQty(rawQty, prod?.unit, { positive: true })) {
+        errors["quantity"] = isFractionalUnit(prod?.unit)
+          ? "Enter a quantity greater than 0 (up to 3 decimals)."
+          : "Enter a whole number of 1 or more.";
       }
+      const q = Number.isFinite(rawQty) ? roundQty(rawQty) : 0;
 
       let costP = 0;
       try {
@@ -720,6 +785,272 @@ export function SuppliersPage(): React.JSX.Element {
     }
   };
 
+  // --- Purchase Orders & Reorder handlers ---
+  const togglePoExpanded = (poId: number) => {
+    setExpandedPoIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(poId)) next.delete(poId);
+      else next.add(poId);
+      return next;
+    });
+  };
+
+  const handleOpenNewPo = () => {
+    if (!selectedSupplierDetail) return;
+    setPoOrderDate(todayDb());
+    setPoExpectedDate("");
+    setPoNotes("");
+    setPoStatusChoice("ORDERED");
+    const supplied = selectedSupplierDetail.suppliedProducts ?? [];
+    const defaultProd =
+      supplied[0]
+        ? productOptions.find((p) => p.id === supplied[0]!.id) ?? productOptions[0]
+        : productOptions[0];
+    setPoItems(
+      defaultProd
+        ? [
+            {
+              productId: defaultProd.id,
+              quantity: "1",
+              unitCostRupees: paisaToRupeesString(defaultProd.cost),
+            },
+          ]
+        : [],
+    );
+    setPoFieldErrors({});
+    setMode("poForm");
+  };
+
+  const handleAddPoItem = () => {
+    if (productOptions.length === 0) return;
+    const used = new Set(poItems.map((it) => it.productId));
+    const nextProd = productOptions.find((p) => !used.has(p.id)) ?? productOptions[0]!;
+    setPoItems((prev) => [
+      ...prev,
+      {
+        productId: nextProd.id,
+        quantity: "1",
+        unitCostRupees: paisaToRupeesString(nextProd.cost),
+      },
+    ]);
+  };
+
+  const handlePoItemChange = (
+    idx: number,
+    field: "productId" | "quantity" | "unitCostRupees",
+    value: string,
+  ) => {
+    setPoItems((prev) => {
+      const next = [...prev];
+      const item = { ...next[idx]! };
+      if (field === "productId") {
+        const pid = Number(value);
+        item.productId = pid;
+        const found = productOptions.find((p) => p.id === pid);
+        if (found) item.unitCostRupees = paisaToRupeesString(found.cost);
+      } else if (field === "quantity") {
+        item.quantity = value;
+      } else {
+        item.unitCostRupees = value;
+      }
+      next[idx] = item;
+      return next;
+    });
+  };
+
+  const computedPoTotal = useMemo(() => {
+    let total = 0;
+    for (const item of poItems) {
+      const prod = productOptions.find((p) => p.id === item.productId);
+      const q = Number(item.quantity);
+      if (isValidUnitQty(q, prod?.unit, { positive: true })) {
+        try {
+          total += lineAmount(roundQty(q), rupeesToPaisa(item.unitCostRupees));
+        } catch {
+          // ignore typing error
+        }
+      }
+    }
+    return total;
+  }, [poItems, productOptions]);
+
+  const handleSavePo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSupplierDetail || poSaving) return;
+    setPoFieldErrors({});
+    const errs: Record<string, string> = {};
+    if (!poOrderDate.trim()) errs["orderDate"] = "Enter a valid date.";
+    if (poItems.length === 0) errs["items"] = "Add at least one item.";
+    const seen = new Set<number>();
+    const payloadItems: { productId: number; quantity: number; unitCost: number }[] = [];
+    for (const it of poItems) {
+      if (seen.has(it.productId)) {
+        errs["items"] = "Each product can appear only once per purchase order.";
+      }
+      seen.add(it.productId);
+      const prod = productOptions.find((p) => p.id === it.productId);
+      const q = Number(it.quantity);
+      if (!isValidUnitQty(q, prod?.unit, { positive: true })) {
+        errs["quantity"] = isFractionalUnit(prod?.unit)
+          ? "Enter a quantity greater than 0 (up to 3 decimals)."
+          : "Enter a whole number of 1 or more.";
+      }
+      let costP = 0;
+      try {
+        costP = rupeesToPaisa(it.unitCostRupees);
+      } catch {
+        errs["unitCost"] = "Enter an amount of 0 or more, with at most 2 decimals.";
+      }
+      payloadItems.push({ productId: it.productId, quantity: roundQty(q), unitCost: costP });
+    }
+    if (Object.keys(errs).length > 0) {
+      setPoFieldErrors(errs);
+      return;
+    }
+
+    try {
+      setPoSaving(true);
+      const created = await call("po:create", {
+        supplierId: selectedSupplierDetail.id,
+        orderDate: poOrderDate.trim(),
+        expectedDate: poExpectedDate.trim() || null,
+        notes: poNotes.trim() || null,
+        status: poStatusChoice,
+        items: payloadItems,
+      });
+      success(`Created ${created.poNo}.`);
+      setMode("detail");
+      await loadSupplierPurchaseOrders(selectedSupplierDetail.id);
+    } catch (err: unknown) {
+      if (err instanceof ApiCallError && err.fields) {
+        setPoFieldErrors(err.fields);
+      } else {
+        toastError(err instanceof Error ? err.message : "Failed to create purchase order.");
+      }
+    } finally {
+      setPoSaving(false);
+    }
+  };
+
+  const handleUpdatePoStatus = async (poId: number, status: "ORDERED" | "CANCELLED") => {
+    if (!selectedSupplierDetail) return;
+    try {
+      await call("po:updateStatus", { id: poId, status });
+      await loadSupplierPurchaseOrders(selectedSupplierDetail.id);
+      success(`Purchase order marked ${status}.`);
+    } catch (err: unknown) {
+      toastError(err instanceof Error ? err.message : "Could not update purchase order.");
+    }
+  };
+
+  const handleOpenReceivePo = (po: PurchaseOrderDto) => {
+    setReceivePoTarget(po);
+    setReceiveInvNo(po.poNo.replace("PO-", "INV-"));
+    setReceiveInvDate(todayDb());
+    setReceivePaidRupees("0");
+    setReceiveError(null);
+  };
+
+  const handleConfirmReceivePo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!receivePoTarget || !selectedSupplierDetail || receiveSaving) return;
+    setReceiveError(null);
+    if (!receiveInvNo.trim()) {
+      setReceiveError("Invoice number is required.");
+      return;
+    }
+    let paidNow = 0;
+    try {
+      paidNow = rupeesToPaisa(receivePaidRupees || "0");
+    } catch {
+      setReceiveError("Enter a valid paid amount (up to 2 decimals).");
+      return;
+    }
+    try {
+      setReceiveSaving(true);
+      const res = await call("po:convertToInvoice", {
+        poId: receivePoTarget.id,
+        invoiceNo: receiveInvNo.trim(),
+        invoiceDate: receiveInvDate.trim(),
+        paidNow,
+      });
+      setReceivePoTarget(null);
+      success(`Received ${res.po.poNo} as invoice ${res.invoice.invoiceNo}.`);
+      await Promise.all([
+        loadSuppliersList(selectedSupplierDetail.id),
+        loadSupplierDetail(selectedSupplierDetail.id, true),
+        loadProductOptions(),
+      ]);
+      window.dispatchEvent(new CustomEvent("stockbill:inventory-updated"));
+    } catch (err: unknown) {
+      setReceiveError(err instanceof Error ? err.message : "Failed to receive purchase order.");
+    } finally {
+      setReceiveSaving(false);
+    }
+  };
+
+  const handleOpenReorderModal = async () => {
+    setReorderOpen(true);
+    setReorderLoading(true);
+    try {
+      const groups = await call("po:suggestLowStock", undefined);
+      if (Array.isArray(groups)) {
+        setReorderGroups(groups);
+        const qtyMap: Record<number, string> = {};
+        for (const g of groups) {
+          for (const it of g.items) {
+            qtyMap[it.productId] = String(it.suggestedQty);
+          }
+        }
+        setReorderQtyMap(qtyMap);
+      }
+    } catch (err: unknown) {
+      toastError(err instanceof Error ? err.message : "Failed to load reorder suggestions.");
+    } finally {
+      setReorderLoading(false);
+    }
+  };
+
+  const handleCreatePoFromReorder = async (
+    group: LowStockReorderGroupDto,
+    status: "DRAFT" | "ORDERED",
+  ) => {
+    if (reorderCreatingSuppId !== null) return;
+    const items = group.items
+      .map((it) => {
+        const qty = Number(reorderQtyMap[it.productId] ?? it.suggestedQty);
+        return {
+          productId: it.productId,
+          quantity: Number.isFinite(qty) && qty > 0 ? qty : 0,
+          unitCost: it.unitCost,
+        };
+      })
+      .filter((it) => it.quantity > 0);
+    if (items.length === 0) {
+      toastError("Set at least one item quantity above 0.");
+      return;
+    }
+
+    try {
+      setReorderCreatingSuppId(group.supplierId);
+      const created = await call("po:create", {
+        supplierId: group.supplierId,
+        orderDate: todayDb(),
+        status,
+        items,
+      });
+      success(t("po.reorderCreatedToast", { poNo: created.poNo, supplier: group.supplierName }));
+      setReorderGroups((prev) => prev.filter((g) => g.supplierId !== group.supplierId));
+      if (selectedSupplierDetail?.id === group.supplierId) {
+        void loadSupplierPurchaseOrders(group.supplierId);
+      }
+    } catch (err: unknown) {
+      toastError(err instanceof Error ? err.message : "Failed to create purchase order.");
+    } finally {
+      setReorderCreatingSuppId(null);
+    }
+  };
+
   const columns: Column<SupplierSummaryDto>[] = [
     {
       header: t("sup.colSupplier"),
@@ -799,13 +1130,22 @@ export function SuppliersPage(): React.JSX.Element {
           title={t("sup.title")}
           subtitle={t("sup.subtitleAlt")}
           right={
-            <Button
-              variant="primary"
-              onClick={handleOpenAddSupplier}
-              style={{ minHeight: "40px" }}
-            >
-              {t("sup.addSupplier")}
-            </Button>
+            <div style={{ display: "flex", gap: "var(--space-2)" }}>
+              <Button
+                variant="secondary"
+                onClick={handleOpenReorderModal}
+                style={{ minHeight: "40px" }}
+              >
+                {t("po.reorderLowStockBtn")}
+              </Button>
+              <Button
+                variant="primary"
+                onClick={handleOpenAddSupplier}
+                style={{ minHeight: "40px" }}
+              >
+                {t("sup.addSupplier")}
+              </Button>
+            </div>
           }
         />
 
@@ -1079,8 +1419,8 @@ export function SuppliersPage(): React.JSX.Element {
                               <TextInput
                                 mono
                                 type="number"
-                                min="1"
-                                step="1"
+                                min={isFractionalUnit(prodOpt?.unit) ? "0.001" : "1"}
+                                step={isFractionalUnit(prodOpt?.unit) ? "0.001" : "1"}
                                 value={item.quantity}
                                 onChange={(e) =>
                                   handleInvoiceItemChange(idx, "quantity", e.target.value)
@@ -1224,6 +1564,197 @@ export function SuppliersPage(): React.JSX.Element {
                     </Button>
                     <Button type="submit" variant="primary" style={{ flex: 2 }}>
                       {t("sup.saveInvoice")}
+                    </Button>
+                  </div>
+                </form>
+              </Panel>
+            )}
+
+            {mode === "poForm" && selectedSupplierDetail && (
+              <Panel title={t("po.formTitle")}>
+                <form
+                  onSubmit={handleSavePo}
+                  style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}
+                >
+                  <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                    <div style={{ flex: 1 }}>
+                      <Field label={t("po.orderDate")} error={poFieldErrors["orderDate"]}>
+                        <TextInput
+                          mono
+                          type="date"
+                          value={poOrderDate}
+                          onChange={(e) => setPoOrderDate(e.target.value)}
+                        />
+                      </Field>
+                    </div>
+                    <div style={{ flex: 1 }}>
+                      <Field label={t("po.expectedDate")} error={poFieldErrors["expectedDate"]}>
+                        <TextInput
+                          mono
+                          type="date"
+                          value={poExpectedDate}
+                          onChange={(e) => setPoExpectedDate(e.target.value)}
+                        />
+                      </Field>
+                    </div>
+                  </div>
+
+                  <Field label={t("po.initialStatus")}>
+                    <Select
+                      value={poStatusChoice}
+                      onChange={(e) => setPoStatusChoice(e.target.value as "DRAFT" | "ORDERED")}
+                    >
+                      <option value="ORDERED">{t("po.statusOrdered")}</option>
+                      <option value="DRAFT">{t("po.statusDraft")}</option>
+                    </Select>
+                  </Field>
+
+                  <div>
+                    <div
+                      style={{
+                        fontSize: "var(--text-xs)",
+                        fontWeight: 600,
+                        letterSpacing: "0.08em",
+                        textTransform: "uppercase",
+                        color: "var(--ink-soft)",
+                        marginBottom: "var(--space-2)",
+                      }}
+                    >
+                      {t("sup.itemsHeading")}
+                    </div>
+
+                    {poItems.map((item, idx) => {
+                      const prodOpt = productOptions.find((p) => p.id === item.productId);
+                      const fractional = isFractionalUnit(prodOpt?.unit);
+                      return (
+                      <div
+                        key={idx}
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "var(--space-1)",
+                          padding: "var(--space-2)",
+                          border: "var(--border-thin) solid var(--rule)",
+                          marginBottom: "var(--space-2)",
+                          background: "var(--paper)",
+                        }}
+                      >
+                        <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                          <Select
+                            value={item.productId}
+                            onChange={(e) => handlePoItemChange(idx, "productId", e.target.value)}
+                            style={{ flex: 2 }}
+                          >
+                            {productOptions.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name} {p.code ? `[${p.code}]` : ""} ({p.unit ?? "pcs"})
+                              </option>
+                            ))}
+                          </Select>
+                          <Button
+                            type="button"
+                            variant="danger"
+                            onClick={() => setPoItems((prev) => prev.filter((_, i) => i !== idx))}
+                            style={{ padding: "0 var(--space-2)", minHeight: "32px" }}
+                          >
+                            ✕
+                          </Button>
+                        </div>
+                        <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                          <TextInput
+                            mono
+                            type="number"
+                            min={fractional ? "0.001" : "1"}
+                            step={fractional ? "0.001" : "1"}
+                            value={item.quantity}
+                            onChange={(e) => handlePoItemChange(idx, "quantity", e.target.value)}
+                            placeholder={t("sup.colQty")}
+                          />
+                          <TextInput
+                            mono
+                            value={item.unitCostRupees}
+                            onChange={(e) => handlePoItemChange(idx, "unitCostRupees", e.target.value)}
+                            placeholder={t("sup.unitCostRsPlaceholder")}
+                          />
+                        </div>
+                      </div>
+                      );
+                    })}
+
+                    {poFieldErrors["items"] && (
+                      <div style={{ color: "var(--red)", fontSize: "var(--text-xs)" }}>
+                        {poFieldErrors["items"]}
+                      </div>
+                    )}
+                    {poFieldErrors["quantity"] && (
+                      <div style={{ color: "var(--red)", fontSize: "var(--text-xs)" }}>
+                        {poFieldErrors["quantity"]}
+                      </div>
+                    )}
+                    {poFieldErrors["unitCost"] && (
+                      <div style={{ color: "var(--red)", fontSize: "var(--text-xs)" }}>
+                        {poFieldErrors["unitCost"]}
+                      </div>
+                    )}
+
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={productOptions.length === 0}
+                      onClick={handleAddPoItem}
+                      style={{ width: "100%" }}
+                    >
+                      {t("sup.addItemBtn")}
+                    </Button>
+                  </div>
+
+                  <Field label={t("common.notes")}>
+                    <TextInput
+                      value={poNotes}
+                      onChange={(e) => setPoNotes(e.target.value)}
+                      placeholder={t("inv.notePlaceholder")}
+                    />
+                  </Field>
+
+                  <div
+                    style={{
+                      border: "var(--border-thin) dashed var(--ink-soft)",
+                      padding: "var(--space-2) var(--space-3)",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontSize: "var(--text-xs)",
+                        fontWeight: 600,
+                        letterSpacing: "0.08em",
+                        textTransform: "uppercase",
+                        color: "var(--ink-soft)",
+                      }}
+                    >
+                      {t("po.estimatedTotal")}
+                    </span>
+                    <span style={{ fontFamily: "var(--font-mono)", fontWeight: 700, fontSize: "var(--text-lg)" }}>
+                      {formatCard(computedPoTotal)}
+                    </span>
+                  </div>
+
+                  <div
+                    style={{
+                      display: "flex",
+                      gap: "var(--space-2)",
+                      marginTop: "var(--space-3)",
+                      paddingTop: "var(--space-3)",
+                      borderTop: "var(--border-thin) solid var(--rule)",
+                    }}
+                  >
+                    <Button type="button" variant="secondary" onClick={() => setMode("detail")} style={{ flex: 1 }}>
+                      {t("common.cancel")}
+                    </Button>
+                    <Button type="submit" variant="primary" disabled={poSaving} style={{ flex: 2 }}>
+                      {poSaving ? t("inv.saving") : t("po.savePo")}
                     </Button>
                   </div>
                 </form>
@@ -1584,7 +2115,7 @@ export function SuppliersPage(): React.JSX.Element {
                                                 fontFamily: "var(--font-mono)",
                                               }}
                                             >
-                                              {it.quantity} {it.unit ?? "pcs"}
+                                              {formatQty(it.quantity)} {it.unit ?? "pcs"}
                                             </td>
                                             <td
                                               style={{
@@ -1601,7 +2132,7 @@ export function SuppliersPage(): React.JSX.Element {
                                                 fontWeight: 600,
                                               }}
                                             >
-                                              {formatTable(it.quantity * it.unitCost)}
+                                              {formatTable(lineAmount(it.quantity, it.unitCost))}
                                             </td>
                                           </tr>
                                         ))}
@@ -1626,6 +2157,177 @@ export function SuppliersPage(): React.JSX.Element {
                       )}
                     </div>
 
+                    <div style={{ borderTop: "var(--border-thin) solid var(--rule)", paddingTop: "var(--space-3)" }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: "var(--space-2)",
+                          marginBottom: "var(--space-2)",
+                        }}
+                      >
+                        <div
+                          style={{
+                            fontFamily: "var(--font-display)",
+                            fontWeight: 600,
+                            fontSize: "var(--text-base)",
+                          }}
+                        >
+                          {t("po.sectionHeading", { count: purchaseOrders.length })}
+                        </div>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={handleOpenNewPo}
+                          style={{ minHeight: "32px", padding: "0 var(--space-3)", fontSize: "var(--text-xs)" }}
+                        >
+                          {t("po.newPoBtn")}
+                        </Button>
+                      </div>
+
+                      {purchaseOrders.length === 0 ? (
+                        <div
+                          style={{
+                            padding: "var(--space-3)",
+                            color: "var(--ink-soft)",
+                            border: "var(--border-thin) dashed var(--rule)",
+                            fontSize: "var(--text-xs)",
+                          }}
+                        >
+                          <div style={{ fontWeight: 600 }}>{t("po.noPosYet")}</div>
+                          <div>{t("po.noPosHint")}</div>
+                        </div>
+                      ) : (
+                        <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+                          {purchaseOrders.map((po) => {
+                            const expanded = expandedPoIds.has(po.id);
+                            const stampKind =
+                              po.status === "RECEIVED"
+                                ? "paid"
+                                : po.status === "CANCELLED"
+                                  ? "out"
+                                  : po.status === "ORDERED"
+                                    ? "due"
+                                    : "neutral";
+                            const statusLabel =
+                              po.status === "RECEIVED"
+                                ? t("po.statusReceived")
+                                : po.status === "CANCELLED"
+                                  ? t("po.statusCancelled")
+                                  : po.status === "ORDERED"
+                                    ? t("po.statusOrdered")
+                                    : t("po.statusDraft");
+                            return (
+                              <div
+                                key={po.id}
+                                style={{
+                                  border: "var(--border-thin) solid var(--rule)",
+                                  background: "var(--paper)",
+                                  padding: "var(--space-2) var(--space-3)",
+                                }}
+                              >
+                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "var(--space-2)" }}>
+                                  <div>
+                                    <span style={{ fontFamily: "var(--font-mono)", fontWeight: 700, fontSize: "var(--text-sm)" }}>
+                                      {po.poNo}
+                                    </span>
+                                    <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                                      {formatShort(po.orderDate)}
+                                      {po.expectedDate ? ` · ${t("po.expectedPrefix", { date: formatShort(po.expectedDate) })}` : ""}
+                                      {po.receivedInvoiceNo ? ` · ${t("po.receivedInvoiceLink", { invoiceNo: po.receivedInvoiceNo })}` : ""}
+                                    </div>
+                                  </div>
+                                  <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+                                    <span style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-sm)" }}>
+                                      {formatTable(po.total)}
+                                    </span>
+                                    <Stamp kind={stampKind}>{statusLabel}</Stamp>
+                                    <Button
+                                      type="button"
+                                      variant="secondary"
+                                      onClick={() => togglePoExpanded(po.id)}
+                                      style={{ minHeight: "26px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
+                                    >
+                                      {expanded ? "▲" : "▼"}
+                                    </Button>
+                                  </div>
+                                </div>
+
+                                {expanded && (
+                                  <div style={{ marginTop: "var(--space-2)", paddingTop: "var(--space-2)", borderTop: "var(--border-thin) solid var(--rule)" }}>
+                                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-xs)" }}>
+                                      <tbody>
+                                        {po.items.map((it, idx) => (
+                                          <tr key={idx}>
+                                            <td style={{ padding: "2px 0" }}>{it.productName}</td>
+                                            <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>
+                                              {it.quantity} {it.unit}
+                                            </td>
+                                            <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>
+                                              {formatTable(it.unitCost)}
+                                            </td>
+                                            <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", fontWeight: 600 }}>
+                                              {formatTable(Math.round(it.quantity * it.unitCost))}
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                    {po.notes && (
+                                      <div style={{ marginTop: "4px", fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                                        {po.notes}
+                                      </div>
+                                    )}
+                                    <div style={{ display: "flex", gap: "var(--space-2)", justifyContent: "flex-end", marginTop: "var(--space-2)", flexWrap: "wrap" }}>
+                                      <Button
+                                        type="button"
+                                        variant="secondary"
+                                        onClick={() => setPrintingPo(po)}
+                                        style={{ minHeight: "28px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
+                                      >
+                                        {t("po.printPo")}
+                                      </Button>
+                                      {po.status === "DRAFT" && (
+                                        <Button
+                                          type="button"
+                                          variant="secondary"
+                                          onClick={() => handleUpdatePoStatus(po.id, "ORDERED")}
+                                          style={{ minHeight: "28px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
+                                        >
+                                          {t("po.markOrdered")}
+                                        </Button>
+                                      )}
+                                      {(po.status === "DRAFT" || po.status === "ORDERED") && (
+                                        <>
+                                          <Button
+                                            type="button"
+                                            variant="secondary"
+                                            onClick={() => handleUpdatePoStatus(po.id, "CANCELLED")}
+                                            style={{ minHeight: "28px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
+                                          >
+                                            {t("po.cancelPo")}
+                                          </Button>
+                                          <Button
+                                            type="button"
+                                            variant="primary"
+                                            onClick={() => handleOpenReceivePo(po)}
+                                            style={{ minHeight: "28px", padding: "0 var(--space-3)", fontSize: "var(--text-xs)" }}
+                                          >
+                                            {t("po.receiveAsInvoice")}
+                                          </Button>
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
                     <div
                       style={{
                         display: "flex",
@@ -1633,6 +2335,7 @@ export function SuppliersPage(): React.JSX.Element {
                         marginTop: "var(--space-2)",
                         paddingTop: "var(--space-3)",
                         borderTop: "var(--border-thin) solid var(--rule)",
+                        flexWrap: "wrap",
                       }}
                     >
                       <Button
@@ -1948,6 +2651,27 @@ export function SuppliersPage(): React.JSX.Element {
                   </Button>
                   <Button
                     type="button"
+                    variant="secondary"
+                    onClick={async () => {
+                      try {
+                        const res = await saveElementAsPdf({
+                          bodyClass: "printing-supplier-invoice",
+                          documentTitle: `Purchase-${printingInvoice.invoiceNo}`,
+                          defaultFilename: `Purchase-${printingInvoice.invoiceNo}.pdf`,
+                          pageSize: "A4",
+                        });
+                        if (!res.canceled && res.filePath) {
+                          success(t("pdf.savedToast", { path: res.filePath }));
+                        }
+                      } catch (err) {
+                        toastError(err instanceof Error ? err.message : t("pdf.exportFailed"));
+                      }
+                    }}
+                  >
+                    {t("pdf.saveBtn")}
+                  </Button>
+                  <Button
+                    type="button"
                     variant="primary"
                     onClick={() => {
                       const prevTitle = document.title;
@@ -1977,8 +2701,16 @@ export function SuppliersPage(): React.JSX.Element {
                     {shopSettings?.shopName || "StockBill"}
                   </div>
                   {shopSettings?.address && <div style={{ fontSize: "var(--text-xs)" }}>{shopSettings.address}</div>}
-                  {shopSettings?.phone && <div style={{ fontSize: "var(--text-xs)", fontFamily: "var(--font-mono)" }}>Tel: {shopSettings.phone}</div>}
-                  {shopSettings?.panVatNo && <div style={{ fontSize: "var(--text-xs)", fontFamily: "var(--font-mono)" }}>PAN/VAT: {shopSettings.panVatNo}</div>}
+                  {shopSettings?.phone && (
+                    <div style={{ fontSize: "var(--text-xs)", fontFamily: "var(--font-mono)" }}>
+                      {t("receipt.telPrefix")} {shopSettings.phone}
+                    </div>
+                  )}
+                  {shopSettings?.panVatNo && (
+                    <div style={{ fontSize: "var(--text-xs)", fontFamily: "var(--font-mono)" }}>
+                      {t("receipt.panVatShort")} {shopSettings.panVatNo}
+                    </div>
+                  )}
                 </div>
                 <div style={{ textAlign: "right" }}>
                   <div style={{ fontWeight: 700, fontSize: "var(--text-lg)", letterSpacing: "0.06em" }}>
@@ -2199,6 +2931,386 @@ export function SuppliersPage(): React.JSX.Element {
                 </div>
               </div>
             </form>
+          </div>
+        )}
+
+        {/* Receive Purchase Order as Supplier Invoice Modal */}
+        {receivePoTarget && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="receive-po-title"
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(59, 42, 26, 0.45)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 1000,
+            }}
+          >
+            <form
+              onSubmit={handleConfirmReceivePo}
+              style={{
+                background: "var(--paper-hi)",
+                border: "var(--border-thick) solid var(--ink)",
+                boxShadow: "var(--shadow-frame)",
+                padding: "var(--space-6)",
+                width: "420px",
+                maxWidth: "94vw",
+                display: "flex",
+                flexDirection: "column",
+                gap: "var(--space-3)",
+              }}
+            >
+              <h3 id="receive-po-title" style={{ margin: 0, fontFamily: "var(--font-display)" }}>
+                {t("po.receiveDialogTitle", { poNo: receivePoTarget.poNo })}
+              </h3>
+              <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                {t("po.receiveDialogDesc")}
+              </div>
+              {receiveError && (
+                <div
+                  role="alert"
+                  style={{
+                    padding: "var(--space-2)",
+                    border: "var(--border-thin) solid var(--red)",
+                    color: "var(--red)",
+                    fontSize: "var(--text-xs)",
+                  }}
+                >
+                  {receiveError}
+                </div>
+              )}
+              <Field label={t("sup.invoiceNumber")}>
+                <TextInput
+                  mono
+                  value={receiveInvNo}
+                  onChange={(e) => setReceiveInvNo(e.target.value)}
+                  autoFocus
+                />
+              </Field>
+              <Field label={t("sup.invoiceDate")}>
+                <TextInput
+                  mono
+                  type="date"
+                  value={receiveInvDate}
+                  onChange={(e) => setReceiveInvDate(e.target.value)}
+                />
+              </Field>
+              <Field label={t("sup.paidNow")}>
+                <TextInput
+                  mono
+                  value={receivePaidRupees}
+                  onChange={(e) => setReceivePaidRupees(e.target.value)}
+                  placeholder="0.00"
+                />
+              </Field>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-2)", marginTop: "var(--space-2)" }}>
+                <Button type="button" variant="secondary" onClick={() => setReceivePoTarget(null)}>
+                  {t("common.cancel")}
+                </Button>
+                <Button type="submit" variant="primary" disabled={receiveSaving}>
+                  {receiveSaving ? t("inv.saving") : t("po.confirmReceive")}
+                </Button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Grouped Low-Stock Reorder Modal */}
+        {reorderOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="reorder-modal-title"
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(59, 42, 26, 0.45)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "var(--space-4)",
+              zIndex: 1000,
+            }}
+            onClick={() => setReorderOpen(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                background: "var(--paper-hi)",
+                border: "var(--border-thick) solid var(--ink)",
+                boxShadow: "var(--shadow-frame)",
+                padding: "var(--space-6)",
+                width: "720px",
+                maxWidth: "96vw",
+                maxHeight: "88vh",
+                overflowY: "auto",
+                display: "flex",
+                flexDirection: "column",
+                gap: "var(--space-4)",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "var(--space-3)" }}>
+                <div>
+                  <h3 id="reorder-modal-title" style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "var(--text-xl)" }}>
+                    {t("po.reorderModalTitle")}
+                  </h3>
+                  <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)", marginTop: "4px" }}>
+                    {t("po.reorderModalDesc")}
+                  </div>
+                </div>
+                <Button type="button" variant="secondary" onClick={() => setReorderOpen(false)}>
+                  {t("common.close")}
+                </Button>
+              </div>
+
+              {reorderLoading ? (
+                <Loading />
+              ) : reorderGroups.length === 0 ? (
+                <div style={{ padding: "var(--space-5)", textAlign: "center", border: "var(--border-thin) dashed var(--rule)", color: "var(--ink-soft)" }}>
+                  {t("po.reorderEmpty")}
+                </div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-4)" }}>
+                  {reorderGroups.map((group) => (
+                    <div
+                      key={group.supplierId}
+                      style={{
+                        border: "var(--border-thin) solid var(--ink)",
+                        background: "var(--paper)",
+                        padding: "var(--space-3)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "var(--space-2)",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "var(--space-2)" }}>
+                        <div>
+                          <strong style={{ fontSize: "var(--text-base)" }}>{group.supplierName}</strong>
+                          {group.supplierPhone && (
+                            <span style={{ marginLeft: "var(--space-2)", fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                              {group.supplierPhone}
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            disabled={reorderCreatingSuppId === group.supplierId}
+                            onClick={() => handleCreatePoFromReorder(group, "DRAFT")}
+                            style={{ minHeight: "32px", fontSize: "var(--text-xs)" }}
+                          >
+                            {t("po.reorderCreateDraft")}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="primary"
+                            disabled={reorderCreatingSuppId === group.supplierId}
+                            onClick={() => handleCreatePoFromReorder(group, "ORDERED")}
+                            style={{ minHeight: "32px", fontSize: "var(--text-xs)" }}
+                          >
+                            {t("po.reorderCreateOrdered")}
+                          </Button>
+                        </div>
+                      </div>
+                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-xs)" }}>
+                        <thead>
+                          <tr style={{ borderBottom: "var(--border-thin) solid var(--rule)", textAlign: "left", color: "var(--ink-soft)" }}>
+                            <th style={{ padding: "4px 0" }}>{t("sup.colItem")}</th>
+                            <th>{t("inv.colStatus")}</th>
+                            <th style={{ textAlign: "right", width: "100px" }}>{t("sup.colQty")}</th>
+                            <th style={{ textAlign: "right" }}>{t("sup.colUnitCost")}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {group.items.map((it) => (
+                            <tr key={it.productId} style={{ borderBottom: "var(--border-thin) solid var(--rule)" }}>
+                              <td style={{ padding: "4px 0" }}>{it.productName}</td>
+                              <td style={{ fontFamily: "var(--font-mono)", color: it.onHand <= 0 ? "var(--red)" : "var(--ink-soft)" }}>
+                                {t("po.reorderOnHand", { qty: it.onHand, level: it.reorderLevel })}
+                              </td>
+                              <td style={{ textAlign: "right" }}>
+                                <TextInput
+                                  mono
+                                  type="number"
+                                  min="0.001"
+                                  step="any"
+                                  aria-label={`${it.productName} order quantity`}
+                                  value={reorderQtyMap[it.productId] ?? String(it.suggestedQty)}
+                                  onChange={(e) =>
+                                    setReorderQtyMap((prev) => ({
+                                      ...prev,
+                                      [it.productId]: e.target.value,
+                                    }))
+                                  }
+                                  style={{ width: "84px", minHeight: "30px", textAlign: "right" }}
+                                />
+                              </td>
+                              <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>
+                                {formatTable(it.unitCost)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Printable Purchase Order Modal */}
+        {printingPo && selectedSupplierDetail && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="po-print-title"
+            className="print-modal-backdrop"
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(59, 42, 26, 0.45)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "var(--space-6)",
+              zIndex: 1000,
+            }}
+            onClick={() => setPrintingPo(null)}
+          >
+            <div
+              className="print-sheet"
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: "760px",
+                maxWidth: "96vw",
+                maxHeight: "92vh",
+                overflowY: "auto",
+                background: "var(--paper-hi)",
+                border: "var(--border-thick) solid var(--ink)",
+                boxShadow: "var(--shadow-frame)",
+                padding: "var(--space-6)",
+                display: "flex",
+                flexDirection: "column",
+                gap: "var(--space-4)",
+              }}
+            >
+              <div className="no-print" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "var(--border-thin) solid var(--ink)", paddingBottom: "var(--space-3)" }}>
+                <h3 id="po-print-title" style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "var(--text-xl)" }}>
+                  {t("po.printTitle")}
+                </h3>
+                <div style={{ display: "flex", gap: "var(--space-2)" }}>
+                  <Button type="button" variant="secondary" onClick={() => setPrintingPo(null)}>
+                    {t("common.close")}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={async () => {
+                      try {
+                        const res = await saveElementAsPdf({
+                          bodyClass: "printing-purchase-order",
+                          documentTitle: `PO-${printingPo.poNo}`,
+                          defaultFilename: `PO-${printingPo.poNo}.pdf`,
+                          pageSize: "A4",
+                        });
+                        if (!res.canceled && res.filePath) {
+                          success(t("pdf.savedToast", { path: res.filePath }));
+                        }
+                      } catch (err) {
+                        toastError(err instanceof Error ? err.message : t("pdf.exportFailed"));
+                      }
+                    }}
+                  >
+                    {t("pdf.saveBtn")}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    onClick={() => {
+                      const prevTitle = document.title;
+                      document.title = `PO-${printingPo.poNo}`;
+                      document.body.classList.add("printing-purchase-order");
+                      let cleaned = false;
+                      const cleanup = () => {
+                        if (cleaned) return;
+                        cleaned = true;
+                        document.body.classList.remove("printing-purchase-order");
+                        document.title = prevTitle;
+                        window.removeEventListener("afterprint", cleanup);
+                      };
+                      window.addEventListener("afterprint", cleanup);
+                      window.print();
+                      setTimeout(cleanup, 400);
+                    }}
+                  >
+                    {t("sup.printSavePdf")}
+                  </Button>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "space-between", borderBottom: "var(--border-thin) solid var(--ink)", paddingBottom: "var(--space-3)" }}>
+                <div>
+                  <div style={{ fontFamily: "var(--font-display)", fontSize: "var(--text-2xl)", fontWeight: 700 }}>
+                    {shopSettings?.shopName || "StockBill"}
+                  </div>
+                  {shopSettings?.address && <div style={{ fontSize: "var(--text-xs)" }}>{shopSettings.address}</div>}
+                  {shopSettings?.phone && (
+                    <div style={{ fontSize: "var(--text-xs)", fontFamily: "var(--font-mono)" }}>
+                      {t("receipt.telPrefix")} {shopSettings.phone}
+                    </div>
+                  )}
+                </div>
+                <div style={{ textAlign: "right" }}>
+                  <div style={{ fontWeight: 700, fontSize: "var(--text-lg)", letterSpacing: "0.06em" }}>
+                    {t("po.printBanner")}
+                  </div>
+                  <div style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-sm)" }}>#{printingPo.poNo}</div>
+                  <div style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                    {t("common.date")}: {printingPo.orderDate} · {printingPo.status}
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ fontSize: "var(--text-sm)", padding: "var(--space-2) var(--space-3)", border: "var(--border-thin) solid var(--rule)", background: "var(--paper)" }}>
+                <strong>{t("sup.supplierLabel")}</strong> {selectedSupplierDetail.name}
+                {selectedSupplierDetail.phone ? ` · ${selectedSupplierDetail.phone}` : ""}
+                {selectedSupplierDetail.address ? ` · ${selectedSupplierDetail.address}` : ""}
+              </div>
+
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-sm)" }}>
+                <thead>
+                  <tr style={{ borderBottom: "var(--border-thin) solid var(--ink)", textAlign: "left", fontSize: "var(--text-xs)", textTransform: "uppercase" }}>
+                    <th style={{ padding: "6px 0" }}>{t("sup.colItem")}</th>
+                    <th style={{ textAlign: "right" }}>{t("sup.colQty")}</th>
+                    <th style={{ textAlign: "right" }}>{t("sup.colUnitCost")}</th>
+                    <th style={{ textAlign: "right" }}>{t("sup.colAmount")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {printingPo.items.map((it, idx) => (
+                    <tr key={idx} style={{ borderBottom: "var(--border-thin) solid var(--rule)" }}>
+                      <td style={{ padding: "6px 0" }}>{it.productName}</td>
+                      <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>{formatQty(it.quantity)} {it.unit}</td>
+                      <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>{formatTable(it.unitCost)}</td>
+                      <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", fontWeight: 600 }}>
+                        {formatTable(lineAmount(it.quantity, it.unitCost))}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+
+              <div style={{ display: "flex", justifyContent: "flex-end", fontFamily: "var(--font-mono)", fontSize: "var(--text-base)", fontWeight: 700 }}>
+                {t("po.estimatedTotal")}: {formatCard(printingPo.total)}
+              </div>
+            </div>
           </div>
         )}
 

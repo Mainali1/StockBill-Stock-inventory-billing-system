@@ -18,6 +18,7 @@ import { useToast } from "../components/Toast";
 import { useTranslation } from "../i18n";
 import { useSyncRefresh } from "../sync/events";
 import { formatCard, formatTable, rupeesToPaisa } from "../money";
+import { saveElementAsPdf } from "../printPdf";
 import { todayDb } from "../dates";
 
 function getDaysBetween(fromDate: string, toDate: string): number {
@@ -225,6 +226,8 @@ export function CustomersPage(): React.JSX.Element {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [paymentOpen, statementOpen]);
 
+  const [savingStatementPdf, setSavingStatementPdf] = useState(false);
+
   const handlePrintStatement = () => {
     const prevTitle = document.title;
     document.title = `Statement-${detail?.name.replaceAll(/\s+/g, "_") ?? "Customer"}`;
@@ -240,6 +243,27 @@ export function CustomersPage(): React.JSX.Element {
     window.addEventListener("afterprint", cleanup);
     window.print();
     setTimeout(cleanup, 400);
+  };
+
+  const handleSaveStatementPdf = async () => {
+    if (!detail || savingStatementPdf) return;
+    setSavingStatementPdf(true);
+    const safeName = detail.name.replaceAll(/\s+/g, "_");
+    try {
+      const res = await saveElementAsPdf({
+        bodyClass: "printing-statement",
+        documentTitle: `Statement-${safeName}`,
+        defaultFilename: `Statement-${safeName}-${statementTo}.pdf`,
+        pageSize: "A4",
+      });
+      if (!res.canceled && res.filePath) {
+        success(t("pdf.savedToast", { path: res.filePath }));
+      }
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : t("pdf.exportFailed"));
+    } finally {
+      setSavingStatementPdf(false);
+    }
   };
 
   const handleRecordPayment = async (e: React.FormEvent) => {
@@ -768,7 +792,7 @@ export function CustomersPage(): React.JSX.Element {
             entries.push({
               date: b.soldAt.slice(0, 10),
               ref: b.billNo,
-              kind: `Sale (${b.paymentMethod})`,
+              kind: t("cus.stmtSaleKind", { method: b.paymentMethod }),
               debit: creditCharge,
               credit: 0,
             });
@@ -777,7 +801,7 @@ export function CustomersPage(): React.JSX.Element {
                 entries.push({
                   date: ret.returnedAt.slice(0, 10),
                   ref: ret.returnNo,
-                  kind: `Credit Note (${b.billNo})`,
+                  kind: t("cus.stmtCreditNoteKind", { billNo: b.billNo }),
                   debit: 0,
                   credit: ret.totalRefund,
                 });
@@ -788,7 +812,9 @@ export function CustomersPage(): React.JSX.Element {
             entries.push({
               date: p.paidAt.slice(0, 10),
               ref: `PAY-${p.id}`,
-              kind: p.note ? `Payment — ${p.note}` : "Payment received",
+              kind: p.note
+                ? t("cus.stmtPaymentNote", { note: p.note })
+                : t("cus.stmtPaymentReceived"),
               debit: 0,
               credit: p.amount,
             });
@@ -849,7 +875,8 @@ export function CustomersPage(): React.JSX.Element {
                     </h3>
                     <div style={{ fontSize: "var(--text-sm)", fontWeight: 600 }}>{detail.name}</div>
                     <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                      {detail.phone ? `Tel: ${detail.phone}` : ""} {detail.address ? `· ${detail.address}` : ""}
+                      {detail.phone ? `${t("cus.stmtTel")} ${detail.phone}` : ""}{" "}
+                      {detail.address ? `· ${detail.address}` : ""}
                     </div>
                   </div>
                   <div style={{ textAlign: "right", fontSize: "var(--text-xs)", fontFamily: "var(--font-mono)" }}>
@@ -871,6 +898,14 @@ export function CustomersPage(): React.JSX.Element {
                     <Button type="button" variant="secondary" onClick={() => setStatementOpen(false)}>
                       {t("common.close")}
                     </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={savingStatementPdf}
+                      onClick={() => void handleSaveStatementPdf()}
+                    >
+                      {savingStatementPdf ? t("pdf.saving") : t("pdf.saveBtn")}
+                    </Button>
                     <Button type="button" variant="primary" onClick={handlePrintStatement}>
                       {t("cus.printSavePdf")}
                     </Button>
@@ -881,11 +916,11 @@ export function CustomersPage(): React.JSX.Element {
                   <thead>
                     <tr style={{ background: "var(--paper)", borderBottom: "var(--border-thin) solid var(--ink)" }}>
                       <th style={{ textAlign: "left", padding: "8px" }}>{t("common.date")}</th>
-                      <th style={{ textAlign: "left", padding: "8px" }}>Ref</th>
-                      <th style={{ textAlign: "left", padding: "8px" }}>Particulars</th>
-                      <th style={{ textAlign: "right", padding: "8px" }}>Debit (Rs.)</th>
-                      <th style={{ textAlign: "right", padding: "8px" }}>Credit (Rs.)</th>
-                      <th style={{ textAlign: "right", padding: "8px" }}>Balance (Rs.)</th>
+                      <th style={{ textAlign: "left", padding: "8px" }}>{t("cus.stmtColRef")}</th>
+                      <th style={{ textAlign: "left", padding: "8px" }}>{t("cus.stmtColParticulars")}</th>
+                      <th style={{ textAlign: "right", padding: "8px" }}>{t("cus.stmtColDebit")}</th>
+                      <th style={{ textAlign: "right", padding: "8px" }}>{t("cus.stmtColCredit")}</th>
+                      <th style={{ textAlign: "right", padding: "8px" }}>{t("cus.stmtColBalance")}</th>
                     </tr>
                   </thead>
                   <tbody>

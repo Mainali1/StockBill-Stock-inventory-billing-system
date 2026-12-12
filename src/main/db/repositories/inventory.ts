@@ -17,7 +17,10 @@ import type {
   StockAdjustmentReason,
   StockAlertFilter,
   StockMovementDto,
+  StocktakeEntryInput,
+  StocktakeResultDto,
 } from "@shared/ipc/inventory";
+import { isFractionalUnit, isValidUnitQty, roundQty } from "@shared/units";
 
 export interface ListFilter {
   search?: string;
@@ -349,20 +352,16 @@ export function saveProduct(
     fields["price"] = "Enter an amount of 0 or more, with at most 2 decimals.";
   }
 
-  if (
-    typeof input.quantity !== "number" ||
-    !Number.isInteger(input.quantity) ||
-    input.quantity < 0
-  ) {
-    fields["quantity"] = "Enter a whole number of 0 or more.";
+  if (!isValidUnitQty(input.quantity, unit, { min: 0 })) {
+    fields["quantity"] = isFractionalUnit(unit)
+      ? "Enter a quantity of 0 or more (up to 3 decimals)."
+      : "Enter a whole number of 0 or more.";
   }
 
-  if (
-    typeof input.reorderLevel !== "number" ||
-    !Number.isInteger(input.reorderLevel) ||
-    input.reorderLevel < 0
-  ) {
-    fields["reorderLevel"] = "Enter a whole number of 0 or more.";
+  if (!isValidUnitQty(input.reorderLevel, unit, { min: 0 })) {
+    fields["reorderLevel"] = isFractionalUnit(unit)
+      ? "Enter a quantity of 0 or more (up to 3 decimals)."
+      : "Enter a whole number of 0 or more.";
   }
 
   const checkSupplierStmt = db.prepare<[number], { id: number; archived: number }>(
@@ -449,6 +448,9 @@ export function saveProduct(
         throw new DomainError("NOT_FOUND", "Product not found.");
       }
 
+      const normalizedQty = roundQty(input.quantity);
+      const normalizedReorder = roundQty(input.reorderLevel);
+
       db.prepare(`
         UPDATE products
         SET name = ?, code = ?, category = ?, supplier_id = ?, cost = ?, price = ?, quantity = ?, reorder_level = ?, batch_no = ?, expiry_date = ?, unit = ?
@@ -460,8 +462,8 @@ export function saveProduct(
         primarySupplierId,
         input.cost,
         input.price,
-        input.quantity,
-        input.reorderLevel,
+        normalizedQty,
+        normalizedReorder,
         batchNo,
         expiryDate,
         unit,
@@ -469,6 +471,9 @@ export function saveProduct(
       );
       id = input.id;
     } else {
+      const normalizedQty = roundQty(input.quantity);
+      const normalizedReorder = roundQty(input.reorderLevel);
+
       const info = db
         .prepare(`
           INSERT INTO products (name, code, category, supplier_id, cost, price, quantity, reorder_level, batch_no, expiry_date, unit, archived)
@@ -481,8 +486,8 @@ export function saveProduct(
           primarySupplierId,
           input.cost,
           input.price,
-          input.quantity,
-          input.reorderLevel,
+          normalizedQty,
+          normalizedReorder,
           batchNo,
           expiryDate,
           unit,
@@ -557,13 +562,9 @@ export function adjustProductStock(
     actorUsername?: string;
   },
 ): { product: ProductDto; adjustment: StockAdjustmentDto } {
-  if (!Number.isInteger(input.delta) || input.delta === 0) {
-    throw new DomainError("VALIDATION", "Adjustment quantity must be a non-zero whole number.");
-  }
-
   const productRow = db
-    .prepare<[number], { id: number; name: string; quantity: number; archived: number }>(
-      "SELECT id, name, quantity, archived FROM products WHERE id = ?",
+    .prepare<[number], { id: number; name: string; quantity: number; unit: string | null; archived: number }>(
+      "SELECT id, name, quantity, unit, archived FROM products WHERE id = ?",
     )
     .get(input.productId);
 
@@ -571,7 +572,22 @@ export function adjustProductStock(
     throw new DomainError("NOT_FOUND", "Product not found.");
   }
 
-  const nextQty = productRow.quantity + input.delta;
+  const normalizedDelta = roundQty(input.delta);
+  if (
+    typeof input.delta !== "number" ||
+    !Number.isFinite(input.delta) ||
+    Math.abs(normalizedDelta) < 1e-9 ||
+    !isValidUnitQty(Math.abs(input.delta), productRow.unit, { positive: true })
+  ) {
+    throw new DomainError(
+      "VALIDATION",
+      isFractionalUnit(productRow.unit)
+        ? "Adjustment quantity must be non-zero (up to 3 decimals)."
+        : "Adjustment quantity must be a non-zero whole number.",
+    );
+  }
+
+  const nextQty = roundQty(productRow.quantity + normalizedDelta);
   if (nextQty < 0) {
     throw new DomainError("RULE", `Cannot reduce below 0 (current stock: ${productRow.quantity}).`);
   }
@@ -591,7 +607,7 @@ export function adjustProductStock(
       )
       .run(
         input.productId,
-        input.delta,
+        normalizedDelta,
         input.reason,
         note,
         input.actorUsername ?? null,
@@ -607,11 +623,110 @@ export function adjustProductStock(
       id: adjId,
       productId: input.productId,
       productName: productRow.name,
-      delta: input.delta,
+      delta: normalizedDelta,
       reason: input.reason,
       note,
       createdAt,
     },
+  };
+}
+
+export function applyStocktake(
+  db: BetterSqlite3.Database,
+  input: {
+    entries: StocktakeEntryInput[];
+    note?: string | null;
+    actorUsername?: string;
+  },
+): StocktakeResultDto {
+  if (!Array.isArray(input.entries) || input.entries.length === 0) {
+    throw new DomainError("VALIDATION", "Enter at least one stocktake count.");
+  }
+
+  const seenIds = new Set<number>();
+  for (const entry of input.entries) {
+    if (seenIds.has(entry.productId)) {
+      throw new DomainError("VALIDATION", "Each product can appear only once per stocktake.");
+    }
+    seenIds.add(entry.productId);
+  }
+
+  const createdAt = nowDbDateTime();
+  const note = input.note?.trim() || "Physical stocktake";
+  const selectProdStmt = db.prepare<
+    [number],
+    { id: number; name: string; quantity: number; unit: string | null; archived: number }
+  >("SELECT id, name, quantity, unit, archived FROM products WHERE id = ?");
+  const updateQtyStmt = db.prepare<[number, number]>(
+    "UPDATE products SET quantity = ? WHERE id = ?",
+  );
+  const insertAdjStmt = db.prepare<[number, number, string, string | null, string | null, string]>(
+    `INSERT INTO stock_adjustments (product_id, delta, reason, note, actor_username, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  );
+
+  const txResult = db.transaction(() => {
+    let adjustedCount = 0;
+    let unchangedCount = 0;
+    const adjustments: StockAdjustmentDto[] = [];
+    const adjustedProductIds: number[] = [];
+
+    for (const entry of input.entries) {
+      const prod = selectProdStmt.get(entry.productId);
+      if (!prod || prod.archived === 1) {
+        throw new DomainError("NOT_FOUND", "Product not found.");
+      }
+
+      if (!isValidUnitQty(entry.countedQty, prod.unit, { min: 0 })) {
+        throw new DomainError(
+          "VALIDATION",
+          isFractionalUnit(prod.unit)
+            ? `Invalid counted quantity for ${prod.name} (enter 0 or more, up to 3 decimals).`
+            : `Invalid counted quantity for ${prod.name} (enter a whole number of 0 or more).`,
+        );
+      }
+
+      const counted = roundQty(entry.countedQty);
+      const delta = roundQty(counted - prod.quantity);
+      if (Math.abs(delta) < 0.0005) {
+        unchangedCount += 1;
+        continue;
+      }
+
+      updateQtyStmt.run(counted, prod.id);
+      const info = insertAdjStmt.run(
+        prod.id,
+        delta,
+        "COUNT_CORRECTION",
+        note,
+        input.actorUsername ?? null,
+        createdAt,
+      );
+      adjustments.push({
+        id: Number(info.lastInsertRowid),
+        productId: prod.id,
+        productName: prod.name,
+        delta,
+        reason: "COUNT_CORRECTION",
+        note,
+        createdAt,
+      });
+      adjustedProductIds.push(prod.id);
+      adjustedCount += 1;
+    }
+
+    return { adjustedCount, unchangedCount, adjustments, adjustedProductIds };
+  })();
+
+  const updatedProducts = txResult.adjustedProductIds
+    .map((id) => getProductDtoById(db, id))
+    .filter((p): p is ProductDto => p !== null);
+
+  return {
+    adjustedCount: txResult.adjustedCount,
+    unchangedCount: txResult.unchangedCount,
+    adjustments: txResult.adjustments,
+    products: updatedProducts,
   };
 }
 
@@ -868,6 +983,17 @@ export function importProductsCsv(
             )
             .get(name);
 
+      const normalizedRowQty = roundQty(row.quantity);
+      const normalizedRowReorder = roundQty(row.reorderLevel);
+      if (!isValidUnitQty(normalizedRowQty, unit, { min: 0 }) || !isValidUnitQty(normalizedRowReorder, unit, { min: 0 })) {
+        throw new DomainError(
+          "VALIDATION",
+          isFractionalUnit(unit)
+            ? `Invalid quantity for ${name} (enter 0 or more, up to 3 decimals).`
+            : `Invalid quantity for ${name} (enter a whole number of 0 or more).`,
+        );
+      }
+
       if (existing) {
         const nextSupplierId =
           rowSupplierId ?? existing.supplier_id ?? fallbackSupplierId;
@@ -888,8 +1014,8 @@ export function importProductsCsv(
             nextSupplierId,
             row.cost,
             row.price,
-            row.quantity,
-            row.reorderLevel,
+            normalizedRowQty,
+            normalizedRowReorder,
             unit,
             existing.id,
           );
@@ -901,8 +1027,8 @@ export function importProductsCsv(
             category,
             row.cost,
             row.price,
-            row.quantity,
-            row.reorderLevel,
+            normalizedRowQty,
+            normalizedRowReorder,
             unit,
             existing.id,
           );
@@ -932,8 +1058,8 @@ export function importProductsCsv(
             resolvedSupplierId,
             row.cost,
             row.price,
-            row.quantity,
-            row.reorderLevel,
+            normalizedRowQty,
+            normalizedRowReorder,
             unit,
           );
         const newId = Number(info.lastInsertRowid);

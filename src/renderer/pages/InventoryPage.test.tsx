@@ -429,7 +429,68 @@ describe("InventoryPage component tests", () => {
     });
     expect(callSpy).not.toHaveBeenCalledWith("inventory:save", expect.anything());
   });
+
+  it("INV-11: opens Bulk Stocktake modal, computes variance on counted qty change, and submits changed rows", async () => {
+    const callSpy = vi.spyOn(api, "call").mockImplementation(
+      <C extends ChannelName>(channel: C, payload?: unknown): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "inventory:list") {
+          return Promise.resolve(dummyProducts as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "inventory:categories") {
+          return Promise.resolve(["Grocery"] as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "suppliers:listActive") {
+          return Promise.resolve([{ id: 1, name: "Koshi Wholesale" }] as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "inventory:applyStocktake") {
+          const inp = payload as { entries: { productId: number; countedQty: number }[] };
+          return Promise.resolve({
+            adjustedCount: inp.entries.length,
+            unchangedCount: dummyProducts.length - inp.entries.length,
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "auth:status") {
+          return Promise.resolve({
+            hasUser: true,
+            signedIn: true,
+            username: "admin",
+            role: "owner",
+            shopName: "Demo Mart",
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      },
+    );
+
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <InventoryPage />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Basmati rice 5kg")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Stocktake" }));
+    const dialog = await screen.findByRole("dialog", { name: /Bulk Physical Stocktake/i });
+
+    const countInput = screen.getByLabelText("Counted Basmati rice 5kg") as HTMLInputElement;
+    fireEvent.change(countInput, { target: { value: "21" } });
+
+    expect(dialog).toHaveTextContent("-3");
+    const applyBtn = screen.getByRole("button", { name: /Apply stocktake \(1 changed\)/i });
+    fireEvent.click(applyBtn);
+
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith(
+        "inventory:applyStocktake",
+        expect.objectContaining({
+          entries: [{ productId: 1, countedQty: 21 }],
+        }),
+      );
+    });
+  });
 });
-
-
-

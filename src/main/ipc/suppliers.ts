@@ -116,7 +116,7 @@ export function register(_db: BetterSqlite3.Database): void {
       items: z.array(
         z.object({
           productId: z.number().int(),
-          quantity: z.number().int(),
+          quantity: z.number().finite(),
           unitCost: z.number().int(),
           batchNo: z.string().max(40).nullable().optional(),
           expiryDate: z.string().max(20).nullable().optional(),

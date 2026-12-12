@@ -12,6 +12,7 @@ export const CHANNELS = [
   "inventory:save",
   "inventory:delete",
   "inventory:adjustStock",
+  "inventory:applyStocktake",
   "inventory:adjustments",
   "inventory:movements",
   "inventory:importCsv",
@@ -24,6 +25,11 @@ export const CHANNELS = [
   "suppliers:setProducts",
   "invoices:create",
   "payments:record",
+  "po:list",
+  "po:suggestLowStock",
+  "po:create",
+  "po:updateStatus",
+  "po:convertToInvoice",
   "customers:listActive",
   "customers:list",
   "customers:get",
@@ -79,6 +85,7 @@ export const CHANNELS = [
   "sync:testConnection",
   "sync:getStatus",
   "sync:triggerSync",
+  "pdf:saveCurrent",
 ] as const satisfies readonly ChannelName[];
 
 type Assert<T extends true> = T;
