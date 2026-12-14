@@ -32,15 +32,16 @@ function computeLiveTotals(
          COALESCE(SUM(CASE WHEN payment_method = 'QR' THEN total WHEN payment_method = 'SPLIT' THEN qr_amount ELSE 0 END), 0) AS qrTotal,
          COALESCE(SUM(CASE WHEN payment_method = 'CREDIT' THEN total WHEN payment_method = 'SPLIT' THEN credit_amount ELSE 0 END), 0) AS creditTotal
        FROM sale_bills
-       WHERE sold_at >= ? AND sold_at <= ?`,
+       WHERE sold_at >= ? AND sold_at <= ? AND voided_at IS NULL`,
     )
     .get(openedAt, untilAt);
 
   const refundRow = db
     .prepare<[string, string], { cashRefunds: number }>(
-      `SELECT COALESCE(SUM(total_refund), 0) AS cashRefunds
-       FROM sale_returns
-       WHERE refund_method = 'CASH' AND returned_at >= ? AND returned_at <= ?`,
+      `SELECT COALESCE(SUM(r.total_refund), 0) AS cashRefunds
+       FROM sale_returns r
+       JOIN sale_bills b ON b.id = r.bill_id
+       WHERE r.refund_method = 'CASH' AND r.returned_at >= ? AND r.returned_at <= ? AND b.voided_at IS NULL`,
     )
     .get(openedAt, untilAt);
 

@@ -1,3 +1,4 @@
+import { lineAmount } from "@shared/units";
 import type {
   DayBucketDto,
   DuesReportDto,
@@ -27,7 +28,11 @@ function escapeCsvCell(value: string | number): string {
 
 function buildReport(tab: ReportTab, from: string, to: string): ReportDto {
   const store = getStore();
+  const voidedBillNos = new Set(
+    store.bills.filter((b) => Boolean(b.voidedAt)).map((b) => b.billNo),
+  );
   const rangeSales = store.sales.filter((s) => {
+    if (s.billNo && voidedBillNos.has(s.billNo)) return false;
     const d = s.soldAt.slice(0, 10);
     return d >= from && d <= to;
   });
@@ -36,16 +41,17 @@ function buildReport(tab: ReportTab, from: string, to: string): ReportDto {
   for (const s of rangeSales) {
     const d = s.soldAt.slice(0, 10);
     const cur = dayMap.get(d) ?? { date: d, sales: 0, profit: 0, count: 0 };
-    cur.sales += s.quantity * s.unitPrice;
-    cur.profit += s.quantity * (s.unitPrice - s.unitCost);
+    const sTotal = lineAmount(s.quantity, s.unitPrice);
+    cur.sales += sTotal;
+    cur.profit += sTotal - lineAmount(s.quantity, s.unitCost);
     cur.count += 1;
     dayMap.set(d, cur);
   }
   const byDay = Array.from(dayMap.values()).sort((a, b) => a.date.localeCompare(b.date));
 
   if (tab === "profit") {
-    const totalSales = rangeSales.reduce((acc, s) => acc + s.quantity * s.unitPrice, 0);
-    const costOfGoods = rangeSales.reduce((acc, s) => acc + s.quantity * s.unitCost, 0);
+    const totalSales = rangeSales.reduce((acc, s) => acc + lineAmount(s.quantity, s.unitPrice), 0);
+    const costOfGoods = rangeSales.reduce((acc, s) => acc + lineAmount(s.quantity, s.unitCost), 0);
     const grossProfit = totalSales - costOfGoods;
 
     const topMap = new Map<
@@ -60,9 +66,10 @@ function buildReport(tab: ReportTab, from: string, to: string): ReportDto {
         sales: 0,
         profit: 0,
       };
+      const sTotal = lineAmount(s.quantity, s.unitPrice);
       cur.sold += s.quantity;
-      cur.sales += s.quantity * s.unitPrice;
-      cur.profit += s.quantity * (s.unitPrice - s.unitCost);
+      cur.sales += sTotal;
+      cur.profit += sTotal - lineAmount(s.quantity, s.unitCost);
       topMap.set(s.productId, cur);
     }
     const top = Array.from(topMap.values())
@@ -98,14 +105,14 @@ function buildReport(tab: ReportTab, from: string, to: string): ReportDto {
   }
 
   if (tab === "sales") {
-    const total = rangeSales.reduce((acc, s) => acc + s.quantity * s.unitPrice, 0);
+    const total = rangeSales.reduce((acc, s) => acc + lineAmount(s.quantity, s.unitPrice), 0);
     let byHour: number[] | null = null;
     if (from === to) {
       byHour = new Array<number>(24).fill(0);
       for (const s of rangeSales) {
         const hr = Number(s.soldAt.slice(11, 13));
         if (Number.isInteger(hr) && hr >= 0 && hr < 24) {
-          byHour[hr] = (byHour[hr] ?? 0) + s.quantity * s.unitPrice;
+          byHour[hr] = (byHour[hr] ?? 0) + lineAmount(s.quantity, s.unitPrice);
         }
       }
     }
@@ -122,7 +129,7 @@ function buildReport(tab: ReportTab, from: string, to: string): ReportDto {
 
   if (tab === "stock") {
     const activeProducts = store.products.filter((p) => !p.archived);
-    const valuation = activeProducts.reduce((acc, p) => acc + p.quantity * p.cost, 0);
+    const valuation = activeProducts.reduce((acc, p) => acc + lineAmount(p.quantity, p.cost), 0);
     const low = activeProducts
       .filter((p) => p.quantity <= p.reorderLevel)
       .sort((a, b) => a.quantity - b.quantity || a.name.localeCompare(b.name))
@@ -162,16 +169,17 @@ function buildReport(tab: ReportTab, from: string, to: string): ReportDto {
 }
 
 function toCsv(report: ReportDto): string {
+  const sym = getStore().settings.currencySymbol?.trim() || "Rs.";
   const lines: string[] = [];
   if (report.tab === "sales") {
-    lines.push("Date,Sale Rows,Sales (Rs.)");
+    lines.push(`Date,Sale Rows,Sales (${sym})`);
     for (const row of report.byDay) {
       lines.push(
         [escapeCsvCell(row.date), escapeCsvCell(row.count), escapeCsvCell((row.sales / 100).toFixed(2))].join(","),
       );
     }
   } else if (report.tab === "profit") {
-    lines.push("Date,Sale Rows,Sales (Rs.),Profit (Rs.)");
+    lines.push(`Date,Sale Rows,Sales (${sym}),Profit (${sym})`);
     for (const row of report.byDay) {
       lines.push(
         [
@@ -195,7 +203,7 @@ function toCsv(report: ReportDto): string {
       );
     }
   } else {
-    lines.push("Supplier,Balance Due (Rs.)");
+    lines.push(`Supplier,Balance Due (${sym})`);
     for (const row of report.suppliers) {
       lines.push([escapeCsvCell(row.name), escapeCsvCell((row.due / 100).toFixed(2))].join(","));
     }

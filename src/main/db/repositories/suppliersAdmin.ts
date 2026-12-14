@@ -5,6 +5,8 @@ import type {
   SuppliedProductDto,
   SupplierDetailDto,
   SupplierInput,
+  SupplierPaymentAllocationDto,
+  SupplierPaymentDto,
   SupplierSummaryDto,
 } from "@shared/ipc/suppliers";
 
@@ -310,6 +312,54 @@ export function getSupplierDetail(
     isPrimary: p.isPrimary === 1,
   }));
 
+  const paymentRows = db
+    .prepare<
+      [number],
+      { id: number; supplier_id: number; amount: number; paid_at: string }
+    >(
+      `SELECT id, supplier_id, amount, paid_at
+       FROM supplier_payments
+       WHERE supplier_id = ?
+       ORDER BY paid_at DESC, id DESC`,
+    )
+    .all(id);
+
+  const allocRows = db
+    .prepare<
+      [number],
+      { payment_id: number; invoice_id: number; invoice_no: string; amount: number }
+    >(
+      `SELECT spa.payment_id, spa.invoice_id, si.invoice_no, spa.amount
+       FROM supplier_payment_allocations spa
+       JOIN supplier_payments sp ON sp.id = spa.payment_id
+       JOIN supplier_invoices si ON si.id = spa.invoice_id
+       WHERE sp.supplier_id = ?
+       ORDER BY si.invoice_date ASC, si.id ASC, spa.id ASC`,
+    )
+    .all(id);
+
+  const allocsByPayment = new Map<number, SupplierPaymentAllocationDto[]>();
+  for (const row of allocRows) {
+    const list = allocsByPayment.get(row.payment_id) ?? [];
+    list.push({
+      invoiceId: row.invoice_id,
+      invoiceNo: row.invoice_no,
+      amount: row.amount,
+    });
+    allocsByPayment.set(row.payment_id, list);
+  }
+
+  const payments: SupplierPaymentDto[] = paymentRows.map((p) => {
+    const allocs = allocsByPayment.get(p.id);
+    return {
+      id: p.id,
+      supplierId: p.supplier_id,
+      amount: p.amount,
+      paidAt: p.paid_at,
+      ...(allocs && allocs.length > 0 ? { allocations: allocs } : {}),
+    };
+  });
+
   return {
     id: supp.id,
     name: supp.name,
@@ -319,6 +369,7 @@ export function getSupplierDetail(
     supplies: supp.supplies,
     due,
     invoices,
+    payments,
     suppliedProducts,
   };
 }

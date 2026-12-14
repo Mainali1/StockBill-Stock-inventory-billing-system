@@ -148,6 +148,9 @@ function computeAutoInstallNote(deps?: UpdaterDeps): string | null {
     return "In-app installer replacement runs inside packaged desktop builds. Use the GitHub Release link during development.";
   }
   const plat = resolvePlatform(deps);
+  if (plat === "win32") {
+    return "Updates install automatically in your user AppData folder without Administrator permissions. If an older version was installed in Program Files, uninstall it once so future updates never ask for Admin rights.";
+  }
   if (plat === "darwin") {
     return "macOS builds are unsigned: downloading fetches the .dmg installer and opens it for you to drag StockBill to Applications.";
   }
@@ -189,7 +192,7 @@ export function getUpdaterConfig(db: BetterSqlite3.Database): UpdaterConfigDto {
   const repoRaw = getSetting(db, KEY_REPO_NAME);
 
   return {
-    autoCheckOnLaunch: autoRaw !== "0",
+    autoCheckOnLaunch: autoRaw === "1",
     repoOwner: ownerRaw && isValidGithubSegment(ownerRaw) ? ownerRaw : DEFAULT_GITHUB_OWNER,
     repoName: repoRaw && isValidGithubSegment(repoRaw) ? repoRaw : DEFAULT_GITHUB_REPO,
   };
@@ -364,7 +367,11 @@ async function ensureAutoUpdater(
       // Errors during checkForUpdates or download fallback are handled explicitly
       // by their callers; avoid clobbering fallback recovery if active.
       if (runtimeState.status === "DOWNLOADING") {
-        runtimeState.error = err?.message || "Update download failed.";
+        const msg = err?.message || "Update download failed.";
+        runtimeState.error =
+          /EACCES|Program Files|permission|elevation/i.test(msg)
+            ? "Windows blocked writing to the existing install folder. Uninstall any old Program Files copy once and reinstall so updates run without Administrator rights."
+            : msg;
       }
     });
   }
@@ -694,7 +701,8 @@ async function launchFallbackInstaller(
       // Ignore chmod failures on read-only filesystems
     }
   }
-  const child = spawn(filePath, [], {
+  const spawnArgs = platform === "win32" ? ["/S", "--force-run"] : [];
+  const child = spawn(filePath, spawnArgs, {
     detached: true,
     stdio: "ignore",
   });
@@ -754,7 +762,9 @@ export async function installUpdate(
 
   const updater = await ensureAutoUpdater(config, deps);
   setImmediate(() => {
-    updater.quitAndInstall(false, true);
+    // Silent (/S) + forceRunAfter (--force-run) installs cleanly into per-user AppData
+    // with zero UAC / Administrator prompts and relaunches automatically.
+    updater.quitAndInstall(true, true);
   });
   return { installing: true };
 }

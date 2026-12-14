@@ -14,7 +14,7 @@ import { EmptyState, Loading } from "../components/EmptyState";
 import { useSession } from "../session";
 import { useTranslation } from "../i18n";
 import { useSyncRefresh } from "../sync/events";
-import { formatCard, formatTable } from "../../main/domain/money";
+import { formatCard, formatTable } from "../money";
 import { formatLong, formatShort, todayDb } from "../../main/domain/dates";
 import {
   DEFAULT_LOW_STOCK_THRESHOLD,

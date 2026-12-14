@@ -1,3 +1,4 @@
+import { lineAmount } from "@shared/units";
 import type { DashboardDto, LowStockMonitorDto } from "@shared/ipc/reports";
 import {
   buildWeekBars,
@@ -14,11 +15,15 @@ const dashboardMock: MockModule = {
     const store = getStore();
     const input = (payload ?? {}) as { date?: string };
     const date = input.date ?? "2026-11-03";
+    const voidedBillNos = new Set(
+      store.bills.filter((b) => Boolean(b.voidedAt)).map((b) => b.billNo),
+    );
+    const activeSales = store.sales.filter((s) => !s.billNo || !voidedBillNos.has(s.billNo));
 
-    const daySales = store.sales.filter((s) => s.soldAt.slice(0, 10) === date);
-    const salesTotal = daySales.reduce((acc, s) => acc + s.quantity * s.unitPrice, 0);
+    const daySales = activeSales.filter((s) => s.soldAt.slice(0, 10) === date);
+    const salesTotal = daySales.reduce((acc, s) => acc + lineAmount(s.quantity, s.unitPrice), 0);
     const profitTotal = daySales.reduce(
-      (acc, s) => acc + s.quantity * (s.unitPrice - s.unitCost),
+      (acc, s) => acc + (lineAmount(s.quantity, s.unitPrice) - lineAmount(s.quantity, s.unitCost)),
       0,
     );
 
@@ -38,12 +43,13 @@ const dashboardMock: MockModule = {
 
     const { start: from, end: to } = weekRange(date);
     const weekMap = new Map<string, { sales: number; profit: number }>();
-    for (const s of store.sales) {
+    for (const s of activeSales) {
       const d = s.soldAt.slice(0, 10);
       if (d >= from && d <= to) {
         const cur = weekMap.get(d) ?? { sales: 0, profit: 0 };
-        cur.sales += s.quantity * s.unitPrice;
-        cur.profit += s.quantity * (s.unitPrice - s.unitCost);
+        const sTotal = lineAmount(s.quantity, s.unitPrice);
+        cur.sales += sTotal;
+        cur.profit += sTotal - lineAmount(s.quantity, s.unitCost);
         weekMap.set(d, cur);
       }
     }

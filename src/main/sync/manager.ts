@@ -18,8 +18,14 @@ class SyncManager {
   private hostError: string | null = null;
   private terminalClient: SyncTerminalClient | null = null;
   private emitToWindow: ((event: SyncEventDto) => void) | null = null;
+  private activeDb: BetterSqlite3.Database | null = null;
   private revision = 1;
   private lastSyncAt: string | null = null;
+
+  updateDatabase(db: BetterSqlite3.Database): void {
+    this.activeDb = db;
+    this.hostServer?.setDatabase(db);
+  }
 
   async start(
     db: BetterSqlite3.Database,
@@ -32,6 +38,7 @@ class SyncManager {
   }
 
   async reconfigure(db: BetterSqlite3.Database): Promise<void> {
+    this.activeDb = db;
     await this.stopActiveTransports();
     this.hostError = null;
 
@@ -42,7 +49,7 @@ class SyncManager {
       const server = new SyncHostServer({
         db,
         port: config.hostPort,
-        getPairingKey: () => getSyncConfig(db).pairingKey,
+        getPairingKey: () => getSyncConfig(this.activeDb ?? db).pairingKey,
         onSyncEvent: (event) => {
           this.revision = event.revision;
           this.lastSyncAt = event.at;

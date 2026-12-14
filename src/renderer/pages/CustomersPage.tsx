@@ -17,7 +17,7 @@ import { Stamp } from "../components/Stamp";
 import { useToast } from "../components/Toast";
 import { useTranslation } from "../i18n";
 import { useSyncRefresh } from "../sync/events";
-import { formatCard, formatTable, rupeesToPaisa } from "../money";
+import { formatCard, formatTable, getCurrencySymbol, rupeesToPaisa } from "../money";
 import { saveElementAsPdf } from "../printPdf";
 import { todayDb } from "../dates";
 
@@ -64,14 +64,17 @@ export function CustomersPage(): React.JSX.Element {
   const [mode, setMode] = useState<"view" | "create" | "edit">("view");
   const [form, setForm] = useState<CustomerFormState>(emptyForm);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [savingCustomer, setSavingCustomer] = useState(false);
 
   // Payment overlay
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [payAmountRupees, setPayAmountRupees] = useState("");
   const [payNote, setPayNote] = useState("");
   const [payError, setPayError] = useState<string | null>(null);
+  const [savingPayment, setSavingPayment] = useState(false);
 
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deletingCustomer, setDeletingCustomer] = useState(false);
 
   // Account Statement Modal
   const [statementOpen, setStatementOpen] = useState(false);
@@ -155,6 +158,7 @@ export function CustomersPage(): React.JSX.Element {
 
   const handleSaveCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingCustomer) return;
     setFieldErrors({});
     if (!form.name.trim()) {
       setFieldErrors({ name: "Customer name is required." });
@@ -169,6 +173,7 @@ export function CustomersPage(): React.JSX.Element {
       notes: form.notes.trim() || null,
     };
 
+    setSavingCustomer(true);
     try {
       const saved = await call("customers:save", payload);
       success(mode === "create" ? "Customer added." : "Customer updated.");
@@ -182,11 +187,14 @@ export function CustomersPage(): React.JSX.Element {
       } else {
         toastError(err instanceof Error ? err.message : "Failed to save customer.");
       }
+    } finally {
+      setSavingCustomer(false);
     }
   };
 
   const handleDeleteCustomer = async () => {
-    if (!detail) return;
+    if (!detail || deletingCustomer) return;
+    setDeletingCustomer(true);
     try {
       const res = await call("customers:delete", { id: detail.id });
       setDeleteOpen(false);
@@ -202,6 +210,8 @@ export function CustomersPage(): React.JSX.Element {
     } catch (err) {
       setDeleteOpen(false);
       toastError(err instanceof Error ? err.message : "Could not delete customer.");
+    } finally {
+      setDeletingCustomer(false);
     }
   };
 
@@ -218,13 +228,13 @@ export function CustomersPage(): React.JSX.Element {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        if (paymentOpen) setPaymentOpen(false);
+        if (paymentOpen && !savingPayment) setPaymentOpen(false);
         if (statementOpen) setStatementOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [paymentOpen, statementOpen]);
+  }, [paymentOpen, statementOpen, savingPayment]);
 
   const [savingStatementPdf, setSavingStatementPdf] = useState(false);
 
@@ -268,7 +278,7 @@ export function CustomersPage(): React.JSX.Element {
 
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!detail) return;
+    if (!detail || savingPayment) return;
     setPayError(null);
 
     let paisa = 0;
@@ -279,6 +289,7 @@ export function CustomersPage(): React.JSX.Element {
       return;
     }
 
+    setSavingPayment(true);
     try {
       const updated = await call("customers:recordPayment", {
         customerId: detail.id,
@@ -291,6 +302,8 @@ export function CustomersPage(): React.JSX.Element {
       await loadList();
     } catch (err) {
       setPayError(err instanceof Error ? err.message : "Failed to record payment.");
+    } finally {
+      setSavingPayment(false);
     }
   };
 
@@ -470,11 +483,12 @@ export function CustomersPage(): React.JSX.Element {
                     <Button
                       type="button"
                       variant="secondary"
+                      disabled={savingCustomer}
                       onClick={() => setMode("view")}
                     >
                       {t("common.cancel")}
                     </Button>
-                    <Button type="submit" variant="primary">
+                    <Button type="submit" variant="primary" disabled={savingCustomer}>
                       {t("cus.saveCustomer")}
                     </Button>
                   </div>
@@ -570,11 +584,12 @@ export function CustomersPage(): React.JSX.Element {
                     ) : (
                       <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                         {detail.bills.map((b) => {
+                          const isVoided = Boolean(b.voidedAt);
                           const isCreditExposure =
                             b.paymentMethod === "CREDIT" ||
                             (b.paymentMethod === "SPLIT" && (b.creditAmount ?? 0) > 0);
                           const aging =
-                            detail.due > 0 && isCreditExposure
+                            !isVoided && detail.due > 0 && isCreditExposure
                               ? getAgingBucket(getDaysBetween(b.soldAt, todayDb()))
                               : null;
                           return (
@@ -587,14 +602,32 @@ export function CustomersPage(): React.JSX.Element {
                                 padding: "var(--space-2)",
                                 border: "var(--border-thin) solid var(--rule)",
                                 background: "var(--paper)",
+                                opacity: isVoided ? 0.72 : 1,
                                 fontSize: "var(--text-xs)",
                               }}
                             >
                               <div>
-                                <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>
-                                  {b.billNo} · {b.paymentMethod}
+                                <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700, display: "flex", alignItems: "center", gap: "6px" }}>
+                                  <span>{b.billNo} · {b.paymentMethod}</span>
+                                  {isVoided && (
+                                    <span
+                                      style={{
+                                        color: "var(--red)",
+                                        border: "1px solid var(--red)",
+                                        padding: "0 4px",
+                                        fontSize: "10px",
+                                      }}
+                                    >
+                                      {t("cus.voidedTag")}
+                                    </span>
+                                  )}
                                 </div>
                                 <div style={{ color: "var(--ink-soft)" }}>{b.soldAt}</div>
+                                {isVoided && b.voidReason && (
+                                  <div style={{ color: "var(--red)", marginTop: "2px" }}>
+                                    {b.voidReason}
+                                  </div>
+                                )}
                                 {aging && (
                                   <div style={{ color: aging.color, fontWeight: 700, marginTop: "2px" }}>
                                     Aging: {aging.label}
@@ -602,12 +635,18 @@ export function CustomersPage(): React.JSX.Element {
                                 )}
                               </div>
                               <div style={{ textAlign: "right" }}>
-                                <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>
-                                  Rs. {formatTable(b.total)}
+                                <div
+                                  style={{
+                                    fontFamily: "var(--font-mono)",
+                                    fontWeight: 700,
+                                    textDecoration: isVoided ? "line-through" : "none",
+                                  }}
+                                >
+                                  {getCurrencySymbol()} {formatTable(b.total)}
                                 </div>
                                 {(b.returnedAmount ?? 0) > 0 && (
                                   <div style={{ color: "var(--green)", fontFamily: "var(--font-mono)" }}>
-                                    Ret: -Rs. {formatTable(b.returnedAmount ?? 0)}
+                                    Ret: -{getCurrencySymbol()} {formatTable(b.returnedAmount ?? 0)}
                                   </div>
                                 )}
                               </div>
@@ -659,7 +698,7 @@ export function CustomersPage(): React.JSX.Element {
                                 color: "var(--green)",
                               }}
                             >
-                              +Rs. {formatTable(p.amount)}
+                              +{getCurrencySymbol()} {formatTable(p.amount)}
                             </div>
                           </div>
                         ))}
@@ -757,10 +796,15 @@ export function CustomersPage(): React.JSX.Element {
               </Field>
 
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-2)" }}>
-                <Button type="button" variant="secondary" onClick={() => setPaymentOpen(false)}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={savingPayment}
+                  onClick={() => setPaymentOpen(false)}
+                >
                   {t("common.cancel")}
                 </Button>
-                <Button type="submit" variant="primary">
+                <Button type="submit" variant="primary" disabled={savingPayment}>
                   {t("cus.savePayment")}
                 </Button>
               </div>
@@ -773,9 +817,12 @@ export function CustomersPage(): React.JSX.Element {
           title={t("cus.deleteTitle")}
           message={t("cus.deleteMsg", { name: detail?.name ?? "" })}
           confirmLabel={t("common.delete")}
+          busy={deletingCustomer}
           destructive
-          onConfirm={handleDeleteCustomer}
-          onCancel={() => setDeleteOpen(false)}
+          onConfirm={() => void handleDeleteCustomer()}
+          onCancel={() => {
+            if (!deletingCustomer) setDeleteOpen(false);
+          }}
         />
 
         {/* Printable Customer Account Statement Modal */}
@@ -783,6 +830,7 @@ export function CustomersPage(): React.JSX.Element {
           type LedgerEntry = { date: string; ref: string; kind: string; debit: number; credit: number };
           const entries: LedgerEntry[] = [];
           for (const b of detail.bills) {
+            if (b.voidedAt) continue;
             const creditCharge =
               b.paymentMethod === "CREDIT"
                 ? b.total
@@ -953,7 +1001,7 @@ export function CustomersPage(): React.JSX.Element {
                   </tbody>
                 </table>
 
-                <div style={{ display: "flex", justifyContent: "flex-end", fontFamily: "var(--font-mono)", fontWeight: 700, fontSize: "var(--text-base)" }}>
+                <div className="print-avoid-break" style={{ display: "flex", justifyContent: "flex-end", fontFamily: "var(--font-mono)", fontWeight: 700, fontSize: "var(--text-base)" }}>
                   {t("cus.closingBalance")} {formatCard(running)}
                 </div>
               </div>

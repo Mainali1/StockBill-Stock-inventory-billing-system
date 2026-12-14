@@ -29,7 +29,7 @@ import { useSyncRefresh } from "../sync/events";
 import { NavBar } from "../components/NavBar";
 import { useSession } from "../session";
 import { useTranslation } from "../i18n";
-import { formatCard, paisaToRupeesString, rupeesToPaisa, formatTable } from "../money";
+import { formatCard, getCurrencySymbol, paisaToRupeesString, rupeesToPaisa, formatTable } from "../money";
 import { saveElementAsPdf } from "../printPdf";
 import { todayDb } from "../dates";
 import { toCsv } from "../../main/domain/reports";
@@ -154,6 +154,8 @@ export function InventoryPage(): React.JSX.Element {
   const [formData, setFormData] = useState<ProductFormData>(emptyFormData);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [isDirty, setIsDirty] = useState(false);
+  const [savingProduct, setSavingProduct] = useState(false);
+  const [deletingProduct, setDeletingProduct] = useState(false);
 
   // Confirmation dialogs
   const [pendingSelection, setPendingSelection] = useState<{
@@ -168,6 +170,7 @@ export function InventoryPage(): React.JSX.Element {
   const [adjustReason, setAdjustReason] = useState<StockAdjustmentReason>("DAMAGED");
   const [adjustNote, setAdjustNote] = useState("");
   const [adjustError, setAdjustError] = useState<string | null>(null);
+  const [adjustSaving, setAdjustSaving] = useState(false);
   const [adjustments, setAdjustments] = useState<StockAdjustmentDto[]>([]);
   const [movements, setMovements] = useState<StockMovementDto[]>([]);
 
@@ -184,6 +187,7 @@ export function InventoryPage(): React.JSX.Element {
   const [csvText, setCsvText] = useState("");
   const [csvDefaultSupplierId, setCsvDefaultSupplierId] = useState<number | null>(null);
   const [csvError, setCsvError] = useState<string | null>(null);
+  const [csvImporting, setCsvImporting] = useState(false);
 
   // Printable barcode label modal
   const [labelsOpen, setLabelsOpen] = useState(false);
@@ -372,15 +376,25 @@ export function InventoryPage(): React.JSX.Element {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
-      if (quickSupplierOpen) setQuickSupplierOpen(false);
-      if (adjustOpen) setAdjustOpen(false);
-      if (csvOpen) setCsvOpen(false);
+      if (quickSupplierOpen && !quickSupplierSaving) setQuickSupplierOpen(false);
+      if (adjustOpen && !adjustSaving) setAdjustOpen(false);
+      if (csvOpen && !csvImporting) setCsvOpen(false);
       if (labelsOpen) setLabelsOpen(false);
       if (stocktakeOpen && !stocktakeSaving) setStocktakeOpen(false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [adjustOpen, csvOpen, labelsOpen, quickSupplierOpen, stocktakeOpen, stocktakeSaving]);
+  }, [
+    adjustOpen,
+    adjustSaving,
+    csvOpen,
+    csvImporting,
+    labelsOpen,
+    quickSupplierOpen,
+    quickSupplierSaving,
+    stocktakeOpen,
+    stocktakeSaving,
+  ]);
 
   // Handle URL query parameter ?product=<id> or ?filter=<stockAlert>
   useEffect(() => {
@@ -506,6 +520,7 @@ export function InventoryPage(): React.JSX.Element {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingProduct) return;
     setFieldErrors({});
 
     let costPaisa: number;
@@ -585,6 +600,7 @@ export function InventoryPage(): React.JSX.Element {
     };
 
     try {
+      setSavingProduct(true);
       const res = await call("inventory:save", payload);
       success(isNew ? "Product created." : "Product saved.");
       if (res.warnings && res.warnings.length > 0) {
@@ -606,12 +622,15 @@ export function InventoryPage(): React.JSX.Element {
         const msg = err instanceof Error ? err.message : "Failed to save product.";
         toastError(msg);
       }
+    } finally {
+      setSavingProduct(false);
     }
   };
 
   const handleDelete = async () => {
-    if (!selectedProduct) return;
+    if (!selectedProduct || deletingProduct) return;
     try {
+      setDeletingProduct(true);
       const res = await call("inventory:delete", { id: selectedProduct.id });
       setDeleteConfirmOpen(false);
       if (res.result === "archived") {
@@ -628,12 +647,14 @@ export function InventoryPage(): React.JSX.Element {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to delete product.";
       toastError(msg);
+    } finally {
+      setDeletingProduct(false);
     }
   };
 
   const handleAdjustStock = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedProduct) return;
+    if (!selectedProduct || adjustSaving) return;
     setAdjustError(null);
     const delta = Number(adjustDelta);
     if (
@@ -650,6 +671,7 @@ export function InventoryPage(): React.JSX.Element {
     }
     const cleanDelta = delta < 0 ? -roundQty(Math.abs(delta)) : roundQty(delta);
     try {
+      setAdjustSaving(true);
       const res = await call("inventory:adjustStock", {
         productId: selectedProduct.id,
         delta: cleanDelta,
@@ -667,6 +689,8 @@ export function InventoryPage(): React.JSX.Element {
       loadMovements(res.product.id);
     } catch (err) {
       setAdjustError(err instanceof Error ? err.message : "Failed to adjust stock.");
+    } finally {
+      setAdjustSaving(false);
     }
   };
 
@@ -778,6 +802,7 @@ export function InventoryPage(): React.JSX.Element {
 
   const handleCsvImport = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (csvImporting) return;
     setCsvError(null);
     let rows: InventoryCsvRowInput[] = [];
     try {
@@ -795,6 +820,7 @@ export function InventoryPage(): React.JSX.Element {
       return;
     }
     try {
+      setCsvImporting(true);
       const res = await call("inventory:importCsv", {
         rows,
         defaultSupplierId: csvDefaultSupplierId,
@@ -806,6 +832,8 @@ export function InventoryPage(): React.JSX.Element {
       window.dispatchEvent(new CustomEvent("stockbill:inventory-updated"));
     } catch (err) {
       setCsvError(err instanceof Error ? err.message : "Import failed.");
+    } finally {
+      setCsvImporting(false);
     }
   };
 
@@ -902,9 +930,10 @@ export function InventoryPage(): React.JSX.Element {
   };
 
   const handleExportCsv = () => {
+    const currency = getCurrencySymbol();
     const headers = isOwner
-      ? ["Name", "Code", "Category", "Unit", "Quantity", "Reorder level", "Cost (Rs.)", "Price (Rs.)", "Status", "Supplier", "Batch", "Expiry"]
-      : ["Name", "Code", "Category", "Unit", "Quantity", "Reorder level", "Price (Rs.)", "Status", "Batch", "Expiry"];
+      ? ["Name", "Code", "Category", "Unit", "Quantity", "Reorder level", `Cost (${currency})`, `Price (${currency})`, "Status", "Supplier", "Batch", "Expiry"]
+      : ["Name", "Code", "Category", "Unit", "Quantity", "Reorder level", `Price (${currency})`, "Status", "Batch", "Expiry"];
     const rows = products.map((p) => {
       const base = [
         p.name,
@@ -1700,6 +1729,7 @@ export function InventoryPage(): React.JSX.Element {
                         <Button
                           type="button"
                           variant="danger"
+                          disabled={savingProduct || deletingProduct}
                           onClick={() => setDeleteConfirmOpen(true)}
                           style={{ flex: 1 }}
                         >
@@ -1708,6 +1738,7 @@ export function InventoryPage(): React.JSX.Element {
                         <Button
                           type="button"
                           variant="secondary"
+                          disabled={savingProduct}
                           onClick={() => {
                             setAdjustError(null);
                             setAdjustOpen(true);
@@ -1718,8 +1749,8 @@ export function InventoryPage(): React.JSX.Element {
                         </Button>
                       </>
                     )}
-                    <Button type="submit" variant="primary" style={{ flex: 2 }}>
-                      {t("common.saveChanges")}
+                    <Button type="submit" variant="primary" disabled={savingProduct} style={{ flex: 2 }}>
+                      {savingProduct ? t("inv.saving") : t("common.saveChanges")}
                     </Button>
                   </div>
                 </form>
@@ -1820,7 +1851,7 @@ export function InventoryPage(): React.JSX.Element {
                               </div>
                               <div style={{ color: "var(--ink-soft)", fontFamily: "var(--font-mono)" }}>
                                 {mv.occurredAt}
-                                {mv.unitCostOrPrice !== null ? ` · Rs. ${formatTable(mv.unitCostOrPrice)}` : ""}
+                                {mv.unitCostOrPrice !== null ? ` · ${getCurrencySymbol()} ${formatTable(mv.unitCostOrPrice)}` : ""}
                                 {mv.note ? ` · ${mv.note}` : ""}
                               </div>
                             </div>
@@ -1868,6 +1899,7 @@ export function InventoryPage(): React.JSX.Element {
           message={t("inv.deleteMsg", { name: selectedProduct?.name ?? "" })}
           confirmLabel={t("common.delete")}
           destructive
+          busy={deletingProduct}
           onConfirm={handleDelete}
           onCancel={() => setDeleteConfirmOpen(false)}
         />
@@ -1948,11 +1980,11 @@ export function InventoryPage(): React.JSX.Element {
                 />
               </Field>
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-2)" }}>
-                <Button type="button" variant="secondary" onClick={() => setAdjustOpen(false)}>
+                <Button type="button" variant="secondary" disabled={adjustSaving} onClick={() => setAdjustOpen(false)}>
                   {t("common.cancel")}
                 </Button>
-                <Button type="submit" variant="primary">
-                  {t("inv.applyAdjustment")}
+                <Button type="submit" variant="primary" disabled={adjustSaving}>
+                  {adjustSaving ? t("inv.saving") : t("inv.applyAdjustment")}
                 </Button>
               </div>
             </form>
@@ -2153,11 +2185,11 @@ export function InventoryPage(): React.JSX.Element {
               />
 
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-2)" }}>
-                <Button type="button" variant="secondary" onClick={() => setCsvOpen(false)}>
+                <Button type="button" variant="secondary" disabled={csvImporting} onClick={() => setCsvOpen(false)}>
                   {t("common.cancel")}
                 </Button>
-                <Button type="submit" variant="primary">
-                  {t("inv.importRows")}
+                <Button type="submit" variant="primary" disabled={csvImporting}>
+                  {csvImporting ? t("inv.saving") : t("inv.importRows")}
                 </Button>
               </div>
             </form>
@@ -2313,7 +2345,7 @@ export function InventoryPage(): React.JSX.Element {
                           <BarcodeSvg value={barcodeVal} />
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", fontFamily: "var(--font-mono)", fontSize: "11px" }}>
                             <span>{barcodeVal}</span>
-                            <strong style={{ fontSize: "13px" }}>Rs. {formatTable(p.price)}</strong>
+                            <strong style={{ fontSize: "13px" }}>{getCurrencySymbol()} {formatTable(p.price)}</strong>
                           </div>
                           {(p.batchNo || p.expiryDate) && (
                             <div style={{ fontSize: "10px", fontFamily: "var(--font-mono)", color: "#444" }}>

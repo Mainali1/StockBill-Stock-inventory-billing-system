@@ -469,6 +469,16 @@ describe("SUP-4 requirement tests", () => {
     const invC = detailAfterPayment.invoices.find((i) => i.invoiceNo === "INV-C");
     expect(invC?.paidAmount).toBe(500000);
     expect(invC?.status).toBe("DUE");
+
+    expect(detailAfterPayment.payments).toHaveLength(1);
+    expect(detailAfterPayment.payments?.[0]).toMatchObject({
+      supplierId: supp.id,
+      amount: 2000000,
+      allocations: [
+        { invoiceId: invB?.id, invoiceNo: "INV-B", amount: 1500000 },
+        { invoiceId: invC?.id, invoiceNo: "INV-C", amount: 500000 },
+      ],
+    });
   });
 
   it("SUP-4: overpayment is rejected with the formatted balance", () => {
@@ -519,7 +529,7 @@ describe("SUP-4 requirement tests", () => {
     }).toThrow("Enter an amount greater than 0.");
   });
 
-  it("SUP-4: writes a supplier_payments row", () => {
+  it("SUP-4: writes a supplier_payments row and supplier_payment_allocations FIFO rows", () => {
     const db = openDatabase(":memory:");
     const supp = suppliersAdminRepo.saveSupplier(db, {
       name: "Payment Row Supplier",
@@ -540,17 +550,24 @@ describe("SUP-4 requirement tests", () => {
     });
 
     const paymentRows = db.prepare("SELECT * FROM supplier_payments WHERE supplier_id = ?").all(supp.id) as {
+      id: number;
       amount: number;
       paid_at: string;
     }[];
     expect(paymentRows).toHaveLength(1);
     expect(paymentRows[0]?.amount).toBe(40000);
     expect(paymentRows[0]?.paid_at).toBeDefined();
+
+    const allocRows = db
+      .prepare("SELECT * FROM supplier_payment_allocations WHERE payment_id = ?")
+      .all(paymentRows[0]!.id) as { payment_id: number; invoice_id: number; amount: number }[];
+    expect(allocRows).toHaveLength(1);
+    expect(allocRows[0]?.amount).toBe(40000);
   });
 });
 
 describe("SUP-5 requirement tests", () => {
-  it("SUP-5: supplier detail returns contact info, due and invoices with items newest first", () => {
+  it("SUP-5: supplier detail returns contact info, due, invoices with items newest first, and payment history with FIFO allocations", () => {
     const db = openDatabase(":memory:");
     const supp = suppliersAdminRepo.saveSupplier(db, {
       name: "Detail Test Supplier",
@@ -576,7 +593,7 @@ describe("SUP-5 requirement tests", () => {
       paidNow: 500,
     });
 
-    supplierInvoicesRepo.createInvoice(db, {
+    const newInv = supplierInvoicesRepo.createInvoice(db, {
       supplierId: supp.id,
       invoiceNo: "INV-NEW",
       invoiceDate: "2026-10-15",
@@ -585,6 +602,11 @@ describe("SUP-5 requirement tests", () => {
         { productId: p2.id, quantity: 3, unitCost: 210 },
       ],
       paidNow: 200,
+    });
+
+    supplierInvoicesRepo.recordPayment(db, {
+      supplierId: supp.id,
+      amount: 300,
     });
 
     const detail = suppliersAdminRepo.getSupplierDetail(db, supp.id);
@@ -602,7 +624,12 @@ describe("SUP-5 requirement tests", () => {
     expect(detail.invoices[0]?.items[1]?.productName).toBe("Item 2");
 
     expect(detail.invoices[1]?.invoiceNo).toBe("INV-OLD");
-    expect(detail.due).toBe(650);
+    expect(detail.due).toBe(350);
+    expect(detail.payments).toHaveLength(1);
+    expect(detail.payments?.[0]).toMatchObject({
+      amount: 300,
+      allocations: [{ invoiceId: newInv.id, invoiceNo: "INV-NEW", amount: 300 }],
+    });
   });
 });
 

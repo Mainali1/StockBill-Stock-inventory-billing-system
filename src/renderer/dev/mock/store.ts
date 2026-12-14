@@ -11,7 +11,7 @@ import type {
   WindowMode,
 } from "@shared/ipc/settings";
 import type { CashShiftDto } from "@shared/ipc/shifts";
-import type { InvoiceDto, PurchaseOrderDto } from "@shared/ipc/suppliers";
+import type { InvoiceDto, PurchaseOrderDto, SupplierPaymentDto } from "@shared/ipc/suppliers";
 import type { SyncConfigDto } from "@shared/ipc/sync";
 import type { UpdaterConfigDto } from "@shared/ipc/updater";
 import { DEFAULT_RETENTION_COUNT } from "../../../main/domain/backup";
@@ -55,6 +55,7 @@ export interface StoreSupplier {
   supplies: string | null;
   archived: boolean;
   invoices: InvoiceDto[];
+  payments?: SupplierPaymentDto[];
 }
 
 export interface StoreCustomer {
@@ -110,6 +111,7 @@ export interface StoreState {
     product: number;
     supplier: number;
     invoice: number;
+    supplierPayment: number;
     po: number;
     customer: number;
     customerPayment: number;
@@ -141,7 +143,7 @@ export function createDefaultAutoBackupState(): AutoBackupStateDto {
 
 export function createDefaultUpdaterConfig(): UpdaterConfigDto {
   return {
-    autoCheckOnLaunch: true,
+    autoCheckOnLaunch: false,
     repoOwner: DEFAULT_GITHUB_OWNER,
     repoName: DEFAULT_GITHUB_REPO,
   };
@@ -234,6 +236,15 @@ export function createSeedState(): StoreState {
             { productId: 2, productName: "Lentils 1kg", quantity: 56, unitCost: 14000 },
             { productId: 3, productName: "Wheat Flour 5kg", quantity: 36, unitCost: 52000 },
           ],
+        },
+      ],
+      payments: [
+        {
+          id: 1,
+          supplierId: 1,
+          amount: 3380000,
+          paidAt: `${d4} 15:30`,
+          allocations: [{ invoiceId: 1, invoiceNo: "KW-2026-014", amount: 3380000 }],
         },
       ],
     },
@@ -461,12 +472,16 @@ export function createSeedState(): StoreState {
     version: 1,
     hasUser: true,
     settings: {
-      shopName: "Demo Mart",
-      address: "Main Bazaar, Biratnagar",
+      shopName: "Himalaya Traders",
+      address: "Station Road, Siliguri",
       phone: "9800000000",
-      panVatNo: "601234567",
-      defaultTaxRate: 13,
-      receiptFooter: "Thank you for shopping with us! Goods sold are returnable within 7 days with bill.",
+      panVatNo: "19AABCU9603R1ZM",
+      defaultTaxRate: 18,
+      receiptFooter: "Thank you for your business! Goods sold are returnable within 7 days with bill.",
+      currencySymbol: "₹",
+      numberLocale: "en-IN",
+      taxLabel: "GST",
+      taxIdLabel: "GSTIN",
     },
     users: [
       { id: 1, username: "admin", password: "password123", role: "owner", active: true },
@@ -548,6 +563,7 @@ export function createSeedState(): StoreState {
       product: 13,
       supplier: 6,
       invoice: 7,
+      supplierPayment: 2,
       po: 1,
       customer: 4,
       customerPayment: 2,
@@ -565,6 +581,12 @@ export function createSeedState(): StoreState {
 let cachedState: StoreState | null = null;
 
 function hydrateStoreDefaults(state: StoreState): StoreState {
+  if (!state.settings.currencySymbol) state.settings.currencySymbol = "₹";
+  if (state.settings.numberLocale !== "en-US" && state.settings.numberLocale !== "en-IN") {
+    state.settings.numberLocale = "en-IN";
+  }
+  if (!state.settings.taxLabel) state.settings.taxLabel = "GST";
+  if (!state.settings.taxIdLabel) state.settings.taxIdLabel = "GSTIN";
   if (!state.autoBackup) state.autoBackup = createDefaultAutoBackupState();
   if (!state.updaterConfig) state.updaterConfig = createDefaultUpdaterConfig();
   if (!state.syncConfig) state.syncConfig = createDefaultSyncConfig();
@@ -588,6 +610,10 @@ function hydrateStoreDefaults(state: StoreState): StoreState {
     state.appLanguage = DEFAULT_APP_LANGUAGE;
   }
   if (!state.nextIds.po) state.nextIds.po = state.purchaseOrders.length + 1;
+  if (!state.nextIds.supplierPayment) state.nextIds.supplierPayment = 100;
+  for (const sup of state.suppliers) {
+    if (!Array.isArray(sup.payments)) sup.payments = [];
+  }
   if (!state.nextIds.returnId) state.nextIds.returnId = 1;
   if (!state.nextIds.expense) state.nextIds.expense = state.expenses.length + 1;
   if (!state.nextIds.shift) state.nextIds.shift = state.cashShifts.length + 1;
@@ -697,16 +723,13 @@ export function toSaleRowDto(r: StoreSaleRecord): SaleRowDto {
 }
 
 export function getCustomerDue(state: StoreState, customerId: number): number {
-  const customerBillIds = new Set(
-    state.bills.filter((b) => b.customerId === customerId).map((b) => b.id),
-  );
-  const creditTotal = state.bills
-    .filter((b) => b.customerId === customerId)
-    .reduce((acc, b) => {
-      if (b.paymentMethod === "CREDIT") return acc + b.total;
-      if (b.paymentMethod === "SPLIT") return acc + (b.creditAmount ?? 0);
-      return acc;
-    }, 0);
+  const activeBills = state.bills.filter((b) => b.customerId === customerId && !b.voidedAt);
+  const customerBillIds = new Set(activeBills.map((b) => b.id));
+  const creditTotal = activeBills.reduce((acc, b) => {
+    if (b.paymentMethod === "CREDIT") return acc + b.total;
+    if (b.paymentMethod === "SPLIT") return acc + (b.creditAmount ?? 0);
+    return acc;
+  }, 0);
   const paidTotal = state.customerPayments
     .filter((p) => p.customerId === customerId)
     .reduce((acc, p) => acc + p.amount, 0);

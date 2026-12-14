@@ -28,6 +28,7 @@ export default defineConfig({
     },
   },
   renderer: {
+    base: "./",
     root: "src/renderer",
     resolve: {
       alias: {

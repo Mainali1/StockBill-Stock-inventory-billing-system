@@ -1,12 +1,13 @@
 import type BetterSqlite3 from "better-sqlite3";
 import { z } from "zod";
-import type { ShopSettingsDto, StaffUserDto } from "@shared/ipc/settings";
+import type { NumberLocale, ShopSettingsDto, StaffUserDto } from "@shared/ipc/settings";
 import { hashPassword } from "../auth/password";
 import * as settingsRepo from "../db/repositories/settings";
 import * as usersRepo from "../db/repositories/users";
 import { recordAuditSafe } from "../db/repositories/audit";
 import { nowDbDateTime } from "../domain/dates";
 import { DomainError } from "../domain/errors";
+import { setMoneyFormatConfig } from "../domain/money";
 import { handle, type HandlerContext } from "./handle";
 
 const DATA_URL_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i;
@@ -28,6 +29,10 @@ export const saveSettingsSchema = z.object({
     )
     .nullable()
     .optional(),
+  currencySymbol: z.string().trim().min(1, "Currency symbol is required.").max(10).optional(),
+  numberLocale: z.enum(["en-IN", "en-US"]).optional(),
+  taxLabel: z.string().trim().min(1, "Tax label is required.").max(20).optional(),
+  taxIdLabel: z.string().trim().min(1, "Tax ID label is required.").max(30).optional(),
 });
 
 export const createStaffSchema = z.object({
@@ -51,17 +56,33 @@ export const resetStaffPasswordSchema = z.object({
 });
 
 function readShopSettings(db: BetterSqlite3.Database): ShopSettingsDto {
-  const taxRaw = Number(settingsRepo.get(db, "default_tax_rate") ?? "13");
+  const rawTax = settingsRepo.get(db, "default_tax_rate");
+  const taxRaw = Number(rawTax ?? "18");
   const rawQr = settingsRepo.get(db, "payment_qr_data_url");
+  const rawLocale = settingsRepo.get(db, "number_locale");
+  const numberLocale: NumberLocale = rawLocale === "en-US" ? "en-US" : "en-IN";
+  const currencySymbol = settingsRepo.get(db, "currency_symbol")?.trim() || "₹";
+  const taxLabel = settingsRepo.get(db, "tax_label")?.trim() || "GST";
+  const taxIdLabel = settingsRepo.get(db, "tax_id_label")?.trim() || "GSTIN";
+  setMoneyFormatConfig({
+    currencySymbol,
+    numberLocale,
+    taxLabel,
+    taxIdLabel,
+  });
   return {
     shopName: settingsRepo.get(db, "shop_name") ?? "",
     address: settingsRepo.get(db, "shop_address") ?? "",
     phone: settingsRepo.get(db, "shop_phone") ?? "",
     panVatNo: settingsRepo.get(db, "shop_pan_vat") ?? "",
-    defaultTaxRate: Number.isFinite(taxRaw) ? taxRaw : 13,
+    defaultTaxRate: Number.isFinite(taxRaw) ? taxRaw : 18,
     receiptFooter: settingsRepo.get(db, "receipt_footer") ?? "",
     paymentQrLabel: settingsRepo.get(db, "payment_qr_label") ?? "",
     paymentQrDataUrl: rawQr && DATA_URL_IMAGE_RE.test(rawQr) ? rawQr : null,
+    currencySymbol,
+    numberLocale,
+    taxLabel,
+    taxIdLabel,
   };
 }
 
@@ -93,6 +114,18 @@ export function buildSettingsHandlers() {
         }
         if (input.paymentQrDataUrl !== undefined) {
           settingsRepo.set(ctx.db, "payment_qr_data_url", input.paymentQrDataUrl ?? "");
+        }
+        if (input.currencySymbol !== undefined) {
+          settingsRepo.set(ctx.db, "currency_symbol", input.currencySymbol.trim());
+        }
+        if (input.numberLocale !== undefined) {
+          settingsRepo.set(ctx.db, "number_locale", input.numberLocale);
+        }
+        if (input.taxLabel !== undefined) {
+          settingsRepo.set(ctx.db, "tax_label", input.taxLabel.trim());
+        }
+        if (input.taxIdLabel !== undefined) {
+          settingsRepo.set(ctx.db, "tax_id_label", input.taxIdLabel.trim());
         }
       })();
       recordAuditSafe(ctx.db, ctx.session, {

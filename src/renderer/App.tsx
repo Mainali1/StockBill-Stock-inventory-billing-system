@@ -2,7 +2,9 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import type { IpcChannels } from "@shared/ipc";
 import { call } from "./api";
+import { setMoneyFormatConfig } from "./money";
 import { SessionContext, type SessionControls } from "./session";
+import { subscribeSyncEvents } from "./sync/events";
 import { SetupPage } from "./pages/SetupPage";
 import { LoginPage } from "./pages/LoginPage";
 import { InventoryPage } from "./pages/InventoryPage";
@@ -97,6 +99,37 @@ export function App() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!status?.signedIn) return;
+    let cancelled = false;
+    const loadFormatSettings = () => {
+      call("settings:get", undefined)
+        .then((s) => {
+          if (cancelled || !s) return;
+          setMoneyFormatConfig({
+            currencySymbol: s.currencySymbol,
+            numberLocale: s.numberLocale,
+            taxLabel: s.taxLabel,
+            taxIdLabel: s.taxIdLabel,
+          });
+          window.dispatchEvent(new CustomEvent("stockbill:settings-updated"));
+        })
+        .catch(() => {
+          // Ignore partial mocks that omit settings:get
+        });
+    };
+    loadFormatSettings();
+    const unsub = subscribeSyncEvents((event) => {
+      if (event.domains.includes("settings") || event.domains.includes("all")) {
+        loadFormatSettings();
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [status?.signedIn]);
 
   if (status === null) {
     return null;

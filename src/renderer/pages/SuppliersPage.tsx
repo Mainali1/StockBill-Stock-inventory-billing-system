@@ -27,11 +27,13 @@ import {
   rupeesToPaisa,
   formatCard,
   formatTable,
+  getTaxIdLabel,
 } from "../money";
 import { todayDb, formatShort } from "../dates";
 import { saveElementAsPdf } from "../printPdf";
 import { useTranslation } from "../i18n";
 import { formatQty, isFractionalUnit, isValidUnitQty, lineAmount, roundQty } from "@shared/units";
+import { buildSupplierFifoLedger, sliceSupplierStatementPeriod } from "@shared/supplierLedger";
 
 interface ProductOption {
   id: number;
@@ -75,6 +77,8 @@ export function SuppliersPage(): React.JSX.Element {
     supplies: "",
   });
   const [supplierFieldErrors, setSupplierFieldErrors] = useState<Record<string, string>>({});
+  const [savingSupplier, setSavingSupplier] = useState(false);
+  const [deletingSupplier, setDeletingSupplier] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
   const [productOptions, setProductOptions] = useState<ProductOption[]>([]);
@@ -86,6 +90,7 @@ export function SuppliersPage(): React.JSX.Element {
   const [invoiceItems, setInvoiceItems] = useState<InvoiceFormItem[]>([]);
   const [paidNowRupees, setPaidNowRupees] = useState("0");
   const [invoiceFieldErrors, setInvoiceFieldErrors] = useState<Record<string, string>>({});
+  const [savingInvoice, setSavingInvoice] = useState(false);
 
   // Quick-create product modal inside New invoice
   const [quickProdOpen, setQuickProdOpen] = useState(false);
@@ -102,9 +107,15 @@ export function SuppliersPage(): React.JSX.Element {
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
   const [paymentAmountRupees, setPaymentAmountRupees] = useState("");
   const [paymentError, setPaymentError] = useState<string | null>(null);
+  const [savingPayment, setSavingPayment] = useState(false);
+  const [updatingPoId, setUpdatingPoId] = useState<number | null>(null);
 
   const [expandedInvoiceIds, setExpandedInvoiceIds] = useState<Set<number>>(new Set());
   const [printingInvoice, setPrintingInvoice] = useState<InvoiceDto | null>(null);
+  const [statementOpen, setStatementOpen] = useState(false);
+  const [statementFrom, setStatementFrom] = useState(() => `${todayDb().slice(0, 7)}-01`);
+  const [statementTo, setStatementTo] = useState(() => todayDb());
+  const [savingStatementPdf, setSavingStatementPdf] = useState(false);
 
   const [assignItemsOpen, setAssignItemsOpen] = useState(false);
   const [assignSelectedIds, setAssignSelectedIds] = useState<number[]>([]);
@@ -140,6 +151,28 @@ export function SuppliersPage(): React.JSX.Element {
 
   const newInvoiceOpenerRef = useRef<HTMLElement | null>(null);
   const recordPaymentOpenerRef = useRef<HTMLElement | null>(null);
+
+  const supplierFifoLedger = useMemo(() => {
+    if (!selectedSupplierDetail) return null;
+    return buildSupplierFifoLedger(
+      selectedSupplierDetail.invoices ?? [],
+      selectedSupplierDetail.payments ?? [],
+      todayDb(),
+    );
+  }, [selectedSupplierDetail]);
+
+  const supplierAllDatesRange = useMemo(() => {
+    const today = todayDb();
+    if (!supplierFifoLedger || supplierFifoLedger.entries.length === 0) {
+      return { from: `${today.slice(0, 7)}-01`, to: today };
+    }
+    const from = supplierFifoLedger.entries[0]!.date;
+    const lastDate = supplierFifoLedger.entries[supplierFifoLedger.entries.length - 1]!.date;
+    return {
+      from,
+      to: today > lastDate ? today : lastDate,
+    };
+  }, [supplierFifoLedger]);
 
   const searchTimerRef = useRef<NodeJS.Timeout | null>(null);
   const handleSearchChange = (val: string) => {
@@ -246,29 +279,39 @@ export function SuppliersPage(): React.JSX.Element {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (reorderOpen) {
+        if (statementOpen) {
+          if (savingStatementPdf) return;
+          e.preventDefault();
+          setStatementOpen(false);
+        } else if (reorderOpen) {
+          if (reorderCreatingSuppId !== null) return;
           e.preventDefault();
           setReorderOpen(false);
         } else if (receivePoTarget) {
+          if (receiveSaving) return;
           e.preventDefault();
           setReceivePoTarget(null);
         } else if (printingPo) {
           e.preventDefault();
           setPrintingPo(null);
         } else if (assignItemsOpen) {
+          if (assignSaving) return;
           e.preventDefault();
           setAssignItemsOpen(false);
         } else if (quickProdOpen) {
+          if (quickProdSaving) return;
           e.preventDefault();
           setQuickProdOpen(false);
         } else if (printingInvoice) {
           e.preventDefault();
           setPrintingInvoice(null);
         } else if (paymentDialogOpen) {
+          if (savingPayment) return;
           e.preventDefault();
           setPaymentDialogOpen(false);
           recordPaymentOpenerRef.current?.focus();
         } else if (mode === "invoiceForm" || mode === "poForm") {
+          if (savingInvoice || poSaving) return;
           e.preventDefault();
           setMode("detail");
           newInvoiceOpenerRef.current?.focus();
@@ -278,14 +321,23 @@ export function SuppliersPage(): React.JSX.Element {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [
+    statementOpen,
+    savingStatementPdf,
     reorderOpen,
+    reorderCreatingSuppId,
     receivePoTarget,
+    receiveSaving,
     printingPo,
     assignItemsOpen,
+    assignSaving,
     quickProdOpen,
+    quickProdSaving,
     printingInvoice,
     paymentDialogOpen,
+    savingPayment,
     mode,
+    savingInvoice,
+    poSaving,
   ]);
 
   useEffect(() => {
@@ -370,6 +422,7 @@ export function SuppliersPage(): React.JSX.Element {
 
   const handleSaveSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingSupplier) return;
     setSupplierFieldErrors({});
     if (!supplierFormData.name?.trim()) {
       setSupplierFieldErrors({ name: "Name is required." });
@@ -377,6 +430,7 @@ export function SuppliersPage(): React.JSX.Element {
     }
 
     try {
+      setSavingSupplier(true);
       const saved = await call("suppliers:save", {
         id: isNewSupplier ? undefined : supplierFormData.id,
         name: supplierFormData.name.trim(),
@@ -397,12 +451,15 @@ export function SuppliersPage(): React.JSX.Element {
         const msg = err instanceof Error ? err.message : "Failed to save supplier.";
         toastError(msg);
       }
+    } finally {
+      setSavingSupplier(false);
     }
   };
 
   const handleDeleteSupplier = async () => {
-    if (!selectedSupplierDetail) return;
+    if (!selectedSupplierDetail || deletingSupplier) return;
     try {
+      setDeletingSupplier(true);
       const res = await call("suppliers:delete", { id: selectedSupplierDetail.id });
       setDeleteConfirmOpen(false);
       if (res.result === "archived") {
@@ -417,6 +474,8 @@ export function SuppliersPage(): React.JSX.Element {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to delete supplier.";
       toastError(msg);
+    } finally {
+      setDeletingSupplier(false);
     }
   };
 
@@ -594,7 +653,7 @@ export function SuppliersPage(): React.JSX.Element {
 
   const handleSaveInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedSupplierDetail) return;
+    if (!selectedSupplierDetail || savingInvoice) return;
     setInvoiceFieldErrors({});
 
     const errors: Record<string, string> = {};
@@ -670,6 +729,7 @@ export function SuppliersPage(): React.JSX.Element {
     };
 
     try {
+      setSavingInvoice(true);
       await call("invoices:create", payload);
       success("Invoice created.");
       setMode("detail");
@@ -686,6 +746,8 @@ export function SuppliersPage(): React.JSX.Element {
         const msg = err instanceof Error ? err.message : "Failed to create invoice.";
         toastError(msg);
       }
+    } finally {
+      setSavingInvoice(false);
     }
   };
 
@@ -750,7 +812,7 @@ export function SuppliersPage(): React.JSX.Element {
 
   const handleConfirmPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedSupplierDetail) return;
+    if (!selectedSupplierDetail || savingPayment) return;
     setPaymentError(null);
 
     let amountPaisa = 0;
@@ -761,8 +823,7 @@ export function SuppliersPage(): React.JSX.Element {
         return;
       }
       if (amountPaisa > selectedSupplierDetail.due) {
-        const formattedDue = formatCard(selectedSupplierDetail.due).replace(/^Rs\.\s*/, "");
-        setPaymentError(`Payment is more than the balance due (Rs. ${formattedDue}).`);
+        setPaymentError(`Payment is more than the balance due (${formatCard(selectedSupplierDetail.due)}).`);
         return;
       }
     } catch {
@@ -771,6 +832,7 @@ export function SuppliersPage(): React.JSX.Element {
     }
 
     try {
+      setSavingPayment(true);
       const refreshed = await call("payments:record", {
         supplierId: selectedSupplierDetail.id,
         amount: amountPaisa,
@@ -782,6 +844,57 @@ export function SuppliersPage(): React.JSX.Element {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to record payment.";
       setPaymentError(msg);
+    } finally {
+      setSavingPayment(false);
+    }
+  };
+
+  const handleOpenStatement = () => {
+    if (!selectedSupplierDetail) return;
+    setStatementFrom(supplierAllDatesRange.from);
+    setStatementTo(supplierAllDatesRange.to);
+    setStatementOpen(true);
+  };
+
+  const handlePrintStatement = () => {
+    if (!selectedSupplierDetail) return;
+    const prevTitle = document.title;
+    document.title = `Supplier-Ledger-${selectedSupplierDetail.name}`;
+    document.body.classList.add("printing-statement");
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      document.body.classList.remove("printing-statement");
+      document.title = prevTitle;
+      window.removeEventListener("afterprint", cleanup);
+    };
+    window.addEventListener("afterprint", cleanup);
+    window.print();
+    setTimeout(cleanup, 400);
+  };
+
+  const handleSaveStatementPdf = async () => {
+    if (!selectedSupplierDetail || savingStatementPdf) return;
+    setSavingStatementPdf(true);
+    try {
+      const safeName = selectedSupplierDetail.name
+        .trim()
+        .replace(/[^a-zA-Z0-9_-]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+      const res = await saveElementAsPdf({
+        bodyClass: "printing-statement",
+        documentTitle: `Supplier-Ledger-${selectedSupplierDetail.name}`,
+        defaultFilename: `Supplier-Ledger-${safeName || selectedSupplierDetail.id}-${statementFrom}-to-${statementTo}.pdf`,
+        pageSize: "A4",
+      });
+      if (!res.canceled && res.filePath) {
+        success(t("pdf.savedToast", { path: res.filePath }));
+      }
+    } catch (err: unknown) {
+      toastError(err instanceof Error ? err.message : t("pdf.exportFailed"));
+    } finally {
+      setSavingStatementPdf(false);
     }
   };
 
@@ -933,13 +1046,16 @@ export function SuppliersPage(): React.JSX.Element {
   };
 
   const handleUpdatePoStatus = async (poId: number, status: "ORDERED" | "CANCELLED") => {
-    if (!selectedSupplierDetail) return;
+    if (!selectedSupplierDetail || updatingPoId !== null) return;
     try {
+      setUpdatingPoId(poId);
       await call("po:updateStatus", { id: poId, status });
       await loadSupplierPurchaseOrders(selectedSupplierDetail.id);
       success(`Purchase order marked ${status}.`);
     } catch (err: unknown) {
       toastError(err instanceof Error ? err.message : "Could not update purchase order.");
+    } finally {
+      setUpdatingPoId(null);
     }
   };
 
@@ -1299,6 +1415,7 @@ export function SuppliersPage(): React.JSX.Element {
                       <Button
                         type="button"
                         variant="danger"
+                        disabled={savingSupplier || deletingSupplier}
                         onClick={() => setDeleteConfirmOpen(true)}
                         style={{ flex: 1 }}
                       >
@@ -1308,13 +1425,14 @@ export function SuppliersPage(): React.JSX.Element {
                     <Button
                       type="button"
                       variant="secondary"
+                      disabled={savingSupplier}
                       onClick={() => setMode("detail")}
                       style={{ flex: 1 }}
                     >
                       {t("common.cancel")}
                     </Button>
-                    <Button type="submit" variant="primary" style={{ flex: 2 }}>
-                      {t("sup.saveSupplier")}
+                    <Button type="submit" variant="primary" disabled={savingSupplier} style={{ flex: 2 }}>
+                      {savingSupplier ? t("inv.saving") : t("sup.saveSupplier")}
                     </Button>
                   </div>
                 </form>
@@ -1557,13 +1675,14 @@ export function SuppliersPage(): React.JSX.Element {
                     <Button
                       type="button"
                       variant="secondary"
+                      disabled={savingInvoice}
                       onClick={() => setMode("detail")}
                       style={{ flex: 1 }}
                     >
                       {t("common.cancel")}
                     </Button>
-                    <Button type="submit" variant="primary" style={{ flex: 2 }}>
-                      {t("sup.saveInvoice")}
+                    <Button type="submit" variant="primary" disabled={savingInvoice} style={{ flex: 2 }}>
+                      {savingInvoice ? t("inv.saving") : t("sup.saveInvoice")}
                     </Button>
                   </div>
                 </form>
@@ -1750,7 +1869,7 @@ export function SuppliersPage(): React.JSX.Element {
                       borderTop: "var(--border-thin) solid var(--rule)",
                     }}
                   >
-                    <Button type="button" variant="secondary" onClick={() => setMode("detail")} style={{ flex: 1 }}>
+                    <Button type="button" variant="secondary" disabled={poSaving} onClick={() => setMode("detail")} style={{ flex: 1 }}>
                       {t("common.cancel")}
                     </Button>
                     <Button type="submit" variant="primary" disabled={poSaving} style={{ flex: 2 }}>
@@ -1764,14 +1883,24 @@ export function SuppliersPage(): React.JSX.Element {
             {mode === "detail" && selectedSupplierDetail && (
               <Panel
                 title={
-                  <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
-                    <span>{selectedSupplierDetail.name}</span>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)", flexWrap: "wrap", width: "100%" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+                      <span>{selectedSupplierDetail.name}</span>
+                      <Button
+                        variant="secondary"
+                        onClick={handleOpenEditSupplier}
+                        style={{ minHeight: "32px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
+                      >
+                        {t("common.edit")}
+                      </Button>
+                    </div>
                     <Button
+                      type="button"
                       variant="secondary"
-                      onClick={handleOpenEditSupplier}
-                      style={{ minHeight: "28px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
+                      onClick={handleOpenStatement}
+                      style={{ minHeight: "32px", padding: "0 var(--space-3)", fontSize: "var(--text-xs)" }}
                     >
-                      {t("common.edit")}
+                      {t("sup.ledgerStatementBtn")}
                     </Button>
                   </div>
                 }
@@ -1839,34 +1968,93 @@ export function SuppliersPage(): React.JSX.Element {
 
                     <div
                       style={{
-                        border: "var(--border-thin) dashed var(--ink-soft)",
-                        padding: "var(--space-3) var(--space-4)",
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
+                        display: "grid",
+                        gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                        gap: "var(--space-2)",
                       }}
                     >
-                      <span
+                      <div
                         style={{
-                          fontSize: "var(--text-xs)",
-                          fontWeight: 600,
-                          letterSpacing: "0.08em",
-                          textTransform: "uppercase",
-                          color: "var(--ink-soft)",
+                          border: "var(--border-thin) dashed var(--rule)",
+                          padding: "var(--space-2) var(--space-3)",
+                          background: "var(--paper)",
                         }}
                       >
-                        {t("sup.balanceDue")}
-                      </span>
-                      <span
+                        <div
+                          style={{
+                            fontSize: "var(--text-xs)",
+                            fontWeight: 600,
+                            letterSpacing: "0.06em",
+                            textTransform: "uppercase",
+                            color: "var(--ink-soft)",
+                          }}
+                        >
+                          {t("sup.totalBilled")}
+                        </div>
+                        <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700, fontSize: "var(--text-base)", fontVariantNumeric: "tabular-nums" }}>
+                          {formatCard(supplierFifoLedger?.totalBilled ?? 0)}
+                        </div>
+                      </div>
+                      <div
                         style={{
-                          fontFamily: "var(--font-mono)",
-                          fontSize: "var(--text-xl)",
-                          fontWeight: 700,
-                          color: selectedSupplierDetail.due > 0 ? "var(--red)" : "var(--ink)",
+                          border: "var(--border-thin) dashed var(--rule)",
+                          padding: "var(--space-2) var(--space-3)",
+                          background: "var(--paper)",
                         }}
                       >
-                        {formatCard(selectedSupplierDetail.due)}
-                      </span>
+                        <div
+                          style={{
+                            fontSize: "var(--text-xs)",
+                            fontWeight: 600,
+                            letterSpacing: "0.06em",
+                            textTransform: "uppercase",
+                            color: "var(--ink-soft)",
+                          }}
+                        >
+                          {t("sup.totalPaid")}
+                        </div>
+                        <div
+                          style={{
+                            fontFamily: "var(--font-mono)",
+                            fontWeight: 700,
+                            fontSize: "var(--text-base)",
+                            fontVariantNumeric: "tabular-nums",
+                            color: (supplierFifoLedger?.totalPaid ?? 0) > 0 ? "var(--green)" : "var(--ink)",
+                          }}
+                        >
+                          {formatCard(supplierFifoLedger?.totalPaid ?? 0)}
+                        </div>
+                      </div>
+                      <div
+                        style={{
+                          border: "var(--border-thin) dashed var(--ink-soft)",
+                          padding: "var(--space-2) var(--space-3)",
+                          background: "var(--paper-hi)",
+                        }}
+                      >
+                        <div
+                          style={{
+                            fontSize: "var(--text-xs)",
+                            fontWeight: 600,
+                            letterSpacing: "0.06em",
+                            textTransform: "uppercase",
+                            color: "var(--ink-soft)",
+                          }}
+                        >
+                          {t("sup.balanceDue")}
+                        </div>
+                        <div
+                          style={{
+                            fontFamily: "var(--font-mono)",
+                            fontSize: "var(--text-base)",
+                            fontWeight: 700,
+                            fontVariantNumeric: "tabular-nums",
+                            color: selectedSupplierDetail.due > 0 ? "var(--red)" : "var(--ink)",
+                          }}
+                        >
+                          {formatCard(selectedSupplierDetail.due)}
+                        </div>
+                      </div>
                     </div>
 
                     <div style={{ borderTop: "var(--border-thin) solid var(--rule)", paddingTop: "var(--space-3)" }}>
@@ -1992,6 +2180,13 @@ export function SuppliersPage(): React.JSX.Element {
                         <div style={{ display: "flex", flexDirection: "column" }}>
                           {selectedSupplierDetail.invoices.map((inv) => {
                             const isExpanded = expandedInvoiceIds.has(inv.id);
+                            const invSummary = supplierFifoLedger?.invoiceSummaries.find(
+                              (s) => s.invoiceId === inv.id,
+                            );
+                            const isPartial =
+                              inv.status !== "PAID" &&
+                              inv.paidAmount > 0 &&
+                              inv.paidAmount < inv.total;
                             return (
                               <div
                                 key={inv.id}
@@ -2024,6 +2219,28 @@ export function SuppliersPage(): React.JSX.Element {
                                       }}
                                     >
                                       {formatShort(inv.invoiceDate)}
+                                      {invSummary &&
+                                        invSummary.remainingDue > 0 &&
+                                        invSummary.ageDays > 0 && (
+                                          <span
+                                            style={{
+                                              fontFamily: "var(--font-mono)",
+                                              marginLeft: "var(--space-2)",
+                                              color:
+                                                invSummary.ageDays > 15
+                                                  ? "var(--red)"
+                                                  : "var(--ink-soft)",
+                                              fontWeight: invSummary.ageDays > 15 ? 600 : 400,
+                                            }}
+                                          >
+                                            ·{" "}
+                                            {invSummary.ageDays > 15
+                                              ? t("sup.agingOverdueDays", {
+                                                  days: invSummary.ageDays,
+                                                })
+                                              : t("sup.agingDays", { days: invSummary.ageDays })}
+                                          </span>
+                                        )}
                                       {inv.status === "DUE" && inv.paidAmount > 0 && inv.paidAmount < inv.total && (
                                         <span style={{ fontFamily: "var(--font-mono)", marginLeft: "var(--space-2)" }}>
                                           · {t("sup.paidPrefix")} {formatCard(inv.paidAmount)} · {t("sup.balPrefix")} {formatCard(inv.total - inv.paidAmount)}
@@ -2048,14 +2265,18 @@ export function SuppliersPage(): React.JSX.Element {
                                       {formatTable(inv.total)}
                                     </span>
                                     <Stamp kind={inv.status === "PAID" ? "paid" : "due"}>
-                                      {inv.status === "PAID" ? t("stamp.paid") : t("stamp.due")}
+                                      {inv.status === "PAID"
+                                        ? t("stamp.paid")
+                                        : isPartial
+                                          ? t("sup.partialStamp")
+                                          : t("stamp.due")}
                                     </Stamp>
                                     <Button
                                       variant="secondary"
                                       aria-label={t("sup.toggleDetailsAria", { invoiceNo: inv.invoiceNo })}
                                       onClick={() => toggleInvoiceExpanded(inv.id)}
                                       style={{
-                                        minHeight: "26px",
+                                        minHeight: "32px",
                                         padding: "0 var(--space-2)",
                                         fontSize: "var(--text-xs)",
                                       }}
@@ -2174,6 +2395,131 @@ export function SuppliersPage(): React.JSX.Element {
                             fontSize: "var(--text-base)",
                           }}
                         >
+                          {t("sup.paymentHistory", {
+                            count: supplierFifoLedger?.paymentsWithFifo.length ?? 0,
+                          })}
+                        </div>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={handleOpenStatement}
+                          style={{ minHeight: "32px", padding: "0 var(--space-3)", fontSize: "var(--text-xs)" }}
+                        >
+                          {t("sup.ledgerStatementBtn")}
+                        </Button>
+                      </div>
+
+                      {!supplierFifoLedger || supplierFifoLedger.paymentsWithFifo.length === 0 ? (
+                        <div
+                          style={{
+                            padding: "var(--space-3)",
+                            color: "var(--ink-soft)",
+                            border: "var(--border-thin) dashed var(--rule)",
+                            fontSize: "var(--text-xs)",
+                          }}
+                        >
+                          <div style={{ fontWeight: 600 }}>{t("sup.noPaymentsYet")}</div>
+                          <div>{t("sup.noPaymentsHint")}</div>
+                        </div>
+                      ) : (
+                        <div
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            border: "var(--border-thin) solid var(--rule)",
+                            background: "var(--paper)",
+                            maxHeight: "220px",
+                            overflowY: "auto",
+                          }}
+                        >
+                          {supplierFifoLedger.paymentsWithFifo.map((pay, idx) => (
+                            <div
+                              key={pay.id}
+                              style={{
+                                padding: "var(--space-2) var(--space-3)",
+                                borderBottom:
+                                  idx < supplierFifoLedger.paymentsWithFifo.length - 1
+                                    ? "var(--border-thin) solid var(--rule)"
+                                    : "none",
+                                fontSize: "var(--text-xs)",
+                                display: "flex",
+                                flexDirection: "column",
+                                gap: "3px",
+                              }}
+                            >
+                              <div
+                                style={{
+                                  display: "flex",
+                                  justifyContent: "space-between",
+                                  alignItems: "center",
+                                  gap: "var(--space-2)",
+                                }}
+                              >
+                                <span>
+                                  <strong style={{ fontFamily: "var(--font-mono)" }}>PAY-{pay.id}</strong>{" "}
+                                  <span style={{ color: "var(--ink-soft)", fontFamily: "var(--font-mono)" }}>
+                                    {pay.paidAt}
+                                  </span>
+                                </span>
+                                <span
+                                  style={{
+                                    fontFamily: "var(--font-mono)",
+                                    fontWeight: 700,
+                                    fontVariantNumeric: "tabular-nums",
+                                    color: "var(--green)",
+                                  }}
+                                >
+                                  {formatCard(pay.amount)}
+                                </span>
+                              </div>
+                              {pay.allocations.length > 0 && (
+                                <div
+                                  style={{
+                                    fontFamily: "var(--font-mono)",
+                                    color: "var(--ink-soft)",
+                                    display: "flex",
+                                    flexWrap: "wrap",
+                                    gap: "var(--space-2)",
+                                  }}
+                                >
+                                  <span>{t("sup.fifoAllocatedPrefix")}</span>
+                                  {pay.allocations.map((alloc) => (
+                                    <span
+                                      key={`${pay.id}-${alloc.invoiceId}`}
+                                      style={{
+                                        background: "var(--paper-hi)",
+                                        border: "var(--border-thin) solid var(--rule)",
+                                        padding: "1px 6px",
+                                      }}
+                                    >
+                                      {alloc.invoiceNo} ({formatTable(alloc.amount)})
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div style={{ borderTop: "var(--border-thin) solid var(--rule)", paddingTop: "var(--space-3)" }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: "var(--space-2)",
+                          marginBottom: "var(--space-2)",
+                        }}
+                      >
+                        <div
+                          style={{
+                            fontFamily: "var(--font-display)",
+                            fontWeight: 600,
+                            fontSize: "var(--text-base)",
+                          }}
+                        >
                           {t("po.sectionHeading", { count: purchaseOrders.length })}
                         </div>
                         <Button
@@ -2247,7 +2593,7 @@ export function SuppliersPage(): React.JSX.Element {
                                       type="button"
                                       variant="secondary"
                                       onClick={() => togglePoExpanded(po.id)}
-                                      style={{ minHeight: "26px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
+                                      style={{ minHeight: "32px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
                                     >
                                       {expanded ? "▲" : "▼"}
                                     </Button>
@@ -2255,7 +2601,7 @@ export function SuppliersPage(): React.JSX.Element {
                                 </div>
 
                                 {expanded && (
-                                  <div style={{ marginTop: "var(--space-2)", paddingTop: "var(--space-2)", borderTop: "var(--border-thin) solid var(--rule)" }}>
+                                  <div style={{ marginTop: "var(--space-2)", paddingTop: "var(--space-2)", borderTop: "var(--border-thin) solid var(--rule)", overflowX: "auto" }}>
                                     <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--text-xs)" }}>
                                       <tbody>
                                         {po.items.map((it, idx) => (
@@ -2268,7 +2614,7 @@ export function SuppliersPage(): React.JSX.Element {
                                               {formatTable(it.unitCost)}
                                             </td>
                                             <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", fontWeight: 600 }}>
-                                              {formatTable(Math.round(it.quantity * it.unitCost))}
+                                              {formatTable(lineAmount(it.quantity, it.unitCost))}
                                             </td>
                                           </tr>
                                         ))}
@@ -2284,7 +2630,7 @@ export function SuppliersPage(): React.JSX.Element {
                                         type="button"
                                         variant="secondary"
                                         onClick={() => setPrintingPo(po)}
-                                        style={{ minHeight: "28px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
+                                        style={{ minHeight: "32px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
                                       >
                                         {t("po.printPo")}
                                       </Button>
@@ -2292,8 +2638,9 @@ export function SuppliersPage(): React.JSX.Element {
                                         <Button
                                           type="button"
                                           variant="secondary"
+                                          disabled={updatingPoId === po.id}
                                           onClick={() => handleUpdatePoStatus(po.id, "ORDERED")}
-                                          style={{ minHeight: "28px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
+                                          style={{ minHeight: "32px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
                                         >
                                           {t("po.markOrdered")}
                                         </Button>
@@ -2303,16 +2650,18 @@ export function SuppliersPage(): React.JSX.Element {
                                           <Button
                                             type="button"
                                             variant="secondary"
+                                            disabled={updatingPoId === po.id}
                                             onClick={() => handleUpdatePoStatus(po.id, "CANCELLED")}
-                                            style={{ minHeight: "28px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
+                                            style={{ minHeight: "32px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
                                           >
                                             {t("po.cancelPo")}
                                           </Button>
                                           <Button
                                             type="button"
                                             variant="primary"
+                                            disabled={updatingPoId === po.id}
                                             onClick={() => handleOpenReceivePo(po)}
-                                            style={{ minHeight: "28px", padding: "0 var(--space-3)", fontSize: "var(--text-xs)" }}
+                                            style={{ minHeight: "32px", padding: "0 var(--space-3)", fontSize: "var(--text-xs)" }}
                                           >
                                             {t("po.receiveAsInvoice")}
                                           </Button>
@@ -2451,13 +2800,14 @@ export function SuppliersPage(): React.JSX.Element {
                   <Button
                     type="button"
                     variant="secondary"
+                    disabled={savingPayment}
                     onClick={() => setPaymentDialogOpen(false)}
                     style={{ flex: 1 }}
                   >
                     {t("common.cancel")}
                   </Button>
-                  <Button type="submit" variant="primary" style={{ flex: 2 }}>
-                    {t("sup.recordPayment")}
+                  <Button type="submit" variant="primary" disabled={savingPayment} style={{ flex: 2 }}>
+                    {savingPayment ? t("inv.saving") : t("sup.recordPayment")}
                   </Button>
                 </div>
               </form>
@@ -2708,7 +3058,10 @@ export function SuppliersPage(): React.JSX.Element {
                   )}
                   {shopSettings?.panVatNo && (
                     <div style={{ fontSize: "var(--text-xs)", fontFamily: "var(--font-mono)" }}>
-                      {t("receipt.panVatShort")} {shopSettings.panVatNo}
+                      {t("receipt.panVatShort", {
+                        taxIdLabel: shopSettings.taxIdLabel?.trim() || getTaxIdLabel(),
+                      })}{" "}
+                      {shopSettings.panVatNo}
                     </div>
                   )}
                 </div>
@@ -2758,14 +3111,14 @@ export function SuppliersPage(): React.JSX.Element {
                         {formatTable(it.unitCost)}
                       </td>
                       <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", fontWeight: 600 }}>
-                        {formatTable(it.quantity * it.unitCost)}
+                        {formatTable(lineAmount(it.quantity, it.unitCost))}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
 
-              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <div className="print-avoid-break" style={{ display: "flex", justifyContent: "flex-end" }}>
                 <div style={{ minWidth: "240px", fontFamily: "var(--font-mono)", fontSize: "var(--text-sm)", display: "flex", flexDirection: "column", gap: "4px" }}>
                   <div style={{ display: "flex", justifyContent: "space-between" }}>
                     <span>{t("sup.totalColon")}</span>
@@ -3266,6 +3619,14 @@ export function SuppliersPage(): React.JSX.Element {
                       {t("receipt.telPrefix")} {shopSettings.phone}
                     </div>
                   )}
+                  {shopSettings?.panVatNo && (
+                    <div style={{ fontSize: "var(--text-xs)", fontFamily: "var(--font-mono)" }}>
+                      {t("receipt.panVatShort", {
+                        taxIdLabel: shopSettings.taxIdLabel?.trim() || getTaxIdLabel(),
+                      })}{" "}
+                      {shopSettings.panVatNo}
+                    </div>
+                  )}
                 </div>
                 <div style={{ textAlign: "right" }}>
                   <div style={{ fontWeight: 700, fontSize: "var(--text-lg)", letterSpacing: "0.06em" }}>
@@ -3307,12 +3668,384 @@ export function SuppliersPage(): React.JSX.Element {
                 </tbody>
               </table>
 
-              <div style={{ display: "flex", justifyContent: "flex-end", fontFamily: "var(--font-mono)", fontSize: "var(--text-base)", fontWeight: 700 }}>
+              <div className="print-avoid-break" style={{ display: "flex", justifyContent: "flex-end", fontFamily: "var(--font-mono)", fontSize: "var(--text-base)", fontWeight: 700 }}>
                 {t("po.estimatedTotal")}: {formatCard(printingPo.total)}
               </div>
             </div>
           </div>
         )}
+
+        {/* Printable / PDF Supplier Ledger & FIFO Account Statement Modal */}
+        {statementOpen && selectedSupplierDetail && supplierFifoLedger && (() => {
+          const period = sliceSupplierStatementPeriod(
+            supplierFifoLedger.entries,
+            statementFrom,
+            statementTo,
+          );
+          return (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="supplier-statement-title"
+              className="print-modal-backdrop"
+              style={{
+                position: "fixed",
+                inset: 0,
+                background: "rgba(59, 42, 26, 0.45)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: "var(--space-6)",
+                zIndex: 1000,
+              }}
+              onClick={() => {
+                if (!savingStatementPdf) setStatementOpen(false);
+              }}
+            >
+              <div
+                className="print-sheet"
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  width: "820px",
+                  maxWidth: "96vw",
+                  maxHeight: "92vh",
+                  overflowY: "auto",
+                  background: "var(--paper-hi)",
+                  border: "var(--border-thick) solid var(--ink)",
+                  boxShadow: "var(--shadow-frame)",
+                  padding: "var(--space-6)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "var(--space-4)",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "flex-start",
+                    gap: "var(--space-4)",
+                    borderBottom: "var(--border-thick) solid var(--ink)",
+                    paddingBottom: "var(--space-3)",
+                  }}
+                >
+                  <div>
+                    <div
+                      style={{
+                        fontFamily: "var(--font-display)",
+                        fontSize: "var(--text-lg)",
+                        fontWeight: 700,
+                      }}
+                    >
+                      {shopSettings?.shopName || "StockBill"}
+                    </div>
+                    {(shopSettings?.address || shopSettings?.phone || shopSettings?.panVatNo) && (
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                        {shopSettings.address ?? ""}
+                        {shopSettings.address && shopSettings.phone ? " · " : ""}
+                        {shopSettings.phone ? `${t("receipt.telPrefix")} ${shopSettings.phone}` : ""}
+                        {shopSettings.panVatNo
+                          ? ` · ${t("receipt.panVatShort", {
+                              taxIdLabel: shopSettings.taxIdLabel?.trim() || getTaxIdLabel(),
+                            })} ${shopSettings.panVatNo}`
+                          : ""}
+                      </div>
+                    )}
+                    <h3
+                      id="supplier-statement-title"
+                      style={{
+                        margin: "var(--space-2) 0 0 0",
+                        fontFamily: "var(--font-display)",
+                        fontSize: "var(--text-xl)",
+                      }}
+                    >
+                      {t("sup.statementTitle")}
+                    </h3>
+                    <div style={{ fontSize: "var(--text-sm)", fontWeight: 600 }}>
+                      {selectedSupplierDetail.name}
+                    </div>
+                    <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                      {selectedSupplierDetail.contactName
+                        ? `${t("sup.attnPrefix")} ${selectedSupplierDetail.contactName}`
+                        : ""}
+                      {selectedSupplierDetail.phone
+                        ? `${selectedSupplierDetail.contactName ? " · " : ""}${t("cus.stmtTel")} ${selectedSupplierDetail.phone}`
+                        : ""}
+                      {selectedSupplierDetail.address
+                        ? ` · ${selectedSupplierDetail.address}`
+                        : ""}
+                    </div>
+                  </div>
+                  <div
+                    style={{
+                      textAlign: "right",
+                      fontSize: "var(--text-xs)",
+                      fontFamily: "var(--font-mono)",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    <div>
+                      {statementFrom} — {statementTo}
+                    </div>
+                    <div style={{ marginTop: "4px" }}>
+                      {t("sup.balanceDueLabel")}{" "}
+                      <strong style={{ color: selectedSupplierDetail.due > 0 ? "var(--red)" : "var(--ink)" }}>
+                        {formatCard(selectedSupplierDetail.due)}
+                      </strong>
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  className="no-print"
+                  style={{ display: "flex", gap: "var(--space-3)", alignItems: "flex-end", flexWrap: "wrap" }}
+                >
+                  <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "var(--text-xs)" }}>
+                    <span>{t("rep.from")}</span>
+                    <TextInput
+                      type="date"
+                      value={statementFrom}
+                      onChange={(e) => setStatementFrom(e.target.value)}
+                    />
+                  </label>
+                  <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "var(--text-xs)" }}>
+                    <span>{t("rep.to")}</span>
+                    <TextInput
+                      type="date"
+                      value={statementTo}
+                      onChange={(e) => setStatementTo(e.target.value)}
+                    />
+                  </label>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => {
+                      setStatementFrom(supplierAllDatesRange.from);
+                      setStatementTo(supplierAllDatesRange.to);
+                    }}
+                  >
+                    {t("sup.stmtAllDates")}
+                  </Button>
+                  <div style={{ marginLeft: "auto", display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={savingStatementPdf}
+                      onClick={() => setStatementOpen(false)}
+                    >
+                      {t("common.close")}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={savingStatementPdf}
+                      onClick={() => void handleSaveStatementPdf()}
+                    >
+                      {savingStatementPdf ? t("pdf.saving") : t("pdf.saveBtn")}
+                    </Button>
+                    <Button type="button" variant="primary" onClick={handlePrintStatement}>
+                      {t("sup.printSavePdf")}
+                    </Button>
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+                    gap: "var(--space-2)",
+                  }}
+                >
+                  <div style={{ border: "var(--border-thin) solid var(--rule)", padding: "var(--space-2)", background: "var(--paper)" }}>
+                    <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)", textTransform: "uppercase" }}>
+                      {t("sup.stmtOpeningBalance")}
+                    </div>
+                    <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
+                      {formatCard(period.openingBalance)}
+                    </div>
+                  </div>
+                  <div style={{ border: "var(--border-thin) solid var(--rule)", padding: "var(--space-2)", background: "var(--paper)" }}>
+                    <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)", textTransform: "uppercase" }}>
+                      {t("sup.stmtPeriodBilled")}
+                    </div>
+                    <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
+                      {formatCard(period.periodDebits)}
+                    </div>
+                  </div>
+                  <div style={{ border: "var(--border-thin) solid var(--rule)", padding: "var(--space-2)", background: "var(--paper)" }}>
+                    <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)", textTransform: "uppercase" }}>
+                      {t("sup.stmtPeriodPaid")}
+                    </div>
+                    <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700, fontVariantNumeric: "tabular-nums", color: period.periodCredits > 0 ? "var(--green)" : "var(--ink)" }}>
+                      {formatCard(period.periodCredits)}
+                    </div>
+                  </div>
+                  <div style={{ border: "var(--border-thin) solid var(--ink)", padding: "var(--space-2)", background: "var(--paper-hi)" }}>
+                    <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)", textTransform: "uppercase" }}>
+                      {t("sup.balanceDue")}
+                    </div>
+                    <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700, fontVariantNumeric: "tabular-nums", color: period.closingBalance > 0 ? "var(--red)" : "var(--ink)" }}>
+                      {formatCard(period.closingBalance)}
+                    </div>
+                  </div>
+                </div>
+
+                <table
+                  style={{
+                    width: "100%",
+                    borderCollapse: "collapse",
+                    fontSize: "var(--text-xs)",
+                    border: "var(--border-thin) solid var(--ink)",
+                  }}
+                >
+                  <thead>
+                    <tr style={{ background: "var(--paper)", borderBottom: "var(--border-thin) solid var(--ink)" }}>
+                      <th style={{ textAlign: "left", padding: "8px" }}>{t("common.date")}</th>
+                      <th style={{ textAlign: "left", padding: "8px" }}>{t("cus.stmtColRef")}</th>
+                      <th style={{ textAlign: "left", padding: "8px" }}>{t("cus.stmtColParticulars")}</th>
+                      <th style={{ textAlign: "right", padding: "8px" }}>{t("cus.stmtColDebit")}</th>
+                      <th style={{ textAlign: "right", padding: "8px" }}>{t("cus.stmtColCredit")}</th>
+                      <th style={{ textAlign: "right", padding: "8px" }}>{t("cus.stmtColBalance")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr style={{ borderBottom: "var(--border-thin) solid var(--rule)", fontStyle: "italic" }}>
+                      <td style={{ padding: "6px 8px", fontFamily: "var(--font-mono)" }}>{statementFrom}</td>
+                      <td style={{ padding: "6px 8px" }}>—</td>
+                      <td style={{ padding: "6px 8px" }}>{t("sup.stmtOpeningBalance")}</td>
+                      <td style={{ padding: "6px 8px", textAlign: "right" }}>—</td>
+                      <td style={{ padding: "6px 8px", textAlign: "right" }}>—</td>
+                      <td style={{ padding: "6px 8px", textAlign: "right", fontFamily: "var(--font-mono)", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
+                        {formatTable(period.openingBalance)}
+                      </td>
+                    </tr>
+                    {period.rows.length === 0 ? (
+                      <tr style={{ borderBottom: "var(--border-thin) solid var(--rule)" }}>
+                        <td colSpan={6} style={{ padding: "12px 8px", textAlign: "center", color: "var(--ink-soft)", fontStyle: "italic" }}>
+                          {t("sup.stmtNoPeriodEntries")}
+                        </td>
+                      </tr>
+                    ) : (
+                      period.rows.map((row) => (
+                        <tr key={row.id} style={{ borderBottom: "var(--border-thin) solid var(--rule)", verticalAlign: "top" }}>
+                          <td style={{ padding: "6px 8px", fontFamily: "var(--font-mono)", whiteSpace: "nowrap" }}>
+                            {row.date}
+                          </td>
+                          <td style={{ padding: "6px 8px", fontFamily: "var(--font-mono)", fontWeight: 600, whiteSpace: "nowrap" }}>
+                            {row.ref}
+                          </td>
+                          <td style={{ padding: "6px 8px" }}>
+                            <div>
+                              {row.kind === "INVOICE"
+                                ? t("sup.stmtInvoiceParticulars", {
+                                    invoiceNo: row.ref,
+                                    count: row.itemCount ?? 0,
+                                  })
+                                : row.kind === "INVOICE_PAYMENT"
+                                  ? t("sup.paidAtInvoiceNote", { invoiceNo: row.ref })
+                                  : t("sup.stmtPaymentParticulars", { ref: row.ref })}
+                            </div>
+                            {row.kind === "PAYMENT" && row.allocations && row.allocations.length > 0 && (
+                              <div style={{ fontFamily: "var(--font-mono)", color: "var(--ink-soft)", marginTop: "2px" }}>
+                                {t("sup.fifoAllocatedPrefix")}{" "}
+                                {row.allocations
+                                  .map((a) => `${a.invoiceNo} (${formatTable(a.amount)})`)
+                                  .join(" · ")}
+                              </div>
+                            )}
+                          </td>
+                          <td style={{ padding: "6px 8px", textAlign: "right", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}>
+                            {row.debit > 0 ? formatTable(row.debit) : "—"}
+                          </td>
+                          <td style={{ padding: "6px 8px", textAlign: "right", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums", color: row.credit > 0 ? "var(--green)" : undefined }}>
+                            {row.credit > 0 ? formatTable(row.credit) : "—"}
+                          </td>
+                          <td style={{ padding: "6px 8px", textAlign: "right", fontFamily: "var(--font-mono)", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+                            {formatTable(row.runningBalance)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+
+                {supplierFifoLedger.invoiceSummaries.length > 0 && (
+                  <div className="print-avoid-break" style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+                    <div
+                      style={{
+                        fontFamily: "var(--font-display)",
+                        fontSize: "var(--text-base)",
+                        fontWeight: 600,
+                      }}
+                    >
+                      {t("sup.stmtInvoiceBreakdownTitle")}
+                    </div>
+                    <table
+                      style={{
+                        width: "100%",
+                        borderCollapse: "collapse",
+                        fontSize: "var(--text-xs)",
+                        border: "var(--border-thin) solid var(--rule)",
+                      }}
+                    >
+                      <thead>
+                        <tr style={{ background: "var(--paper)", borderBottom: "var(--border-thin) solid var(--rule)" }}>
+                          <th style={{ textAlign: "left", padding: "6px 8px" }}>{t("sup.stmtColInvoiceNo")}</th>
+                          <th style={{ textAlign: "left", padding: "6px 8px" }}>{t("common.date")}</th>
+                          <th style={{ textAlign: "right", padding: "6px 8px" }}>{t("sup.stmtColBilled")}</th>
+                          <th style={{ textAlign: "right", padding: "6px 8px" }}>{t("sup.stmtColSettled")}</th>
+                          <th style={{ textAlign: "right", padding: "6px 8px" }}>{t("sup.stmtColRemaining")}</th>
+                          <th style={{ textAlign: "right", padding: "6px 8px" }}>{t("sup.stmtColStatus")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {supplierFifoLedger.invoiceSummaries.map((invSum) => (
+                          <tr key={invSum.invoiceId} style={{ borderBottom: "var(--border-thin) solid var(--rule)" }}>
+                            <td style={{ padding: "5px 8px", fontFamily: "var(--font-mono)", fontWeight: 600 }}>
+                              {invSum.invoiceNo}
+                            </td>
+                            <td style={{ padding: "5px 8px", fontFamily: "var(--font-mono)" }}>
+                              {invSum.invoiceDate}
+                            </td>
+                            <td style={{ padding: "5px 8px", textAlign: "right", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}>
+                              {formatTable(invSum.total)}
+                            </td>
+                            <td style={{ padding: "5px 8px", textAlign: "right", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums", color: invSum.paidAmount > 0 ? "var(--green)" : undefined }}>
+                              {formatTable(invSum.paidAmount)}
+                            </td>
+                            <td style={{ padding: "5px 8px", textAlign: "right", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums", color: invSum.remainingDue > 0 ? "var(--red)" : undefined, fontWeight: invSum.remainingDue > 0 ? 700 : 400 }}>
+                              {formatTable(invSum.remainingDue)}
+                            </td>
+                            <td style={{ padding: "5px 8px", textAlign: "right", fontFamily: "var(--font-mono)", fontWeight: 700 }}>
+                              {invSum.status === "PAID"
+                                ? t("stamp.paid")
+                                : invSum.status === "PARTIAL"
+                                  ? t("sup.partialStamp")
+                                  : t("stamp.due")}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <div
+                  className="print-avoid-break"
+                  style={{
+                    display: "flex",
+                    justifyContent: "flex-end",
+                    fontFamily: "var(--font-mono)",
+                    fontWeight: 700,
+                    fontSize: "var(--text-base)",
+                  }}
+                >
+                  {t("sup.stmtClosingBalance")} {formatCard(period.closingBalance)}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         <ConfirmDialog
           open={deleteConfirmOpen}
@@ -3320,6 +4053,7 @@ export function SuppliersPage(): React.JSX.Element {
           message={t("sup.deleteMsg", { name: selectedSupplierDetail?.name ?? "" })}
           confirmLabel={t("common.delete")}
           destructive
+          busy={deletingSupplier}
           onConfirm={handleDeleteSupplier}
           onCancel={() => setDeleteConfirmOpen(false)}
         />

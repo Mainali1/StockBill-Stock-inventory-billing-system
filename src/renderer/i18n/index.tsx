@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import type { AppLanguage } from "@shared/ipc/settings";
 import { call } from "../api";
+import { getCurrencySymbol, getNumberLocale, getTaxIdLabel, getTaxLabel } from "../money";
 import { en, type TranslationKey } from "./en";
 import { ne } from "./ne";
 
@@ -31,7 +32,15 @@ export function translate(
 ): string {
   const dict = DICTIONARIES[language] ?? DICTIONARIES.en;
   const raw = dict[key] ?? DICTIONARIES.en[key];
-  return interpolate(raw, vars);
+  const mergedVars: Record<string, string | number> = {
+    currency: getCurrencySymbol(),
+    locale: getNumberLocale(),
+    numberLocale: getNumberLocale(),
+    taxLabel: getTaxLabel(),
+    taxIdLabel: getTaxIdLabel(),
+    ...(vars ?? {}),
+  };
+  return interpolate(raw, mergedVars);
 }
 
 function readCachedLanguage(): AppLanguage {
@@ -81,6 +90,15 @@ export function LanguageProvider({
   const [language, setLanguageState] = useState<AppLanguage>(
     () => initialLanguage ?? readCachedLanguage(),
   );
+  const [formatVersion, setFormatVersion] = useState(0);
+
+  useEffect(() => {
+    const onSettingsUpdated = () => {
+      setFormatVersion((v) => v + 1);
+    };
+    window.addEventListener("stockbill:settings-updated", onSettingsUpdated);
+    return () => window.removeEventListener("stockbill:settings-updated", onSettingsUpdated);
+  }, []);
 
   useEffect(() => {
     if (typeof document !== "undefined") {
@@ -136,9 +154,11 @@ export function LanguageProvider({
   }, []);
 
   const t = useCallback(
-    (key: TranslationKey, vars?: Record<string, string | number>) =>
-      translate(language, key, vars),
-    [language],
+    (key: TranslationKey, vars?: Record<string, string | number>) => {
+      void formatVersion;
+      return translate(language, key, vars);
+    },
+    [language, formatVersion],
   );
 
   return (

@@ -8,6 +8,7 @@ import type {
   SuppliedProductDto,
   SupplierDetailDto,
   SupplierInput,
+  SupplierPaymentAllocationDto,
   SupplierSummaryDto,
 } from "@shared/ipc/suppliers";
 import { isFractionalUnit, isValidUnitQty, lineAmount, roundQty } from "@shared/units";
@@ -68,6 +69,10 @@ function getSupplierDetailInternal(id: number): SupplierDetailDto {
     due: calculateDue(s),
     invoices: [...s.invoices].sort((a, b) => {
       const d = b.invoiceDate.localeCompare(a.invoiceDate);
+      return d !== 0 ? d : b.id - a.id;
+    }),
+    payments: [...(s.payments ?? [])].sort((a, b) => {
+      const d = b.paidAt.localeCompare(a.paidAt);
       return d !== 0 ? d : b.id - a.id;
     }),
     suppliedProducts: getSuppliedProducts(s.id),
@@ -168,6 +173,7 @@ const suppliersMock: MockModule = {
         supplies: input.supplies?.trim() || null,
         archived: false,
         invoices: [],
+        payments: [],
       };
       store.suppliers.push(newS);
       saveStore();
@@ -327,26 +333,40 @@ const suppliersMock: MockModule = {
     if (!s) throw { code: "NOT_FOUND", message: "Supplier not found." };
     const due = calculateDue(s);
     if (input.amount > due) {
-      const formattedDue = (due / 100).toLocaleString("en-IN", {
+      const locale = store.settings.numberLocale ?? "en-IN";
+      const sym = store.settings.currencySymbol ?? "Rs.";
+      const formattedDue = (due / 100).toLocaleString(locale, {
         minimumFractionDigits: due % 100 !== 0 ? 2 : 0,
       });
       throw {
         code: "RULE",
-        message: `Payment is more than the balance due (Rs. ${formattedDue}).`,
+        message: `Payment is more than the balance due (${sym} ${formattedDue}).`,
       };
     }
     const unpaid = [...s.invoices]
       .filter((i) => i.paidAmount < i.total)
       .sort((a, b) => a.invoiceDate.localeCompare(b.invoiceDate) || a.id - b.id);
     let remaining = input.amount;
+    const allocations: SupplierPaymentAllocationDto[] = [];
     for (const inv of unpaid) {
       if (remaining <= 0) break;
       const invDue = inv.total - inv.paidAmount;
       const pay = Math.min(remaining, invDue);
-      inv.paidAmount += pay;
-      inv.status = inv.paidAmount >= inv.total ? "PAID" : "DUE";
-      remaining -= pay;
+      if (pay > 0) {
+        inv.paidAmount += pay;
+        inv.status = inv.paidAmount >= inv.total ? "PAID" : "DUE";
+        allocations.push({ invoiceId: inv.id, invoiceNo: inv.invoiceNo, amount: pay });
+        remaining -= pay;
+      }
     }
+    if (!Array.isArray(s.payments)) s.payments = [];
+    s.payments.unshift({
+      id: store.nextIds.supplierPayment++,
+      supplierId: s.id,
+      amount: input.amount,
+      paidAt: nowDbDateTime(),
+      allocations,
+    });
     saveStore();
     return getSupplierDetailInternal(s.id);
   },

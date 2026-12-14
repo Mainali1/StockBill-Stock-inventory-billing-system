@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect x="0" y="0" width="64" height="64" fill="#3B2A1A" />
+  <rect x="4" y="4" width="56" height="56" fill="#F3E8CD" />
+  <rect x="8" y="8" width="48" height="48" fill="none" stroke="#3B2A1A" stroke-width="2" />
+  <rect x="8" y="8" width="48" height="8" fill="#3B2A1A" />
+  <text x="32" y="40" text-anchor="middle" font-family="Georgia, serif" font-size="22" font-weight="700" fill="#8E2418">SB</text>
+  <line x1="14" y1="48" x2="50" y2="48" stroke="#3B2A1A" stroke-width="2" />
+</svg>

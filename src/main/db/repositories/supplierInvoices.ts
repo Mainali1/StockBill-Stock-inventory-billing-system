@@ -247,10 +247,9 @@ export function recordPayment(
     const due = dueRow?.due ?? 0;
 
     if (input.amount > due) {
-      const formattedDue = formatCard(due).replace(/^Rs\.\s*/, "");
       throw new DomainError(
         "RULE",
-        `Payment is more than the balance due (Rs. ${formattedDue}).`
+        `Payment is more than the balance due (${formatCard(due)}).`
       );
     }
 
@@ -272,18 +271,31 @@ export function recordPayment(
       WHERE id = ?
     `);
 
+    const appliedAllocations: { invoiceId: number; amount: number }[] = [];
     for (const inv of unpaidInvoices) {
       if (remaining <= 0) break;
       const invoiceDue = inv.total - inv.paid_amount;
       const paymentForInv = Math.min(remaining, invoiceDue);
-      updateInvoiceStmt.run(paymentForInv, inv.id);
-      remaining -= paymentForInv;
+      if (paymentForInv > 0) {
+        updateInvoiceStmt.run(paymentForInv, inv.id);
+        appliedAllocations.push({ invoiceId: inv.id, amount: paymentForInv });
+        remaining -= paymentForInv;
+      }
     }
 
-    db.prepare(`
+    const paymentInfo = db.prepare(`
       INSERT INTO supplier_payments (supplier_id, amount, paid_at)
       VALUES (?, ?, ?)
     `).run(input.supplierId, input.amount, nowDbDateTime());
+
+    const paymentId = Number(paymentInfo.lastInsertRowid);
+    const insertAllocStmt = db.prepare<[number, number, number]>(`
+      INSERT INTO supplier_payment_allocations (payment_id, invoice_id, amount)
+      VALUES (?, ?, ?)
+    `);
+    for (const alloc of appliedAllocations) {
+      insertAllocStmt.run(paymentId, alloc.invoiceId, alloc.amount);
+    }
 
     return getSupplierDetail(db, input.supplierId);
   });

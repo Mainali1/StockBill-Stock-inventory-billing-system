@@ -9,6 +9,7 @@ import {
   getPickerData,
   saveSale,
   updateSale,
+  voidSaleBill,
 } from "../db/repositories/sales";
 import { getSessionRole } from "../session";
 import { createHandler, handle } from "./handle";
@@ -67,6 +68,11 @@ const createReturnInputSchema = z.object({
       quantity: z.number().finite().positive(),
     }),
   ),
+});
+
+const voidBillInputSchema = z.object({
+  billNo: z.string().min(1),
+  reason: z.string().trim().min(3, "Enter a reason (at least 3 characters).").max(200),
 });
 
 export const pickerHandler = createHandler(pickerInputSchema, { auth: true }, (input, ctx) => {
@@ -147,6 +153,21 @@ export const createSaleReturnHandler = createHandler(
   },
 );
 
+export const voidBillHandler = createHandler(
+  voidBillInputSchema,
+  { auth: true, roles: ["owner"] },
+  (input, ctx) => {
+    const voided = voidSaleBill(ctx.db, input, ctx.session?.username ?? "owner");
+    recordAuditSafe(ctx.db, ctx.session, {
+      action: "BILL_VOIDED",
+      entityType: "bill",
+      entityId: voided.billNo,
+      summary: `Voided bill ${voided.billNo} (${input.reason.trim()})`,
+    });
+    return voided;
+  },
+);
+
 export function register(_db: BetterSqlite3.Database): void {
   handle("sales:picker", pickerInputSchema, { auth: true }, (input, ctx) => {
     const data = getPickerData(ctx.db, input);
@@ -214,5 +235,16 @@ export function register(_db: BetterSqlite3.Database): void {
       summary: `Return ${ret.returnNo} for ${ret.billNo} (${(ret.totalRefund / 100).toFixed(2)}, ${ret.refundMethod})`,
     });
     return ret;
+  });
+
+  handle("sales:voidBill", voidBillInputSchema, { auth: true, roles: ["owner"] }, (input, ctx) => {
+    const voided = voidSaleBill(ctx.db, input, ctx.session?.username ?? "owner");
+    recordAuditSafe(ctx.db, ctx.session, {
+      action: "BILL_VOIDED",
+      entityType: "bill",
+      entityId: voided.billNo,
+      summary: `Voided bill ${voided.billNo} (${input.reason.trim()})`,
+    });
+    return voided;
   });
 }

@@ -17,10 +17,12 @@ export function getDashboardData(db: BetterSqlite3.Database, date: string): Dash
   // 1. Sales and profit on that date
   const salesRow = db.prepare<[string, string], { totalSales: number; totalProfit: number }>(`
     SELECT
-      COALESCE(SUM(CAST(ROUND(quantity * unit_price) AS INTEGER)), 0) AS totalSales,
-      COALESCE(SUM(CAST(ROUND(quantity * (unit_price - unit_cost)) AS INTEGER)), 0) AS totalProfit
-    FROM sales
-    WHERE sold_at >= ? AND sold_at <= ?
+      COALESCE(SUM(CAST(ROUND(s.quantity * s.unit_price) AS INTEGER)), 0) AS totalSales,
+      COALESCE(SUM(CAST(ROUND(s.quantity * (s.unit_price - s.unit_cost)) AS INTEGER)), 0) AS totalProfit
+    FROM sales s
+    LEFT JOIN sale_bills b ON b.bill_no = s.bill_no
+    WHERE s.sold_at >= ? AND s.sold_at <= ?
+      AND (b.id IS NULL OR b.voided_at IS NULL)
   `).get(`${date} 00:00`, `${date} 23:59`);
 
   // 2. Low-stock items count (products with quantity <= reorder_level and archived = 0)
@@ -42,11 +44,13 @@ export function getDashboardData(db: BetterSqlite3.Database, date: string): Dash
   const { start, end } = weekRange(date);
   const weekSalesRows = db.prepare<[string, string], { dayDate: string; daySales: number; dayProfit: number }>(`
     SELECT
-      substr(sold_at, 1, 10) AS dayDate,
-      COALESCE(SUM(CAST(ROUND(quantity * unit_price) AS INTEGER)), 0) AS daySales,
-      COALESCE(SUM(CAST(ROUND(quantity * (unit_price - unit_cost)) AS INTEGER)), 0) AS dayProfit
-    FROM sales
-    WHERE sold_at >= ? AND sold_at <= ?
+      substr(s.sold_at, 1, 10) AS dayDate,
+      COALESCE(SUM(CAST(ROUND(s.quantity * s.unit_price) AS INTEGER)), 0) AS daySales,
+      COALESCE(SUM(CAST(ROUND(s.quantity * (s.unit_price - s.unit_cost)) AS INTEGER)), 0) AS dayProfit
+    FROM sales s
+    LEFT JOIN sale_bills b ON b.bill_no = s.bill_no
+    WHERE s.sold_at >= ? AND s.sold_at <= ?
+      AND (b.id IS NULL OR b.voided_at IS NULL)
     GROUP BY dayDate
   `).all(`${start} 00:00`, `${end} 23:59`);
 

@@ -43,9 +43,9 @@ Packaged installers for each release are available on the [GitHub Releases](http
 
 ### Unsigned installer warning
 
-Installers are unsigned. This is intentional for this academic project. Your operating system may display a security prompt when opening the installer for the first time:
+Installers are unsigned for direct distribution. Your operating system may display a security prompt when opening the installer for the first time:
 
-- **Windows (SmartScreen)**: Click **More info**, then click **Run anyway**.
+- **Windows (SmartScreen)**: Click **More info**, then click **Run anyway**. StockBill installs per-user into `%LOCALAPPDATA%\Programs\StockBill`, so neither initial setup nor live updates require Administrator privileges. *(If upgrading from an older copy installed under `C:\Program Files`, uninstall that legacy copy once so future live updates run silently without UAC.)*
 - **macOS (Gatekeeper)**: Right-click (or Control-click) the application in Finder and select **Open**, then confirm by clicking **Open** in the dialog.
 
 ## Requirements
@@ -139,7 +139,7 @@ test or if the schema document and the ER diagram no longer match the database.
 | [`docs/gantt.md`](docs/gantt.md) | Project timeline |
 | [`docs/schema.sql`](docs/schema.sql) | The database schema produced by the migrations |
 | [`docs/requirements-trace.md`](docs/requirements-trace.md) | Requirement to test to screen table |
-| [`docs/demo-script.md`](docs/demo-script.md) | Viva walkthrough |
+| [`docs/demo-script.md`](docs/demo-script.md) | Guided walkthrough |
 | [`docs/release-process.md`](docs/release-process.md) | How a release is built and published |
 
 ## Security

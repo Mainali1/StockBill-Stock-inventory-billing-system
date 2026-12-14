@@ -30,9 +30,11 @@ import type { SyncMode } from "@shared/ipc/sync";
 import {
   formatTable,
   formatCard,
+  getCurrencySymbol,
+  getTaxLabel,
   paisaToRupeesString,
   rupeesToPaisa,
-} from "../../main/domain/money";
+} from "../money";
 import { nowDbDateTime, dbToInput, inputToDb, formatLong } from "../../main/domain/dates";
 import { formatFallbackBarcode, parseFallbackBarcodeId } from "@shared/barcode";
 import { formatQty, isFractionalUnit, lineAmount, roundQty } from "@shared/units";
@@ -181,29 +183,29 @@ export function SalesPage(): React.JSX.Element {
 
   const [daySales, setDaySales] = useState<DaySalesDto | null>(null);
 
-  // Edit dialog state
-  const [editingSale, setEditingSale] = useState<SaleRowDto | null>(null);
-  const [editQty, setEditQty] = useState<number>(1);
-  const [editPriceRupees, setEditPriceRupees] = useState<string>("");
-  const [editWhen, setEditWhen] = useState<string>("");
-  const [editError, setEditError] = useState<string | null>(null);
-  const [savingEdit, setSavingEdit] = useState(false);
+  // Void finalized bill dialog state
+  const [voidingBill, setVoidingBill] = useState<SaleBillDto | null>(null);
+  const [voidReason, setVoidReason] = useState<string>("");
+  const [voidError, setVoidError] = useState<string | null>(null);
+  const [voidingBusy, setVoidingBusy] = useState(false);
 
-  const editOpenerRef = useRef<HTMLElement | null>(null);
+  const voidOpenerRef = useRef<HTMLElement | null>(null);
 
-  const closeEditDialog = useCallback(() => {
-    setEditingSale(null);
-    editOpenerRef.current?.focus();
+  const closeVoidDialog = useCallback(() => {
+    setVoidingBill(null);
+    setVoidReason("");
+    setVoidError(null);
+    voidOpenerRef.current?.focus();
   }, []);
 
-  // Escape closes active edit, return, or shift dialogs
+  // Escape closes active void, return, or shift dialogs
   useEffect(() => {
-    if (!editingSale && !returningBill && !shiftModalOpen) return;
+    if (!voidingBill && !returningBill && !shiftModalOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (editingSale && !savingEdit) {
+      if (voidingBill && !voidingBusy) {
         e.preventDefault();
-        closeEditDialog();
+        closeVoidDialog();
       } else if (returningBill && !savingReturn) {
         e.preventDefault();
         setReturningBill(null);
@@ -214,10 +216,7 @@ export function SalesPage(): React.JSX.Element {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [editingSale, savingEdit, closeEditDialog, returningBill, savingReturn, shiftModalOpen, shiftBusy]);
-
-  // Delete dialog state
-  const [deletingSaleId, setDeletingSaleId] = useState<number | null>(null);
+  }, [voidingBill, voidingBusy, closeVoidDialog, returningBill, savingReturn, shiftModalOpen, shiftBusy]);
 
   // Auxiliary metadata (silently falls back if unavailable in isolated tests)
   useEffect(() => {
@@ -299,6 +298,11 @@ export function SalesPage(): React.JSX.Element {
     if (datePart) {
       void loadDaySales(datePart);
     }
+    call("customers:listActive", undefined)
+      .then((res) => {
+        if (Array.isArray(res)) setCustomers(res);
+      })
+      .catch(() => {});
     call("settings:get", undefined)
       .then((res) => {
         if (res) setShopSettings(res);
@@ -469,7 +473,7 @@ export function SalesPage(): React.JSX.Element {
       }
 
       if (
-        editingSale ||
+        voidingBill ||
         returningBill ||
         shiftModalOpen ||
         activeReceipt ||
@@ -540,11 +544,12 @@ export function SalesPage(): React.JSX.Element {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
-    editingSale,
+    voidingBill,
     returningBill,
     shiftModalOpen,
     activeReceipt,
     activeCreditNote,
+    belowCostConfirmOpen,
     handleBarcodeScan,
   ]);
 
@@ -1047,60 +1052,65 @@ export function SalesPage(): React.JSX.Element {
     }));
   }, [daySales]);
 
-  const handleOpenEdit = (r: SaleRowDto) => {
-    editOpenerRef.current = document.activeElement as HTMLElement | null;
-    setEditingSale(r);
-    setEditQty(r.quantity);
-    setEditPriceRupees(paisaToRupeesString(r.unitPrice));
-    setEditWhen(dbToInput(r.soldAt));
-    setEditError(null);
-  };
-
-  const handleSaveEdit = async () => {
-    if (!editingSale || savingEdit) return;
-    setEditError(null);
-    setSavingEdit(true);
-
-    try {
-      const paisa = rupeesToPaisa(editPriceRupees);
-      const soldAtDb = inputToDb(editWhen);
-
-      await call("sales:update", {
-        id: editingSale.id,
-        quantity: editQty,
-        unitPrice: paisa,
-        soldAt: soldAtDb,
-      });
-
-      toast.success("Sale updated.");
-      setEditingSale(null);
-      await Promise.all([loadProducts(), loadDaySales(datePart)]);
-      window.dispatchEvent(new CustomEvent("stockbill:inventory-updated"));
-    } catch (err) {
-      if (err instanceof ApiCallError) {
-        setEditError(err.message);
-      } else {
-        setEditError("Something went wrong. Please try again.");
+  const handleOpenVoidBill = useCallback(
+    async (billOrNo: SaleBillDto | string) => {
+      voidOpenerRef.current = document.activeElement as HTMLElement | null;
+      setVoidReason("");
+      setVoidError(null);
+      if (typeof billOrNo !== "string") {
+        setVoidingBill(billOrNo);
+        return;
       }
-    } finally {
-      setSavingEdit(false);
+      const cached = daySales?.bills?.find((b) => b.billNo === billOrNo);
+      if (cached) {
+        setVoidingBill(cached);
+        return;
+      }
+      try {
+        const fetched = await call("sales:getBill", { billNo: billOrNo });
+        setVoidingBill(fetched);
+      } catch (err) {
+        toastError(err instanceof Error ? err.message : "Could not load bill.");
+      }
+    },
+    [daySales, toastError],
+  );
+
+  const handleSubmitVoid = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!voidingBill || voidingBusy) return;
+    const reason = voidReason.trim();
+    if (reason.length < 3) {
+      setVoidError(t("sales.voidReasonError"));
+      return;
     }
-  };
 
-  const handleConfirmDelete = async () => {
-    if (deletingSaleId === null) return;
+    setVoidError(null);
+    setVoidingBusy(true);
     try {
-      await call("sales:delete", { id: deletingSaleId });
-      toast.success("Sale deleted. Stock restored.");
-      setDeletingSaleId(null);
-      await Promise.all([loadProducts(), loadDaySales(datePart)]);
+      const voided = await call("sales:voidBill", {
+        billNo: voidingBill.billNo,
+        reason,
+      });
+      toast.success(t("sales.voidSuccess", { billNo: voided.billNo }));
+      if (lastSavedBill?.billNo === voided.billNo) {
+        setLastSavedBill(voided);
+      }
+      closeVoidDialog();
+      await Promise.all([
+        loadProducts(),
+        loadDaySales(datePart),
+        call("customers:listActive", undefined)
+          .then((res) => {
+            if (Array.isArray(res)) setCustomers(res);
+          })
+          .catch(() => {}),
+      ]);
       window.dispatchEvent(new CustomEvent("stockbill:inventory-updated"));
     } catch (err) {
-      if (err instanceof ApiCallError) {
-        toast.error(err.message);
-      } else {
-        toast.error("Something went wrong. Please try again.");
-      }
+      setVoidError(err instanceof Error ? err.message : "Could not void bill.");
+    } finally {
+      setVoidingBusy(false);
     }
   };
 
@@ -1115,7 +1125,29 @@ export function SalesPage(): React.JSX.Element {
     );
   }, []);
 
+  const returnRefundPreview = useMemo(() => {
+    if (!returningBill) return 0;
+    const rawTotal = returningBill.items.reduce(
+      (acc, item) => acc + lineAmount(returnQuantities[item.productId] ?? 0, item.unitPrice),
+      0,
+    );
+    if (rawTotal <= 0) return 0;
+    const maxRemaining = Math.max(0, returningBill.total - (returningBill.returnedAmount ?? 0));
+    const isFullRemaining = returningBill.items.every((item) => {
+      const avail = Math.max(0, roundQty(item.quantity - getReturnedQtyForItem(returningBill, item.productId)));
+      const chosen = returnQuantities[item.productId] ?? 0;
+      return Math.abs(chosen - avail) < 1e-9;
+    });
+    if (isFullRemaining) return maxRemaining;
+    if (returningBill.subtotal <= 0 || returningBill.total === returningBill.subtotal) {
+      return Math.min(maxRemaining, rawTotal);
+    }
+    const prorated = Math.round((rawTotal * returningBill.total) / returningBill.subtotal);
+    return Math.max(0, Math.min(maxRemaining, prorated));
+  }, [returningBill, returnQuantities, getReturnedQtyForItem]);
+
   const handleOpenReturnModal = (bill: SaleBillDto) => {
+    if (bill.voidedAt) return;
     const initial: Record<number, number> = {};
     for (const item of bill.items) {
       initial[item.productId] = 0;
@@ -1160,6 +1192,14 @@ export function SalesPage(): React.JSX.Element {
       setSavingReturn(false);
     }
   };
+
+  const voidedBillNos = useMemo(() => {
+    const set = new Set<string>();
+    for (const b of daySales?.bills ?? []) {
+      if (b.voidedAt) set.add(b.billNo);
+    }
+    return set;
+  }, [daySales]);
 
   const daySaleColumns: Column<SaleRowDto>[] = useMemo(() => {
     const cols: Column<SaleRowDto>[] = [
@@ -1240,34 +1280,25 @@ export function SalesPage(): React.JSX.Element {
               {t("sales.receipt")}
             </Button>
           )}
-          {userRole === "owner" && (
-            <>
-              <Button
-                variant="secondary"
-                onClick={() => handleOpenEdit(r)}
-                style={{ padding: "var(--space-1) var(--space-2)", fontSize: "var(--text-xs)" }}
-              >
-                {t("common.edit")}
-              </Button>
-              <Button
-                variant="secondary"
-                onClick={() => setDeletingSaleId(r.id)}
-                style={{
-                  padding: "var(--space-1) var(--space-2)",
-                  fontSize: "var(--text-xs)",
-                  color: "var(--red)",
-                }}
-              >
-                {t("common.delete")}
-              </Button>
-            </>
+          {userRole === "owner" && r.billNo && !voidedBillNos.has(r.billNo) && (
+            <Button
+              variant="secondary"
+              onClick={() => void handleOpenVoidBill(r.billNo!)}
+              style={{
+                padding: "var(--space-1) var(--space-2)",
+                fontSize: "var(--text-xs)",
+                color: "var(--red)",
+              }}
+            >
+              {t("sales.voidBtn")}
+            </Button>
           )}
         </div>
       ),
     });
 
     return cols;
-  }, [userRole, handleOpenReceiptByNo, t]);
+  }, [userRole, handleOpenReceiptByNo, handleOpenVoidBill, voidedBillNos, t]);
 
   const productColumns: Column<SalePickerProductDto>[] = [
     {
@@ -1413,7 +1444,7 @@ export function SalesPage(): React.JSX.Element {
                     <span>· {entry.itemCount} item(s)</span>
                     <span>· {entry.payload.paymentMethod ?? "CASH"}</span>
                     <span style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>
-                      Rs. {formatTable(entry.total)}
+                      {getCurrencySymbol()} {formatTable(entry.total)}
                     </span>
                     {entry.lastError && (
                       <span style={{ color: "var(--red)" }}>· {entry.lastError}</span>
@@ -1436,13 +1467,13 @@ export function SalesPage(): React.JSX.Element {
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "1.15fr 1fr",
+            gridTemplateColumns: "minmax(0, 1.15fr) minmax(0, 1fr)",
             gap: "var(--space-6)",
             marginBottom: "var(--space-8)",
           }}
         >
           {/* Left column: Barcode scanner + Product picker */}
-          <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)", minWidth: 0 }}>
             <form
               onSubmit={handleBarcodeFormSubmit}
               style={{
@@ -1767,7 +1798,7 @@ export function SalesPage(): React.JSX.Element {
                         {shopSettings.paymentQrLabel || t("sales.qrDefaultLabel")}
                       </span>
                       <span style={{ fontFamily: "var(--font-mono)", fontWeight: 700, fontSize: "var(--text-sm)" }}>
-                        Rs. {formatTable(paymentMethod === "SPLIT" ? splitAmounts.qr : cartTotal)}
+                        {getCurrencySymbol()} {formatTable(paymentMethod === "SPLIT" ? splitAmounts.qr : cartTotal)}
                       </span>
                     </div>
                   </div>
@@ -1867,7 +1898,7 @@ export function SalesPage(): React.JSX.Element {
                         key={l.productId}
                         style={{
                           display: "grid",
-                          gridTemplateColumns: "1.5fr 112px 90px 80px 32px",
+                          gridTemplateColumns: "minmax(0, 1.4fr) 104px 78px 74px 28px",
                           gap: "var(--space-2)",
                           alignItems: "center",
                           padding: "var(--space-2) 0",
@@ -2059,7 +2090,12 @@ export function SalesPage(): React.JSX.Element {
                     checked={applyTax}
                     onChange={(e) => setApplyTax(e.target.checked)}
                   />
-                  <span>{t("sales.addVat", { rate: shopSettings.defaultTaxRate })}</span>
+                  <span>
+                    {t("sales.addVat", {
+                      rate: shopSettings.defaultTaxRate,
+                      taxLabel: shopSettings.taxLabel?.trim() || getTaxLabel(),
+                    })}
+                  </span>
                 </label>
               </div>
 
@@ -2127,8 +2163,8 @@ export function SalesPage(): React.JSX.Element {
                         }}
                       >
                         {cashTenderedState.changePaisa < 0
-                          ? `${t("sales.cashShort")}: Rs. ${formatTable(Math.abs(cashTenderedState.changePaisa))}`
-                          : `${t("sales.changeDue")}: Rs. ${formatTable(cashTenderedState.changePaisa)}`}
+                          ? `${t("sales.cashShort")}: ${getCurrencySymbol()} ${formatTable(Math.abs(cashTenderedState.changePaisa))}`
+                          : `${t("sales.changeDue")}: ${getCurrencySymbol()} ${formatTable(cashTenderedState.changePaisa)}`}
                       </div>
                     )}
                   </div>
@@ -2191,7 +2227,7 @@ export function SalesPage(): React.JSX.Element {
                       fontWeight: 700,
                     }}
                   >
-                    Rs. {formatTable(cartTotal)}
+                    {getCurrencySymbol()} {formatTable(cartTotal)}
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
@@ -2297,7 +2333,7 @@ export function SalesPage(): React.JSX.Element {
               <BarChart
                 groups={hourlyChartGroups}
                 height={120}
-                valueFormatter={(val) => `Rs. ${formatTable(val)}`}
+                valueFormatter={(val) => `${getCurrencySymbol()} ${formatTable(val)}`}
               />
             </div>
           </div>
@@ -2323,73 +2359,105 @@ export function SalesPage(): React.JSX.Element {
                   gap: "var(--space-3)",
                 }}
               >
-                {dayBills.map((b) => (
-                  <div
-                    key={b.id}
-                    style={{
-                      border: "var(--border-thin) solid var(--ink)",
-                      background: "var(--paper)",
-                      padding: "var(--space-3)",
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      gap: "var(--space-2)",
-                    }}
-                  >
-                    <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700, fontSize: "var(--text-sm)" }}>
-                        {b.billNo} · {b.soldAt.slice(11, 16)}
-                      </div>
-                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
-                        {b.customerName ?? t("sales.walkInShort")} · {b.paymentMethod}
-                      </div>
-                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 600, fontSize: "var(--text-sm)" }}>
-                        Rs. {formatTable(b.total)}
-                        {(b.returnedAmount ?? 0) > 0 && (
-                          <span style={{ marginLeft: "var(--space-2)", fontSize: "var(--text-xs)", color: "var(--red)" }}>
-                            {t("sales.retPrefix", { amount: formatTable(b.returnedAmount ?? 0) })}
-                          </span>
+                {dayBills.map((b) => {
+                  const isVoided = Boolean(b.voidedAt);
+                  return (
+                    <div
+                      key={b.id}
+                      style={{
+                        border: "var(--border-thin) solid var(--ink)",
+                        background: "var(--paper)",
+                        padding: "var(--space-3)",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: "var(--space-2)",
+                        opacity: isVoided ? 0.72 : 1,
+                      }}
+                    >
+                      <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                        <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700, fontSize: "var(--text-sm)" }}>
+                          {b.billNo} · {b.soldAt.slice(11, 16)}
+                        </div>
+                        <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>
+                          {b.customerName ?? t("sales.walkInShort")} · {b.paymentMethod}
+                        </div>
+                        <div
+                          style={{
+                            fontFamily: "var(--font-mono)",
+                            fontWeight: 600,
+                            fontSize: "var(--text-sm)",
+                            textDecoration: isVoided ? "line-through" : "none",
+                          }}
+                        >
+                          {getCurrencySymbol()} {formatTable(b.total)}
+                          {(b.returnedAmount ?? 0) > 0 && (
+                            <span style={{ marginLeft: "var(--space-2)", fontSize: "var(--text-xs)", color: "var(--red)" }}>
+                              {t("sales.retPrefix", { amount: formatTable(b.returnedAmount ?? 0) })}
+                            </span>
+                          )}
+                        </div>
+                        {isVoided && b.voidReason && (
+                          <div style={{ fontSize: "11px", color: "var(--red)", fontWeight: 600 }}>
+                            {t("sales.voidedInfo", {
+                              at: b.voidedAt ?? "",
+                              by: b.voidedBy ?? "owner",
+                              reason: b.voidReason,
+                            })}
+                          </div>
                         )}
                       </div>
-                    </div>
-                    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "var(--space-2)" }}>
-                      <Stamp kind={b.paymentMethod === "CREDIT" ? "due" : "paid"} />
-                      <div style={{ display: "flex", gap: "var(--space-1)", flexWrap: "wrap", justifyContent: "flex-end" }}>
-                        <Button
-                          variant="secondary"
-                          onClick={() => {
-                            setActiveCreditNote(null);
-                            setReceiptMode("invoice");
-                            setReceiptIsDraft(false);
-                            setActiveReceipt(b);
-                          }}
-                          style={{ padding: "2px var(--space-2)", fontSize: "var(--text-xs)" }}
-                        >
-                          {t("sales.pdfBtn")}
-                        </Button>
-                        <Button
-                          variant="secondary"
-                          onClick={() => {
-                            setActiveCreditNote(null);
-                            setReceiptMode("receipt");
-                            setReceiptIsDraft(false);
-                            setActiveReceipt(b);
-                          }}
-                          style={{ padding: "2px var(--space-2)", fontSize: "var(--text-xs)" }}
-                        >
-                          {t("common.print")}
-                        </Button>
-                        <Button
-                          variant="secondary"
-                          onClick={() => handleOpenReturnModal(b)}
-                          style={{ padding: "2px var(--space-2)", fontSize: "var(--text-xs)" }}
-                        >
-                          {t("sales.returnBtn")}
-                        </Button>
+                      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "var(--space-2)" }}>
+                        <Stamp kind={isVoided ? "due" : b.paymentMethod === "CREDIT" ? "due" : "paid"}>
+                          {isVoided ? t("sales.voidedBadge") : undefined}
+                        </Stamp>
+                        <div style={{ display: "flex", gap: "var(--space-1)", flexWrap: "wrap", justifyContent: "flex-end" }}>
+                          <Button
+                            variant="secondary"
+                            onClick={() => {
+                              setActiveCreditNote(null);
+                              setReceiptMode("invoice");
+                              setReceiptIsDraft(false);
+                              setActiveReceipt(b);
+                            }}
+                            style={{ padding: "2px var(--space-2)", fontSize: "var(--text-xs)" }}
+                          >
+                            {t("sales.pdfBtn")}
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            onClick={() => {
+                              setActiveCreditNote(null);
+                              setReceiptMode("receipt");
+                              setReceiptIsDraft(false);
+                              setActiveReceipt(b);
+                            }}
+                            style={{ padding: "2px var(--space-2)", fontSize: "var(--text-xs)" }}
+                          >
+                            {t("common.print")}
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            disabled={isVoided}
+                            onClick={() => handleOpenReturnModal(b)}
+                            style={{ padding: "2px var(--space-2)", fontSize: "var(--text-xs)" }}
+                          >
+                            {t("sales.returnBtn")}
+                          </Button>
+                          {userRole === "owner" && !isVoided && (
+                            <Button
+                              variant="secondary"
+                              onClick={() => void handleOpenVoidBill(b)}
+                              style={{ padding: "2px var(--space-2)", fontSize: "var(--text-xs)", color: "var(--red)" }}
+                            >
+                              {t("sales.voidBtn")}
+                            </Button>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -2569,21 +2637,22 @@ export function SalesPage(): React.JSX.Element {
               </div>
 
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderTop: "var(--border-thin) solid var(--ink)", paddingTop: "var(--space-3)" }}>
-                <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>
-                  {t("sales.totalRefund")} Rs.{" "}
-                  {formatTable(
-                    returningBill.items.reduce(
-                      (acc, item) => acc + lineAmount(returnQuantities[item.productId] ?? 0, item.unitPrice),
-                      0,
-                    ),
+                <div>
+                  <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>
+                    {t("sales.totalRefund")} {getCurrencySymbol()} {formatTable(returnRefundPreview)}
+                  </div>
+                  {(returningBill.discount > 0 || returningBill.taxAmount > 0) && (
+                    <div style={{ fontSize: "11px", color: "var(--ink-soft)" }}>
+                      {t("sales.proRataReturnNote")}
+                    </div>
                   )}
                 </div>
                 <div style={{ display: "flex", gap: "var(--space-2)" }}>
-                  <Button type="button" variant="secondary" onClick={() => setReturningBill(null)}>
+                  <Button type="button" variant="secondary" disabled={savingReturn} onClick={() => setReturningBill(null)}>
                     {t("common.cancel")}
                   </Button>
                   <Button type="submit" variant="primary" disabled={savingReturn}>
-                    {t("sales.confirmReturn")}
+                    {savingReturn ? t("sales.saving") : t("sales.confirmReturn")}
                   </Button>
                 </div>
               </div>
@@ -2652,7 +2721,7 @@ export function SalesPage(): React.JSX.Element {
                       </Button>
                     </>
                   )}
-                  <Button type="button" variant="secondary" onClick={() => setShiftModalOpen(false)}>
+                  <Button type="button" variant="secondary" disabled={shiftBusy} onClick={() => setShiftModalOpen(false)}>
                     {t("common.close")}
                   </Button>
                 </div>
@@ -2676,6 +2745,7 @@ export function SalesPage(): React.JSX.Element {
 
               {selectedPrintShift && (
                 <div
+                  className="print-avoid-break"
                   style={{
                     border: "var(--border-thin) solid var(--ink)",
                     background: "var(--paper)",
@@ -2698,37 +2768,37 @@ export function SalesPage(): React.JSX.Element {
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "var(--space-3)" }}>
                     <div>
                       <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>{t("sales.openingFloat")}</div>
-                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>Rs. {formatTable(selectedPrintShift.openingCash)}</div>
+                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>{getCurrencySymbol()} {formatTable(selectedPrintShift.openingCash)}</div>
                     </div>
                     <div>
                       <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>{t("sales.cashSales")}</div>
-                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>Rs. {formatTable(selectedPrintShift.cashSales)}</div>
+                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>{getCurrencySymbol()} {formatTable(selectedPrintShift.cashSales)}</div>
                     </div>
                     <div>
                       <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>{t("sales.cashRefunds")}</div>
                       <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700, color: "var(--red)" }}>
-                        -Rs. {formatTable(selectedPrintShift.cashRefunds)}
+                        -{getCurrencySymbol()} {formatTable(selectedPrintShift.cashRefunds)}
                       </div>
                     </div>
                     <div>
                       <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>{t("sales.expectedCash")}</div>
-                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>Rs. {formatTable(selectedPrintShift.expectedCash)}</div>
+                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>{getCurrencySymbol()} {formatTable(selectedPrintShift.expectedCash)}</div>
                     </div>
                     <div>
                       <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>{t("sales.qrTotal")}</div>
-                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>Rs. {formatTable(selectedPrintShift.qrTotal)}</div>
+                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>{getCurrencySymbol()} {formatTable(selectedPrintShift.qrTotal)}</div>
                     </div>
                     <div>
                       <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-soft)" }}>{t("sales.creditIssued")}</div>
-                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>Rs. {formatTable(selectedPrintShift.creditTotal)}</div>
+                      <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>{getCurrencySymbol()} {formatTable(selectedPrintShift.creditTotal)}</div>
                     </div>
                   </div>
 
                   {selectedPrintShift.status === "CLOSED" && selectedPrintShift.countedCash !== null && (
                     <div style={{ borderTop: "var(--border-thin) solid var(--rule)", paddingTop: "var(--space-2)", display: "flex", gap: "var(--space-6)", fontFamily: "var(--font-mono)", fontSize: "var(--text-sm)" }}>
-                      <span>{t("sales.countedCashLabel")} <strong>Rs. {formatTable(selectedPrintShift.countedCash)}</strong></span>
+                      <span>{t("sales.countedCashLabel")} <strong>{getCurrencySymbol()} {formatTable(selectedPrintShift.countedCash)}</strong></span>
                       <span style={{ color: (selectedPrintShift.variance ?? 0) === 0 ? "var(--green)" : "var(--red)" }}>
-                        {t("sales.varianceLabel")} <strong>{(selectedPrintShift.variance ?? 0) >= 0 ? "+" : ""}Rs. {formatTable(selectedPrintShift.variance ?? 0)}</strong>
+                        {t("sales.varianceLabel")} <strong>{(selectedPrintShift.variance ?? 0) >= 0 ? "+" : ""}{getCurrencySymbol()} {formatTable(selectedPrintShift.variance ?? 0)}</strong>
                         {(selectedPrintShift.variance ?? 0) > 0
                           ? t("sales.varianceOver")
                           : (selectedPrintShift.variance ?? 0) < 0
@@ -2819,9 +2889,9 @@ export function SalesPage(): React.JSX.Element {
                         <tr key={sh.id} style={{ borderBottom: "var(--border-thin) solid var(--rule)" }}>
                           <td style={{ padding: "6px 0", fontFamily: "var(--font-mono)" }}>{sh.openedAt}</td>
                           <td style={{ padding: "6px" }}>{sh.status}</td>
-                          <td style={{ padding: "6px", textAlign: "right", fontFamily: "var(--font-mono)" }}>Rs. {formatTable(sh.expectedCash)}</td>
+                          <td style={{ padding: "6px", textAlign: "right", fontFamily: "var(--font-mono)" }}>{getCurrencySymbol()} {formatTable(sh.expectedCash)}</td>
                           <td style={{ padding: "6px", textAlign: "right", fontFamily: "var(--font-mono)" }}>
-                            {sh.variance === null ? "-" : `Rs. ${formatTable(sh.variance)}`}
+                            {sh.variance === null ? "-" : `${getCurrencySymbol()} ${formatTable(sh.variance)}`}
                           </td>
                           <td style={{ padding: "6px 0", textAlign: "right" }}>
                             <Button
@@ -2843,54 +2913,59 @@ export function SalesPage(): React.JSX.Element {
           </div>
         )}
 
-        {/* Edit Sale Dialog */}
-        {editingSale && (
+        {/* Void Finalized Bill Dialog */}
+        {voidingBill && (
           <div
             role="dialog"
             aria-modal="true"
-            aria-labelledby="edit-sale-dialog-title"
+            aria-labelledby="void-bill-dialog-title"
             style={{
               position: "fixed",
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              background: "rgba(59, 42, 26, 0.4)",
+              inset: 0,
+              background: "rgba(59, 42, 26, 0.45)",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
+              padding: "var(--space-6)",
               zIndex: 999,
             }}
+            onClick={() => !voidingBusy && closeVoidDialog()}
           >
             <form
               onSubmit={(e) => {
-                e.preventDefault();
-                void handleSaveEdit();
+                void handleSubmitVoid(e);
               }}
+              onClick={(e) => e.stopPropagation()}
               style={{
                 background: "var(--paper-hi)",
                 border: "var(--border-thick) solid var(--ink)",
+                boxShadow: "var(--shadow-frame)",
                 padding: "var(--space-6)",
-                width: "420px",
-                maxWidth: "90vw",
+                width: "460px",
+                maxWidth: "94vw",
                 display: "flex",
                 flexDirection: "column",
                 gap: "var(--space-4)",
               }}
             >
               <h3
-                id="edit-sale-dialog-title"
+                id="void-bill-dialog-title"
                 style={{
                   margin: 0,
                   fontSize: "var(--text-lg)",
                   borderBottom: "var(--border-thin) solid var(--rule)",
                   paddingBottom: "var(--space-2)",
+                  color: "var(--red)",
                 }}
               >
-                {t("sales.editSaleTitle", { name: editingSale.productName })}
+                {t("sales.voidBillTitle", { billNo: voidingBill.billNo })}
               </h3>
 
-              {editError && (
+              <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--ink-soft)", lineHeight: 1.5 }}>
+                {t("sales.voidBillDesc")}
+              </p>
+
+              {voidError && (
                 <div
                   role="alert"
                   style={{
@@ -2902,13 +2977,13 @@ export function SalesPage(): React.JSX.Element {
                     border: "var(--border-thin) solid var(--red)",
                   }}
                 >
-                  {editError}
+                  {voidError}
                 </div>
               )}
 
               <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
                 <label
-                  htmlFor="edit-sale-qty"
+                  htmlFor="void-bill-reason"
                   style={{
                     fontSize: "var(--text-xs)",
                     textTransform: "uppercase",
@@ -2916,58 +2991,14 @@ export function SalesPage(): React.JSX.Element {
                     color: "var(--ink-soft)",
                   }}
                 >
-                  {t("sales.quantity")}
+                  {t("sales.voidReasonLabel")}
                 </label>
                 <TextInput
-                  id="edit-sale-qty"
-                  type="number"
-                  min={isFractionalUnit(editingSale.unit) ? "0.001" : "1"}
-                  step={isFractionalUnit(editingSale.unit) ? "0.001" : "1"}
-                  value={editQty}
-                  onChange={(e) => {
-                    const raw = Number(e.target.value) || 0;
-                    setEditQty(isFractionalUnit(editingSale.unit) ? roundQty(raw) : Math.floor(raw));
-                  }}
-                />
-              </div>
-
-              <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
-                <label
-                  htmlFor="edit-sale-price"
-                  style={{
-                    fontSize: "var(--text-xs)",
-                    textTransform: "uppercase",
-                    fontWeight: 600,
-                    color: "var(--ink-soft)",
-                  }}
-                >
-                  {t("sales.unitPriceRs")}
-                </label>
-                <TextInput
-                  id="edit-sale-price"
-                  type="text"
-                  value={editPriceRupees}
-                  onChange={(e) => setEditPriceRupees(e.target.value)}
-                />
-              </div>
-
-              <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
-                <label
-                  htmlFor="edit-sale-when"
-                  style={{
-                    fontSize: "var(--text-xs)",
-                    textTransform: "uppercase",
-                    fontWeight: 600,
-                    color: "var(--ink-soft)",
-                  }}
-                >
-                  {t("sales.when")}
-                </label>
-                <TextInput
-                  id="edit-sale-when"
-                  type="datetime-local"
-                  value={editWhen}
-                  onChange={(e) => setEditWhen(e.target.value)}
+                  id="void-bill-reason"
+                  autoFocus
+                  value={voidReason}
+                  onChange={(e) => setVoidReason(e.target.value)}
+                  placeholder={t("sales.voidReasonPlaceholder")}
                 />
               </div>
 
@@ -2979,27 +3010,16 @@ export function SalesPage(): React.JSX.Element {
                   marginTop: "var(--space-2)",
                 }}
               >
-                <Button type="button" variant="secondary" onClick={closeEditDialog}>
+                <Button type="button" variant="secondary" disabled={voidingBusy} onClick={closeVoidDialog}>
                   {t("common.cancel")}
                 </Button>
-                <Button type="submit" variant="primary" disabled={savingEdit}>
-                  {t("common.saveChanges")}
+                <Button type="submit" variant="danger" disabled={voidingBusy}>
+                  {voidingBusy ? t("sales.voiding") : t("sales.voidConfirmBtn")}
                 </Button>
               </div>
             </form>
           </div>
         )}
-
-        {/* Delete Sale Confirm Dialog */}
-        <ConfirmDialog
-          open={deletingSaleId !== null}
-          title={t("sales.deleteSaleTitle")}
-          message={t("sales.deleteSaleMsg")}
-          confirmLabel={t("common.delete")}
-          destructive
-          onConfirm={handleConfirmDelete}
-          onCancel={() => setDeletingSaleId(null)}
-        />
 
         {/* Below-cost Confirmation Dialog */}
         <ConfirmDialog
@@ -3007,6 +3027,7 @@ export function SalesPage(): React.JSX.Element {
           title={t("sales.belowCostWarning")}
           message={t("sales.belowCostConfirm")}
           confirmLabel={t("sales.saveSales")}
+          busy={saving}
           onConfirm={() => {
             setBelowCostConfirmOpen(false);
             void executeSaveSales();

@@ -67,6 +67,9 @@ export interface SaleBillDto {
   items: SaleBillItemDto[];
   returnedAmount?: number;
   returns?: SaleReturnDto[];
+  voidedAt?: string | null;
+  voidedBy?: string | null;
+  voidReason?: string | null;
 }
 
 export interface SaleRowDto {
@@ -129,4 +132,5 @@ export interface SalesChannels {
   "sales:delete": { in: { id: number }; out: void };
   "sales:getBill": { in: { billNo: string }; out: SaleBillDto };
   "sales:createReturn": { in: SalesCreateReturnInput; out: SaleReturnDto };
+  "sales:voidBill": { in: { billNo: string; reason: string }; out: SaleBillDto };
 }

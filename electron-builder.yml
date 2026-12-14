@@ -4,11 +4,24 @@ copyright: StockBill
 
 directories:
   output: dist
-  buildResources: build
 
 files:
   - out/**
   - package.json
+  - "!AGENTS.md"
+  - "!JULES_TASK.md"
+  - "!SKELETON_TASK.md"
+  - "!docs/**"
+  - "!tests/**"
+  - "!demo/**"
+  - "!scripts/**"
+  - "!design/**"
+  - "!.github/**"
+  - "!src/**"
+  - "!**/*.test.*"
+  - "!**/*.spec.*"
+  - "!bun.lock"
+  - "!tsconfig*.json"
 
 asar: true
 asarUnpack:
@@ -23,9 +36,10 @@ win:
       arch: [x64]
 
 nsis:
-  oneClick: false
+  oneClick: true
   perMachine: false
-  allowToChangeInstallationDirectory: true
+  allowElevation: false
+  packElevateHelper: false
   createDesktopShortcut: true
   deleteAppDataOnUninstall: false
 

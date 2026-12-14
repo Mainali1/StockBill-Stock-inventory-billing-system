@@ -5,6 +5,7 @@ import { recordAuditSafe } from "../db/repositories/audit";
 import * as suppliersRepo from "../db/repositories/suppliers";
 import * as suppliersAdminRepo from "../db/repositories/suppliersAdmin";
 import * as supplierInvoicesRepo from "../db/repositories/supplierInvoices";
+import { formatCard } from "../domain/money";
 
 export function register(_db: BetterSqlite3.Database): void {
   handle(
@@ -45,7 +46,7 @@ export function register(_db: BetterSqlite3.Database): void {
 
   handle(
     "suppliers:get",
-    z.object({ id: z.number().int() }),
+    z.object({ id: z.number().int().positive() }),
     { auth: true, roles: ["owner"] },
     async (input, ctx) => {
       return suppliersAdminRepo.getSupplierDetail(ctx.db, input.id);
@@ -55,7 +56,7 @@ export function register(_db: BetterSqlite3.Database): void {
   handle(
     "suppliers:save",
     z.object({
-      id: z.number().int().optional(),
+      id: z.number().int().positive().optional(),
       name: z.string(),
       contactName: z.string().nullable().optional(),
       phone: z.string().nullable().optional(),
@@ -77,7 +78,7 @@ export function register(_db: BetterSqlite3.Database): void {
 
   handle(
     "suppliers:delete",
-    z.object({ id: z.number().int() }),
+    z.object({ id: z.number().int().positive() }),
     { auth: true, roles: ["owner"] },
     async (input, ctx) => {
       return suppliersAdminRepo.deleteSupplier(ctx.db, input.id);
@@ -110,19 +111,21 @@ export function register(_db: BetterSqlite3.Database): void {
   handle(
     "invoices:create",
     z.object({
-      supplierId: z.number().int(),
-      invoiceNo: z.string(),
-      invoiceDate: z.string(),
-      items: z.array(
-        z.object({
-          productId: z.number().int(),
-          quantity: z.number().finite(),
-          unitCost: z.number().int(),
-          batchNo: z.string().max(40).nullable().optional(),
-          expiryDate: z.string().max(20).nullable().optional(),
-        })
-      ),
-      paidNow: z.number().int(),
+      supplierId: z.number().int().positive(),
+      invoiceNo: z.string().trim().min(1).max(40),
+      invoiceDate: z.string().min(1),
+      items: z
+        .array(
+          z.object({
+            productId: z.number().int().positive(),
+            quantity: z.number().finite().positive(),
+            unitCost: z.number().int().nonnegative(),
+            batchNo: z.string().max(40).nullable().optional(),
+            expiryDate: z.string().max(20).nullable().optional(),
+          }),
+        )
+        .min(1),
+      paidNow: z.number().int().nonnegative(),
     }),
     { auth: true, roles: ["owner"] },
     async (input, ctx) => {
@@ -140,8 +143,8 @@ export function register(_db: BetterSqlite3.Database): void {
   handle(
     "payments:record",
     z.object({
-      supplierId: z.number().int(),
-      amount: z.number().int(),
+      supplierId: z.number().int().positive(),
+      amount: z.number().int().positive(),
     }),
     { auth: true, roles: ["owner"] },
     async (input, ctx) => {
@@ -150,7 +153,7 @@ export function register(_db: BetterSqlite3.Database): void {
         action: "SUPPLIER_PAYMENT_RECORDED",
         entityType: "supplier",
         entityId: detail.id,
-        summary: `Paid Rs. ${(input.amount / 100).toFixed(2)} to ${detail.name}`,
+        summary: `Paid ${formatCard(input.amount)} to ${detail.name}`,
       });
       return detail;
     }

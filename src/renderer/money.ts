@@ -38,9 +38,67 @@ export function rupeesToPaisa(input: string | number): number {
   return rupees * 100 + paisa;
 }
 
+export type NumberLocale = "en-IN" | "en-US";
+
+export interface MoneyFormatConfig {
+  currencySymbol: string;
+  numberLocale: NumberLocale;
+  taxLabel: string;
+  taxIdLabel: string;
+}
+
+const DEFAULT_MONEY_CONFIG: MoneyFormatConfig = {
+  currencySymbol: "Rs.",
+  numberLocale: "en-IN",
+  taxLabel: "VAT",
+  taxIdLabel: "PAN / VAT No.",
+};
+
+let activeConfig: MoneyFormatConfig = { ...DEFAULT_MONEY_CONFIG };
+
+export function setMoneyFormatConfig(partial: Partial<MoneyFormatConfig>): void {
+  const nextSymbol = partial.currencySymbol?.trim();
+  const nextLocale = partial.numberLocale === "en-US" || partial.numberLocale === "en-IN"
+    ? partial.numberLocale
+    : undefined;
+  const nextTaxLabel = partial.taxLabel?.trim();
+  const nextTaxIdLabel = partial.taxIdLabel?.trim();
+  activeConfig = {
+    currencySymbol: nextSymbol || activeConfig.currencySymbol,
+    numberLocale: nextLocale ?? activeConfig.numberLocale,
+    taxLabel: nextTaxLabel || activeConfig.taxLabel,
+    taxIdLabel: nextTaxIdLabel || activeConfig.taxIdLabel,
+  };
+}
+
+export function resetMoneyFormatConfig(): void {
+  activeConfig = { ...DEFAULT_MONEY_CONFIG };
+}
+
+export function getMoneyFormatConfig(): MoneyFormatConfig {
+  return { ...activeConfig };
+}
+
+export function getCurrencySymbol(): string {
+  return activeConfig.currencySymbol;
+}
+
+export function getNumberLocale(): NumberLocale {
+  return activeConfig.numberLocale;
+}
+
+export function getTaxLabel(): string {
+  return activeConfig.taxLabel;
+}
+
+export function getTaxIdLabel(): string {
+  return activeConfig.taxIdLabel;
+}
+
 export function formatTable(paisa: number): string {
-  const rupees = Math.abs(paisa) / 100;
-  const formatted = new Intl.NumberFormat("en-IN", {
+  const abs = Math.abs(Math.round(paisa));
+  const rupees = abs / 100;
+  const formatted = new Intl.NumberFormat(activeConfig.numberLocale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(rupees);
@@ -52,12 +110,12 @@ export function formatCard(p: number): string {
   const hasPaisa = abs % 100 !== 0;
   const rupeesValue = abs / 100;
 
-  const formatter = new Intl.NumberFormat("en-IN", {
+  const formatter = new Intl.NumberFormat(activeConfig.numberLocale, {
     minimumFractionDigits: hasPaisa ? 2 : 0,
     maximumFractionDigits: hasPaisa ? 2 : 0,
   });
 
   const formatted = formatter.format(rupeesValue);
   const sign = p < 0 ? "-" : "";
-  return `${sign}Rs. ${formatted}`;
+  return `${sign}${activeConfig.currencySymbol} ${formatted}`;
 }

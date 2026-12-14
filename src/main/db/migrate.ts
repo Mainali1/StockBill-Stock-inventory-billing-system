@@ -22,6 +22,32 @@ function parseMigrations(files: MigrationFiles): Migration[] {
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
+export function hasPendingMigrations(db: BetterSqlite3.Database, files: MigrationFiles): boolean {
+  const migrations = parseMigrations(files);
+  if (migrations.length === 0) return false;
+
+  const hasTrackingTable = db
+    .prepare<[], { name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+    )
+    .get();
+
+  if (!hasTrackingTable) {
+    const anyUserTable = db
+      .prepare<[], { name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+      )
+      .get();
+    return Boolean(anyUserTable);
+  }
+
+  const appliedRows = db
+    .prepare("SELECT version FROM schema_migrations")
+    .all() as { version: number }[];
+  const applied = new Set(appliedRows.map((row) => row.version));
+  return migrations.some((m) => !applied.has(m.version));
+}
+
 /**
  * Applies every migration that has not been recorded yet. Each migration runs
  * inside its own transaction, so a failure leaves the previous state intact.

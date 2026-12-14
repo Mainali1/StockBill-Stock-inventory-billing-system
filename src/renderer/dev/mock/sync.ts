@@ -43,6 +43,7 @@ export const MOCK_MUTATION_DOMAINS: Record<string, SyncDomain[]> = {
   "sales:update": ["sales", "inventory", "customers", "shifts", "audit"],
   "sales:delete": ["sales", "inventory", "customers", "shifts", "audit"],
   "sales:createReturn": ["sales", "inventory", "customers", "shifts", "audit"],
+  "sales:voidBill": ["sales", "inventory", "customers", "shifts", "audit"],
   "settings:save": ["settings", "audit"],
   "staff:create": ["staff", "audit"],
   "staff:toggleActive": ["staff", "audit"],

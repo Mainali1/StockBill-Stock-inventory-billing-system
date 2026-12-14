@@ -637,6 +637,89 @@ describe("SuppliersPage component tests", () => {
       expect(screen.getByText("PO-0001")).toBeInTheDocument();
     });
   });
+
+  it("SUP-5: displays FIFO payment allocations and opens printable Supplier Ledger & Account Statement modal", async () => {
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+    const ledgerDetail: SupplierDetailDto = {
+      ...dummyDetail,
+      due: 1500000,
+      invoices: [
+        {
+          ...dummyDetail.invoices[0]!,
+          paidAmount: 1500000, // PARTIAL (30,000 billed, 15,000 paid via PAY-11)
+          status: "DUE",
+        },
+        dummyDetail.invoices[1]!, // KW-100: 20,000 billed, 20,000 paid
+      ],
+      payments: [
+        {
+          id: 11,
+          supplierId: 1,
+          amount: 1500000,
+          paidAt: "2026-10-22 14:15",
+          allocations: [{ invoiceId: 101, invoiceNo: "KW-101", amount: 1500000 }],
+        },
+      ],
+    };
+
+    vi.spyOn(api, "call").mockImplementation(
+      <C extends ChannelName>(channel: C): Promise<IpcChannels[C]["out"]> => {
+        if (channel === "suppliers:list") {
+          return Promise.resolve({
+            suppliers: [{ ...dummySuppliers[0]!, due: 1500000 }],
+            totalDue: 1500000,
+          } as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "suppliers:get") {
+          return Promise.resolve(ledgerDetail as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "suppliers:productOptions") {
+          return Promise.resolve([] as unknown as IpcChannels[C]["out"]);
+        }
+        return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
+      },
+    );
+
+    render(
+      <MemoryRouter initialEntries={["/suppliers"]}>
+        <ToastProvider>
+          <Routes>
+            <Route path="/suppliers" element={<SuppliersPage />} />
+          </Routes>
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Payments & FIFO allocations (1)")).toBeInTheDocument();
+    });
+
+    expect(screen.getByText("PARTIAL")).toBeInTheDocument();
+    expect(screen.getByText("PAY-11")).toBeInTheDocument();
+    expect(screen.getByText("KW-101 (15,000.00)")).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Ledger & Statement" })[0]!);
+    const stmtDialog = await screen.findByRole("dialog", {
+      name: /Supplier Ledger & FIFO Account Statement/i,
+    });
+    expect(stmtDialog).toHaveTextContent("Invoice FIFO Settlement Summary");
+    expect(stmtDialog).toHaveTextContent("PAY-11");
+    expect(stmtDialog).toHaveTextContent("Opening Balance");
+    expect(stmtDialog).toHaveTextContent("Closing Balance:");
+
+    fireEvent.click(screen.getByRole("button", { name: "Print / Save PDF" }));
+    expect(printSpy).toHaveBeenCalledTimes(1);
+    expect(document.body.classList.contains("printing-statement")).toBe(true);
+    printSpy.mockRestore();
+    document.body.classList.remove("printing-statement");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /Supplier Ledger & FIFO Account Statement/i }),
+      ).not.toBeInTheDocument();
+    });
+  });
 });
 
 

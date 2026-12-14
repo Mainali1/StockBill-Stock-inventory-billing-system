@@ -221,7 +221,7 @@ describe("ipc/updater", () => {
       return new Response("EXE-PAYLOAD", { status: 200, headers: { "content-length": "11" } });
     }) as unknown as typeof fetch;
 
-    const spawned: string[] = [];
+    const spawned: Array<{ filePath: string; platform: NodeJS.Platform }> = [];
     let didQuit = false;
     const deps = {
       fetchFn: apiAndAssetFetch,
@@ -230,8 +230,8 @@ describe("ipc/updater", () => {
       platform: "win32" as NodeJS.Platform,
       tempDir: tmpBase,
       createAutoUpdater: () => fakeUpdater as unknown as ReturnType<NonNullable<import("../updater/service").UpdaterDeps["createAutoUpdater"]>>,
-      spawnInstaller: (filePath: string) => {
-        spawned.push(filePath);
+      spawnInstaller: (filePath: string, platform: NodeJS.Platform) => {
+        spawned.push({ filePath, platform });
       },
       quitApp: () => {
         didQuit = true;
@@ -246,6 +246,7 @@ describe("ipc/updater", () => {
     expect(checked.latestVersion).toBe("1.4.0");
     expect(checked.downloadUrl).toContain("StockBill-1.4.0-win-x64.exe");
     expect(checked.downloadUrl).not.toContain(".blockmap");
+    expect(checked.autoInstallNote).toMatch(/without Administrator/i);
 
     const started = await downloadUpdate(db, deps);
     expect(started.status).toBe("DOWNLOADING");
@@ -263,7 +264,8 @@ describe("ipc/updater", () => {
     expect(installRes).toEqual({ installing: true });
     expect(isUpdaterQuitting()).toBe(true);
     expect(spawned).toHaveLength(1);
-    expect(spawned[0]).toContain("StockBill-1.4.0-win-x64.exe");
+    expect(spawned[0]?.filePath).toContain("StockBill-1.4.0-win-x64.exe");
+    expect(spawned[0]?.platform).toBe("win32");
 
     await new Promise((r) => setTimeout(r, 20));
     expect(didQuit).toBe(true);
@@ -271,7 +273,7 @@ describe("ipc/updater", () => {
     fs.rmSync(tmpBase, { recursive: true, force: true });
   });
 
-  it("UPD-6: disables Windows code-signature rejection for unsigned releases and calls quitAndInstall natively", async () => {
+  it("UPD-6: disables Windows code-signature rejection for unsigned releases and calls silent non-admin quitAndInstall", async () => {
     const db = createFakeSettingsDb(new Map());
     const listeners = new Map<string, (...args: unknown[]) => void>();
     const fakeUpdater = {
@@ -327,7 +329,7 @@ describe("ipc/updater", () => {
     await installUpdate(db, deps);
     expect(isUpdaterQuitting()).toBe(true);
     await new Promise((r) => setTimeout(r, 20));
-    expect(fakeUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+    expect(fakeUpdater.quitAndInstall).toHaveBeenCalledWith(true, true);
   });
 });
 

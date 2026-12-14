@@ -1,11 +1,15 @@
 @media print {
   @page {
-    margin: 12mm;
+    margin: 10mm;
   }
 
+  html,
   body {
-    background: #fff;
-    color: #000;
+    background: #fff !important;
+    background-image: none !important;
+    color: #000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
   }
 
   .no-print {
@@ -16,20 +20,29 @@
     display: block !important;
   }
 
+  /* Strip desktop frame/shadow/margins when printing general pages like Reports */
+  .navbar {
+    display: none !important;
+  }
+
+  .page-frame {
+    margin: 0 !important;
+    padding: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #fff !important;
+    min-height: auto !important;
+  }
+
   body.printing-receipt .page-frame,
-  body.printing-receipt .navbar,
   body.printing-invoice .page-frame,
-  body.printing-invoice .navbar,
   body.printing-statement .page-frame,
-  body.printing-statement .navbar,
   body.printing-labels .page-frame,
-  body.printing-labels .navbar,
   body.printing-zreport .page-frame,
-  body.printing-zreport .navbar,
   body.printing-supplier-invoice .page-frame,
-  body.printing-supplier-invoice .navbar,
-  body.printing-purchase-order .page-frame,
-  body.printing-purchase-order .navbar {
+  body.printing-purchase-order .page-frame {
     display: none !important;
   }
 
@@ -41,19 +54,24 @@
   body.printing-supplier-invoice .print-modal-backdrop,
   body.printing-purchase-order .print-modal-backdrop {
     position: static !important;
+    inset: auto !important;
     background: transparent !important;
     padding: 0 !important;
+    margin: 0 !important;
     display: block !important;
+    width: 100% !important;
   }
 
   body.printing-receipt .receipt-paper {
-    border: 1px solid #000 !important;
+    border: none !important;
     box-shadow: none !important;
     width: 100% !important;
-    max-width: 340px !important;
+    max-width: 72mm !important;
     max-height: none !important;
     overflow: visible !important;
+    padding: 0 !important;
     margin: 0 auto !important;
+    background: #fff !important;
   }
 
   body.printing-invoice .receipt-paper--invoice,
@@ -73,13 +91,23 @@
     background: #fff !important;
   }
 
-  body.printing-invoice table thead,
-  body.printing-statement table thead,
-  body.printing-supplier-invoice table thead {
+  table {
+    border-collapse: collapse;
+    width: 100%;
+  }
+
+  table thead {
     display: table-header-group;
   }
 
-  /* Black on white, charts retain fills */
+  table tr,
+  .stat-card,
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* Crisp black-on-white output while retaining chart & barcode fills */
   * {
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;

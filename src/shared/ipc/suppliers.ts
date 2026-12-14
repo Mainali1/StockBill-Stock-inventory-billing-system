@@ -44,6 +44,20 @@ export interface InvoiceDto {
   items: InvoiceItemDto[];
 }
 
+export interface SupplierPaymentAllocationDto {
+  invoiceId: number;
+  invoiceNo: string;
+  amount: number;
+}
+
+export interface SupplierPaymentDto {
+  id: number;
+  supplierId: number;
+  amount: number;
+  paidAt: string;
+  allocations?: SupplierPaymentAllocationDto[];
+}
+
 export interface SupplierDetailDto {
   id: number;
   name: string;
@@ -53,6 +67,7 @@ export interface SupplierDetailDto {
   supplies: string | null;
   due: number;
   invoices: InvoiceDto[];
+  payments?: SupplierPaymentDto[];
   suppliedProducts?: SuppliedProductDto[];
 }
 

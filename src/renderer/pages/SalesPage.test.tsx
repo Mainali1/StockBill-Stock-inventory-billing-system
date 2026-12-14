@@ -254,7 +254,7 @@ describe("SalesPage component tests", () => {
       expect(screen.getByText("10:00")).toBeInTheDocument();
     });
   });
-  it("SAL-4: Escape closes the edit dialog and focus returns to the Edit button", async () => {
+  it("SAL-4: Escape closes the void bill dialog and focus returns to Void bill button", async () => {
     const user = userEvent.setup();
     const day: IpcChannels["sales:day"]["out"] = {
       date: "2026-11-03",
@@ -273,6 +273,36 @@ describe("SalesPage component tests", () => {
           unitCost: 98000,
           lineTotal: 115000,
           profit: 17000,
+          billNo: "BILL-0001",
+        },
+      ],
+      bills: [
+        {
+          id: 1,
+          billNo: "BILL-0001",
+          soldAt: "2026-11-03 10:00",
+          customerId: null,
+          customerName: null,
+          paymentMethod: "CASH",
+          cashAmount: 115000,
+          qrAmount: 0,
+          creditAmount: 0,
+          subtotal: 115000,
+          discount: 0,
+          taxRate: 0,
+          taxAmount: 0,
+          total: 115000,
+          items: [
+            {
+              productId: 1,
+              productName: "Basmati Rice 5kg",
+              quantity: 1,
+              unitPrice: 115000,
+              lineTotal: 115000,
+            },
+          ],
+          returns: [],
+          returnedAmount: 0,
         },
       ],
     };
@@ -291,18 +321,19 @@ describe("SalesPage component tests", () => {
 
     renderSalesPage();
 
-    const editButton = await screen.findByRole("button", { name: "Edit" });
-    await user.click(editButton);
-    expect(screen.getByRole("dialog", { name: /Edit sale/ })).toBeInTheDocument();
+    const [voidButton] = await screen.findAllByRole("button", { name: "Void bill" });
+    await user.click(voidButton!);
+    expect(screen.getByRole("dialog", { name: /Void bill BILL-0001/i })).toBeInTheDocument();
 
     await user.keyboard("{Escape}");
 
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: /Edit sale/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: /Void bill BILL-0001/i })).not.toBeInTheDocument();
     });
-    expect(editButton).toHaveFocus();
+    expect(voidButton).toHaveFocus();
   });
-  it("SAL-4: pressing Enter in the edit dialog saves the change", async () => {
+
+  it("SAL-4: pressing Enter in the void bill dialog calls sales:voidBill with the reason", async () => {
     const user = userEvent.setup();
     const day: IpcChannels["sales:day"]["out"] = {
       date: "2026-11-03",
@@ -321,19 +352,57 @@ describe("SalesPage component tests", () => {
           unitCost: 98000,
           lineTotal: 115000,
           profit: 17000,
+          billNo: "BILL-0001",
+        },
+      ],
+      bills: [
+        {
+          id: 1,
+          billNo: "BILL-0001",
+          soldAt: "2026-11-03 10:00",
+          customerId: null,
+          customerName: null,
+          paymentMethod: "CASH",
+          cashAmount: 115000,
+          qrAmount: 0,
+          creditAmount: 0,
+          subtotal: 115000,
+          discount: 0,
+          taxRate: 0,
+          taxAmount: 0,
+          total: 115000,
+          items: [
+            {
+              productId: 1,
+              productName: "Basmati Rice 5kg",
+              quantity: 1,
+              unitPrice: 115000,
+              lineTotal: 115000,
+            },
+          ],
+          returns: [],
+          returnedAmount: 0,
         },
       ],
     };
-    const calls: string[] = [];
+    const calls: { channel: string; payload: unknown }[] = [];
 
     vi.spyOn(api, "call").mockImplementation(
-      <C extends ChannelName>(channel: C): Promise<IpcChannels[C]["out"]> => {
-        calls.push(channel);
+      <C extends ChannelName>(channel: C, payload?: unknown): Promise<IpcChannels[C]["out"]> => {
+        calls.push({ channel, payload });
         if (channel === "sales:day") {
           return Promise.resolve(day as unknown as IpcChannels[C]["out"]);
         }
         if (channel === "sales:picker") {
           return Promise.resolve(mockPickerData as unknown as IpcChannels[C]["out"]);
+        }
+        if (channel === "sales:voidBill") {
+          return Promise.resolve({
+            ...day.bills![0]!,
+            voidedAt: "2026-11-03 11:00",
+            voidedBy: "owner",
+            voidReason: "Wrong entry",
+          } as unknown as IpcChannels[C]["out"]);
         }
         return Promise.resolve(undefined as unknown as IpcChannels[C]["out"]);
       },
@@ -341,14 +410,16 @@ describe("SalesPage component tests", () => {
 
     renderSalesPage();
 
-    await user.click(await screen.findByRole("button", { name: "Edit" }));
-    const dialog = screen.getByRole("dialog", { name: /Edit sale/ });
-    const quantityField = dialog.querySelector("input") as HTMLInputElement;
-    await user.click(quantityField);
-    await user.keyboard("{Enter}");
+    const [voidButton] = await screen.findAllByRole("button", { name: "Void bill" });
+    await user.click(voidButton!);
+    const reasonField = screen.getByLabelText(/Void reason/i);
+    await user.type(reasonField, "Wrong entry{Enter}");
 
     await waitFor(() => {
-      expect(calls).toContain("sales:update");
+      expect(calls).toContainEqual({
+        channel: "sales:voidBill",
+        payload: { billNo: "BILL-0001", reason: "Wrong entry" },
+      });
     });
   });
 

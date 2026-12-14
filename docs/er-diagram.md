@@ -1,6 +1,6 @@
 # Entity relationship diagram
 
-The database has twenty-one tables across core stock-keeping, multi-supplier assignments, purchase orders, customer Khata ledgers, multi-tender billing & returns, expenses, cash shifts, and audit logging. The exact column definitions, constraints and indexes are in
+The database has twenty-two tables across core stock-keeping, multi-supplier assignments, purchase orders, customer Khata ledgers, multi-tender billing & returns, expenses, cash shifts, and audit logging. The exact column definitions, constraints and indexes are in
 [`schema.sql`](schema.sql), which mirrors the migrations. `tests/docs.test.ts` fails if this diagram
 and the migrated schema disagree about a table or a column.
 
@@ -88,6 +88,9 @@ erDiagram
         REAL tax_rate
         INTEGER tax_amount
         INTEGER total
+        TEXT voided_at
+        TEXT voided_by
+        TEXT void_reason
     }
 
     sale_bill_items {
@@ -153,6 +156,13 @@ erDiagram
         INTEGER supplier_id FK
         INTEGER amount
         TEXT paid_at
+    }
+
+    supplier_payment_allocations {
+        INTEGER id PK
+        INTEGER payment_id FK
+        INTEGER invoice_id FK
+        INTEGER amount
     }
 
     supplier_products {
@@ -232,6 +242,8 @@ erDiagram
     suppliers ||--o{ supplier_invoices : "bills through"
     suppliers ||--o{ purchase_orders : "ordered via"
     suppliers ||--o{ supplier_payments : "is paid by"
+    supplier_payments ||--o{ supplier_payment_allocations : "allocates FIFO via"
+    supplier_invoices ||--o{ supplier_payment_allocations : "settled by"
     supplier_invoices ||--|{ supplier_invoice_items : "lists"
     purchase_orders ||--|{ purchase_order_items : "requests"
     purchase_orders |o--o| supplier_invoices : "received as"
@@ -243,7 +255,7 @@ erDiagram
 ## Reading the diagram
 
 - `users`, `settings`, `expenses`, `cash_shifts`, and `audit_logs` have no foreign-key relations. `users` stores `owner` and `cashier` (Desk Clerk) accounts with an `active` flag, and `settings` holds key/value pairs including `shop_name`, `low_stock_threshold`, backup schedule/directory config, and GitHub updater preferences.
-- `sale_bills` and `sale_bill_items` group multi-item point-of-sale checkout receipts (`CASH`, `QR`, `CREDIT`, or `SPLIT`), while `sales` stores flattened per-line analytics snapshots referencing `products` (and optional `bill_no`).
+- `sale_bills` and `sale_bill_items` group multi-item point-of-sale checkout receipts (`CASH`, `QR`, `CREDIT`, or `SPLIT`). Finalized bills are immutable and may only be owner-voided (`voided_at`, `voided_by`, `void_reason`), while `sales` stores flattened per-line analytics snapshots referencing `products` (and optional `bill_no`).
 - `sale_returns` and `sale_return_items` record partial or full returns tied to `sale_bills`, restoring stock atomically and offsetting customer Khata dues when `refund_method = 'CREDIT_NOTE'`.
 - `stock_adjustments` records non-sale stock corrections (`DAMAGED`, `EXPIRED`, `RETURN`, `COUNT_CORRECTION`), while `products.batch_no` and `products.expiry_date` support batch/expiry tracking.
 - Derived values are never stored: product status (`OUT`, `LOW`, `IN STOCK`), supplier due, customer Khata due, invoice status (`PAID` or `DUE`), live cash shift expected drawer cash, and period net profit are calculated from the columns above.

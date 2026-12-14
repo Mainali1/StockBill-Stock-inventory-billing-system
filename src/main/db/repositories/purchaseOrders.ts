@@ -1,4 +1,5 @@
 import type BetterSqlite3 from "better-sqlite3";
+import { lineAmount } from "@shared/units";
 import { DomainError } from "../../domain/errors";
 import { isValidDate, nowDbDateTime } from "../../domain/dates";
 import { createInvoice } from "./supplierInvoices";
@@ -65,7 +66,7 @@ function hydratePo(
   },
 ): PurchaseOrderDto {
   const items = loadItemsForPo(db, row.id);
-  const total = items.reduce((acc, it) => acc + Math.round(it.quantity * it.unitCost), 0);
+  const total = items.reduce((acc, it) => acc + lineAmount(it.quantity, it.unitCost), 0);
   return {
     id: row.id,
     poNo: row.poNo,
@@ -263,7 +264,7 @@ export function suggestLowStockBySupplier(
       suggestedQty,
       unitCost: prod.unitCost,
     });
-    group.estimatedTotal += suggestedQty * prod.unitCost;
+    group.estimatedTotal += lineAmount(suggestedQty, prod.unitCost);
   }
 
   return Array.from(groupsMap.values()).sort((a, b) =>

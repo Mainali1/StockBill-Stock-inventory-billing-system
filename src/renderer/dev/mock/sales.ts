@@ -9,7 +9,8 @@ import type {
   SalesCreateReturnInput,
   SalesSaveInput,
 } from "@shared/ipc/sales";
-import { isValidDateTime } from "../../../main/domain/dates";
+import { isValidDateTime, nowDbDateTime } from "../../../main/domain/dates";
+import { formatCard } from "../../money";
 import type { MockModule } from "../mockApi";
 import { getMockSessionRole, getMockSessionUsername, requireOwnerRole } from "./auth";
 import { appendAuditLog, getStore, saveStore, toSaleRowDto } from "./store";
@@ -32,8 +33,11 @@ function hydrateBill(bill: SaleBillDto): SaleBillDto {
 
 function buildDaySales(date: string): DaySalesDto {
   const store = getStore();
+  const voidedBillNos = new Set(
+    store.bills.filter((b) => Boolean(b.voidedAt)).map((b) => b.billNo),
+  );
   const dayRecords = store.sales
-    .filter((s) => s.soldAt.slice(0, 10) === date)
+    .filter((s) => s.soldAt.slice(0, 10) === date && (!s.billNo || !voidedBillNos.has(s.billNo)))
     .sort((a, b) => a.soldAt.localeCompare(b.soldAt) || a.id - b.id);
 
   const hourly = new Array<number>(24).fill(0);
@@ -57,7 +61,7 @@ function buildDaySales(date: string): DaySalesDto {
     .map(hydrateBill);
 
   const returns = store.saleReturns
-    .filter((r) => r.returnedAt.slice(0, 10) === date)
+    .filter((r) => r.returnedAt.slice(0, 10) === date && !voidedBillNos.has(r.billNo))
     .sort((a, b) => b.id - a.id);
 
   const isCashier = getMockSessionRole() === "cashier";
@@ -263,7 +267,7 @@ const salesMock: MockModule = {
       action: "SALE_SAVED",
       entityType: "sale",
       entityId: billNo,
-      summary: `Saved bill ${billNo} (${paymentMethod}, Rs. ${(total / 100).toFixed(2)})`,
+      summary: `Saved bill ${billNo} (${paymentMethod}, ${formatCard(total)})`,
     });
 
     saveStore();
@@ -275,60 +279,88 @@ const salesMock: MockModule = {
     return buildDaySales(input.date);
   },
 
-  "sales:update": (payload: unknown) => {
+  "sales:update": () => {
     requireOwnerRole();
-    const store = getStore();
-    const input = payload as { id: number; quantity: number; unitPrice: number; soldAt: string };
-    const sale = store.sales.find((s) => s.id === input.id);
-    if (!sale) {
-      throw { code: "NOT_FOUND", message: "Sale row not found." };
-    }
-    const prod = store.products.find((p) => p.id === sale.productId);
-    if (!prod) {
-      throw { code: "NOT_FOUND", message: "Product not found." };
-    }
-    const diff = roundQty(input.quantity - sale.quantity);
-    if (diff > prod.quantity + 1e-9) {
-      throw { code: "RULE", message: `Only ${prod.quantity} more of ${prod.name} in stock.` };
-    }
-    prod.quantity = Math.max(0, roundQty(prod.quantity - diff));
-    sale.quantity = roundQty(input.quantity);
-    sale.unitPrice = input.unitPrice;
-    sale.soldAt = input.soldAt;
-    appendAuditLog(store, {
-      actorUsername: getMockSessionUsername() ?? "owner",
-      actorRole: getMockSessionRole() ?? "owner",
-      action: "SALE_UPDATED",
-      entityType: "sale",
-      entityId: sale.id,
-      summary: `Updated sale #${sale.id} (${sale.productName}, qty ${input.quantity})`,
-    });
-    saveStore();
+    throw {
+      code: "RULE",
+      message: "Finalized sales bills cannot be edited. Void the bill or record a sales return instead.",
+    };
   },
 
-  "sales:delete": (payload: unknown) => {
+  "sales:delete": () => {
+    requireOwnerRole();
+    throw {
+      code: "RULE",
+      message: "Finalized sales bills cannot be deleted. Void the bill or record a sales return instead.",
+    };
+  },
+
+  "sales:voidBill": (payload: unknown) => {
     requireOwnerRole();
     const store = getStore();
-    const input = payload as { id: number };
-    const idx = store.sales.findIndex((s) => s.id === input.id);
-    if (idx === -1) {
-      throw { code: "NOT_FOUND", message: "Sale row not found." };
+    const input = payload as { billNo: string; reason: string };
+    const reason = input.reason?.trim() ?? "";
+    if (reason.length < 3) {
+      throw {
+        code: "VALIDATION",
+        message: "Enter a reason (at least 3 characters) to void this bill.",
+        fields: { reason: "Enter a reason (at least 3 characters)." },
+      };
     }
-    const sale = store.sales[idx]!;
-    const prod = store.products.find((p) => p.id === sale.productId);
-    if (prod) {
-      prod.quantity += sale.quantity;
+    const bill = store.bills.find((b) => b.billNo === input.billNo);
+    if (!bill) {
+      throw { code: "NOT_FOUND", message: "Receipt not found." };
     }
-    store.sales.splice(idx, 1);
+    if (bill.voidedAt) {
+      throw { code: "RULE", message: `Bill ${bill.billNo} has already been voided.` };
+    }
+
+    const alreadyReturned = new Map<number, number>();
+    for (const ret of store.saleReturns.filter((r) => r.billId === bill.id)) {
+      for (const item of ret.items) {
+        alreadyReturned.set(
+          item.productId,
+          roundQty((alreadyReturned.get(item.productId) ?? 0) + item.quantity),
+        );
+      }
+    }
+
+    const restoreByProduct = new Map<number, number>();
+    for (const item of bill.items) {
+      restoreByProduct.set(
+        item.productId,
+        roundQty((restoreByProduct.get(item.productId) ?? 0) + item.quantity),
+      );
+    }
+    for (const [productId, returnedQty] of alreadyReturned.entries()) {
+      restoreByProduct.set(
+        productId,
+        Math.max(0, roundQty((restoreByProduct.get(productId) ?? 0) - returnedQty)),
+      );
+    }
+
+    for (const [productId, restoreQty] of restoreByProduct.entries()) {
+      if (restoreQty <= 0) continue;
+      const prod = store.products.find((p) => p.id === productId);
+      if (prod) {
+        prod.quantity = roundQty(prod.quantity + restoreQty);
+      }
+    }
+
+    bill.voidedAt = nowDbDateTime();
+    bill.voidedBy = getMockSessionUsername() ?? "owner";
+    bill.voidReason = reason;
+
     appendAuditLog(store, {
-      actorUsername: getMockSessionUsername() ?? "owner",
+      actorUsername: bill.voidedBy,
       actorRole: getMockSessionRole() ?? "owner",
-      action: "SALE_DELETED",
-      entityType: "sale",
-      entityId: input.id,
-      summary: `Deleted sale row #${input.id} (${sale.productName})`,
+      action: "BILL_VOIDED",
+      entityType: "bill",
+      entityId: bill.billNo,
+      summary: `Voided bill ${bill.billNo} (${reason})`,
     });
     saveStore();
+    return hydrateBill(bill);
   },
 
   "sales:getBill": (payload: unknown) => {
@@ -351,6 +383,9 @@ const salesMock: MockModule = {
     if (!bill) {
       throw { code: "NOT_FOUND", message: "Receipt not found." };
     }
+    if (bill.voidedAt) {
+      throw { code: "RULE", message: "Voided bills cannot have returns recorded against them." };
+    }
     if (input.refundMethod === "CREDIT_NOTE" && !bill.customerId) {
       throw {
         code: "VALIDATION",
@@ -365,7 +400,7 @@ const salesMock: MockModule = {
     for (const item of bill.items) {
       const existing = billedQtyByProd.get(item.productId);
       if (existing) {
-        existing.quantity += item.quantity;
+        existing.quantity = roundQty(existing.quantity + item.quantity);
       } else {
         billedQtyByProd.set(item.productId, {
           quantity: item.quantity,
@@ -375,37 +410,74 @@ const salesMock: MockModule = {
       }
     }
 
+    const priorReturns = store.saleReturns.filter((r) => r.billId === bill.id);
     const alreadyReturned = new Map<number, number>();
-    for (const ret of store.saleReturns.filter((r) => r.billId === bill.id)) {
+    let alreadyReturnedAmount = 0;
+    for (const ret of priorReturns) {
+      alreadyReturnedAmount += ret.totalRefund;
       for (const item of ret.items) {
-        alreadyReturned.set(item.productId, (alreadyReturned.get(item.productId) ?? 0) + item.quantity);
+        alreadyReturned.set(
+          item.productId,
+          roundQty((alreadyReturned.get(item.productId) ?? 0) + item.quantity),
+        );
       }
     }
 
-    let totalRefund = 0;
-    const returnItems: SaleReturnDto["items"] = [];
+    const consolidated = new Map<number, number>();
     for (const req of input.items) {
-      const billed = billedQtyByProd.get(req.productId);
+      const cleanQty = roundQty(req.quantity);
+      if (cleanQty <= 0) {
+        throw { code: "VALIDATION", message: "Return quantity must be greater than 0." };
+      }
+      consolidated.set(req.productId, roundQty((consolidated.get(req.productId) ?? 0) + cleanQty));
+    }
+
+    let rawReturnSubtotal = 0;
+    const returnItems: SaleReturnDto["items"] = [];
+    for (const [productId, cleanQty] of consolidated.entries()) {
+      const billed = billedQtyByProd.get(productId);
       if (!billed) {
         throw { code: "RULE", message: "Returned item is not present on this bill." };
       }
-      const remaining = roundQty(billed.quantity - (alreadyReturned.get(req.productId) ?? 0));
-      const cleanQty = roundQty(req.quantity);
-      if (cleanQty <= 0 || cleanQty > remaining + 1e-9) {
+      const remaining = roundQty(billed.quantity - (alreadyReturned.get(productId) ?? 0));
+      if (cleanQty > remaining + 1e-9) {
         throw {
           code: "RULE",
-          message: `Cannot return ${req.quantity} unit(s); only ${Math.max(0, remaining)} unit(s) remaining.`,
+          message: `Cannot return ${cleanQty} unit(s); only ${Math.max(0, remaining)} unit(s) remaining.`,
         };
       }
       const lineTotal = lineAmount(cleanQty, billed.unitPrice);
-      totalRefund += lineTotal;
+      rawReturnSubtotal += lineTotal;
       returnItems.push({
-        productId: req.productId,
+        productId,
         productName: billed.name,
         quantity: cleanQty,
         unitPrice: billed.unitPrice,
         lineTotal,
       });
+    }
+
+    let isReturningAllRemaining = true;
+    for (const [productId, billed] of billedQtyByProd.entries()) {
+      const returnedBefore = alreadyReturned.get(productId) ?? 0;
+      const returningNow = consolidated.get(productId) ?? 0;
+      if (roundQty(billed.quantity - returnedBefore - returningNow) > 1e-6) {
+        isReturningAllRemaining = false;
+        break;
+      }
+    }
+
+    const remainingBillRefundable = Math.max(0, bill.total - alreadyReturnedAmount);
+    let totalRefund = rawReturnSubtotal;
+    if (isReturningAllRemaining) {
+      totalRefund = remainingBillRefundable;
+    } else if (bill.subtotal > 0 && (bill.discount > 0 || bill.taxAmount > 0)) {
+      totalRefund = Math.min(
+        remainingBillRefundable,
+        Math.max(0, Math.round((rawReturnSubtotal * bill.total) / bill.subtotal)),
+      );
+    } else {
+      totalRefund = Math.min(remainingBillRefundable, rawReturnSubtotal);
     }
 
     for (const item of returnItems) {
@@ -436,7 +508,7 @@ const salesMock: MockModule = {
       action: "SALE_RETURNED",
       entityType: "return",
       entityId: returnNo,
-      summary: `Return ${returnNo} for ${bill.billNo} (Rs. ${(totalRefund / 100).toFixed(2)}, ${input.refundMethod})`,
+      summary: `Return ${returnNo} for ${bill.billNo} (${formatCard(totalRefund)}, ${input.refundMethod})`,
     });
     saveStore();
     return created;

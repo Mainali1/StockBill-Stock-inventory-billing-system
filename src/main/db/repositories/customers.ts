@@ -8,6 +8,7 @@ import type {
 import type { PaymentMethod, SaleBillDto, SaleBillItemDto } from "@shared/ipc/sales";
 import { nowDbDateTime } from "../../domain/dates";
 import { DomainError } from "../../domain/errors";
+import { formatCard } from "../../domain/money";
 import { escapeLike } from "../sql";
 
 export function getCustomerDue(db: BetterSqlite3.Database, customerId: number): number {
@@ -21,7 +22,7 @@ export function getCustomerDue(db: BetterSqlite3.Database, customerId: number): 
          END
        ), 0) AS creditTotal
        FROM sale_bills
-       WHERE customer_id = ?`,
+       WHERE customer_id = ? AND voided_at IS NULL`,
     )
     .get(customerId);
 
@@ -38,7 +39,7 @@ export function getCustomerDue(db: BetterSqlite3.Database, customerId: number): 
       `SELECT COALESCE(SUM(r.total_refund), 0) AS noteTotal
        FROM sale_returns r
        JOIN sale_bills b ON b.id = r.bill_id
-       WHERE b.customer_id = ? AND r.refund_method = 'CREDIT_NOTE'`,
+       WHERE b.customer_id = ? AND b.voided_at IS NULL AND r.refund_method = 'CREDIT_NOTE'`,
     )
     .get(customerId);
 
@@ -83,7 +84,7 @@ export function listCustomers(
       (
         SELECT substr(MAX(b.sold_at), 1, 10)
         FROM sale_bills b
-        WHERE b.customer_id = c.id
+        WHERE b.customer_id = c.id AND b.voided_at IS NULL
       ) AS lastPurchaseDate
     FROM customers c
     WHERE c.archived = 0
@@ -149,6 +150,9 @@ export function getCustomerDetail(db: BetterSqlite3.Database, id: number): Custo
         taxRate: number;
         taxAmount: number;
         total: number;
+        voidedAt: string | null;
+        voidedBy: string | null;
+        voidReason: string | null;
       }
     >(
       `SELECT
@@ -164,7 +168,10 @@ export function getCustomerDetail(db: BetterSqlite3.Database, id: number): Custo
          discount,
          tax_rate AS taxRate,
          tax_amount AS taxAmount,
-         total
+         total,
+         voided_at AS voidedAt,
+         voided_by AS voidedBy,
+         void_reason AS voidReason
        FROM sale_bills
        WHERE customer_id = ?
        ORDER BY sold_at DESC, id DESC`,
@@ -177,7 +184,7 @@ export function getCustomerDetail(db: BetterSqlite3.Database, id: number): Custo
        p.name AS productName,
        bi.quantity,
        bi.unit_price AS unitPrice,
-       (bi.quantity * bi.unit_price) AS lineTotal
+       CAST(ROUND(bi.quantity * bi.unit_price) AS INTEGER) AS lineTotal
      FROM sale_bill_items bi
      JOIN products p ON p.id = bi.product_id
      WHERE bi.bill_id = ?
@@ -302,10 +309,7 @@ export function recordCustomerPayment(
 
   const due = getCustomerDue(db, input.customerId);
   if (input.amount > due) {
-    const formattedDue = (due / 100).toLocaleString("en-IN", {
-      minimumFractionDigits: due % 100 !== 0 ? 2 : 0,
-    });
-    throw new DomainError("RULE", `Payment exceeds balance due (Rs. ${formattedDue}).`);
+    throw new DomainError("RULE", `Payment exceeds balance due (${formatCard(due)}).`);
   }
 
   db.prepare<[number, number, string | null, string]>(

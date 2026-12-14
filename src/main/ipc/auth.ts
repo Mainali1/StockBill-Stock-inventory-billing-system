@@ -70,6 +70,24 @@ export function register(): void {
     let userId = 0;
     ctx.db.transaction(() => {
       settingsRepo.set(ctx.db, "shop_name", input.shopName);
+      if (!settingsRepo.get(ctx.db, "currency_symbol")) {
+        settingsRepo.set(ctx.db, "currency_symbol", "₹");
+      }
+      if (!settingsRepo.get(ctx.db, "number_locale")) {
+        settingsRepo.set(ctx.db, "number_locale", "en-IN");
+      }
+      if (!settingsRepo.get(ctx.db, "tax_label")) {
+        settingsRepo.set(ctx.db, "tax_label", "GST");
+      }
+      if (!settingsRepo.get(ctx.db, "tax_id_label")) {
+        settingsRepo.set(ctx.db, "tax_id_label", "GSTIN");
+      }
+      if (!settingsRepo.get(ctx.db, "default_tax_rate")) {
+        settingsRepo.set(ctx.db, "default_tax_rate", "18");
+      }
+      if (!settingsRepo.get(ctx.db, "receipt_footer")) {
+        settingsRepo.set(ctx.db, "receipt_footer", "Thank you for your business!");
+      }
       if (input.language) {
         saveLanguage(ctx.db, input.language);
       }

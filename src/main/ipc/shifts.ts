@@ -2,6 +2,7 @@ import type BetterSqlite3 from "better-sqlite3";
 import { z } from "zod";
 import { recordAuditSafe } from "../db/repositories/audit";
 import * as shiftsRepo from "../db/repositories/shifts";
+import { formatCard } from "../domain/money";
 import { handle } from "./handle";
 
 const openSchema = z.object({
@@ -32,7 +33,7 @@ export function register(_db: BetterSqlite3.Database): void {
       action: "SHIFT_OPENED",
       entityType: "shift",
       entityId: shift.id,
-      summary: `Opened cash shift #${shift.id} with Rs. ${(shift.openingCash / 100).toFixed(2)}`,
+      summary: `Opened cash shift #${shift.id} with ${formatCard(shift.openingCash)}`,
     });
     return shift;
   });
@@ -43,7 +44,7 @@ export function register(_db: BetterSqlite3.Database): void {
       action: "SHIFT_CLOSED",
       entityType: "shift",
       entityId: closed.id,
-      summary: `Closed shift #${closed.id} — variance ${(Number(closed.variance ?? 0) / 100).toFixed(2)}`,
+      summary: `Closed shift #${closed.id} — variance ${formatCard(Number(closed.variance ?? 0))}`,
     });
     return closed;
   });

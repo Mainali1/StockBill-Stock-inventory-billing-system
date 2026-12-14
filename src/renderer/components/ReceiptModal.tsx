@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import type { SaleBillDto, SaleReturnDto } from "@shared/ipc/sales";
 import type { ShopSettingsDto } from "@shared/ipc/settings";
 import { formatQty, roundQty } from "@shared/units";
-import { formatTable } from "../../main/domain/money";
+import { getCurrencySymbol, getNumberLocale, getTaxIdLabel, getTaxLabel, formatTable } from "../money";
 import { useTranslation } from "../i18n";
 import { saveElementAsPdf } from "../printPdf";
 import { Button } from "./Controls";
@@ -54,14 +54,20 @@ export function ReceiptModal({
   const isCreditNote = Boolean(creditNote);
   const isInvoice = mode === "invoice" || isCreditNote;
   const activeBill = bill;
+  const currency = settings.currencySymbol?.trim() || getCurrencySymbol();
+  const numberLocale = settings.numberLocale ?? getNumberLocale();
+  const taxLabel = settings.taxLabel?.trim() || getTaxLabel();
+  const taxIdLabel = settings.taxIdLabel?.trim() || getTaxIdLabel();
   const taxableAmount = activeBill ? Math.max(0, activeBill.subtotal - activeBill.discount) : 0;
   const totalUnits = roundQty(
     creditNote
       ? creditNote.items.reduce((acc, item) => acc + item.quantity, 0)
       : (activeBill?.items.reduce((acc, item) => acc + item.quantity, 0) ?? 0),
   );
+  const isVoided = Boolean(activeBill?.voidedAt);
   const showBillPaymentQr = Boolean(
     activeBill &&
+      !isVoided &&
       settings.paymentQrDataUrl &&
       (activeBill.paymentMethod === "QR" ||
         activeBill.paymentMethod === "CREDIT" ||
@@ -191,7 +197,7 @@ export function ReceiptModal({
               )}
               {settings.panVatNo && (
                 <div style={{ fontSize: "var(--text-xs)", fontFamily: "var(--font-mono)" }}>
-                  {t("receipt.panVatColon")} <strong>{settings.panVatNo}</strong>
+                  {t("receipt.panVatColon", { taxIdLabel })} <strong>{settings.panVatNo}</strong>
                 </div>
               )}
             </div>
@@ -222,8 +228,8 @@ export function ReceiptModal({
               <tr style={{ background: "var(--paper)", borderBottom: "var(--border-thin) solid var(--ink)" }}>
                 <th style={{ textAlign: "left", padding: "var(--space-2) var(--space-3)" }}>{t("receipt.item")}</th>
                 <th style={{ textAlign: "right", padding: "var(--space-2) var(--space-3)" }}>{t("receipt.qty")}</th>
-                <th style={{ textAlign: "right", padding: "var(--space-2) var(--space-3)" }}>{t("receipt.rateRs")}</th>
-                <th style={{ textAlign: "right", padding: "var(--space-2) var(--space-3)" }}>{t("receipt.refundRs")}</th>
+                <th style={{ textAlign: "right", padding: "var(--space-2) var(--space-3)" }}>{t("receipt.rateRs", { currency })}</th>
+                <th style={{ textAlign: "right", padding: "var(--space-2) var(--space-3)" }}>{t("receipt.refundRs", { currency })}</th>
               </tr>
             </thead>
             <tbody>
@@ -244,9 +250,9 @@ export function ReceiptModal({
             </tbody>
           </table>
 
-          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+          <div className="print-avoid-break" style={{ display: "flex", justifyContent: "flex-end" }}>
             <div style={{ border: "var(--border-thin) solid var(--ink)", background: "var(--paper)", padding: "var(--space-3) var(--space-5)", fontFamily: "var(--font-mono)", fontWeight: 700, fontSize: "var(--text-lg)" }}>
-              {t("receipt.totalRefundBanner", { amount: formatTable(creditNote.totalRefund) })}
+              {t("receipt.totalRefundBanner", { amount: formatTable(creditNote.totalRefund), currency })}
             </div>
           </div>
 
@@ -402,7 +408,7 @@ export function ReceiptModal({
                       marginTop: "2px",
                     }}
                   >
-                    {t("receipt.panVatColon")} <strong>{settings.panVatNo}</strong>
+                    {t("receipt.panVatColon", { taxIdLabel })} <strong>{settings.panVatNo}</strong>
                   </div>
                 )}
               </div>
@@ -435,15 +441,47 @@ export function ReceiptModal({
                     {t("receipt.dateTimeColon")} <strong>{activeBill.soldAt}</strong>
                   </div>
                 </div>
-                <Stamp kind={isDraft ? "neutral" : activeBill.paymentMethod === "CREDIT" ? "due" : "paid"}>
-                  {isDraft
-                    ? t("receipt.stampCurrentTxn")
-                    : activeBill.paymentMethod === "CREDIT"
-                      ? t("receipt.stampDue")
-                      : t("receipt.stampPaid")}
+                <Stamp
+                  kind={
+                    isVoided
+                      ? "due"
+                      : isDraft
+                        ? "neutral"
+                        : activeBill.paymentMethod === "CREDIT"
+                          ? "due"
+                          : "paid"
+                  }
+                >
+                  {isVoided
+                    ? t("receipt.stampVoided")
+                    : isDraft
+                      ? t("receipt.stampCurrentTxn")
+                      : activeBill.paymentMethod === "CREDIT"
+                        ? t("receipt.stampDue")
+                        : t("receipt.stampPaid")}
                 </Stamp>
               </div>
             </div>
+
+            {isVoided && (
+              <div
+                role="status"
+                style={{
+                  border: "var(--border-thin) solid var(--red)",
+                  background: "var(--paper)",
+                  color: "var(--red)",
+                  padding: "var(--space-2) var(--space-3)",
+                  fontSize: "var(--text-xs)",
+                  fontWeight: 700,
+                }}
+              >
+                {t("sales.voidedInfo", {
+                  at: activeBill.voidedAt ?? "",
+                  by: activeBill.voidedBy ?? "owner",
+                  reason: activeBill.voidReason ?? "",
+                })}
+              </div>
+            )}
 
             {/* Bill To & Transaction Summary Grid */}
             <div
@@ -499,13 +537,13 @@ export function ReceiptModal({
                   <span style={{ color: "var(--ink-soft)" }}>{t("receipt.taxAppliedMeta")}</span>
                   <strong>
                     {activeBill.taxAmount > 0
-                      ? t("receipt.vatPercent", { rate: activeBill.taxRate })
-                      : t("receipt.noVat")}
+                      ? t("receipt.vatPercent", { rate: activeBill.taxRate, taxLabel })
+                      : t("receipt.noVat", { taxLabel })}
                   </strong>
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between" }}>
                   <span style={{ color: "var(--ink-soft)" }}>{t("receipt.currencyMeta")}</span>
-                  <strong>{t("receipt.currencyValue")}</strong>
+                  <strong>{t("receipt.currencyValue", { currency, locale: numberLocale })}</strong>
                 </div>
               </div>
             </div>
@@ -565,7 +603,7 @@ export function ReceiptModal({
                       textTransform: "uppercase",
                     }}
                   >
-                    {t("receipt.colUnitRateRs")}
+                    {t("receipt.colUnitRateRs", { currency })}
                   </th>
                   <th
                     style={{
@@ -575,7 +613,7 @@ export function ReceiptModal({
                       textTransform: "uppercase",
                     }}
                   >
-                    {t("receipt.colAmountRs")}
+                    {t("receipt.colAmountRs", { currency })}
                   </th>
                 </tr>
               </thead>
@@ -632,6 +670,7 @@ export function ReceiptModal({
 
             {/* Totals & Notes */}
             <div
+              className="print-avoid-break"
               style={{
                 display: "grid",
                 gridTemplateColumns: "1.3fr 1fr",
@@ -656,6 +695,7 @@ export function ReceiptModal({
                 </div>
                 {showBillPaymentQr && settings.paymentQrDataUrl && (
                   <div
+                    className="print-avoid-break"
                     style={{
                       display: "flex",
                       alignItems: "center",
@@ -681,7 +721,7 @@ export function ReceiptModal({
                       )}
                       {activeBill.paymentMethod === "SPLIT" && (activeBill.qrAmount ?? 0) > 0 && (
                         <div style={{ marginTop: "2px", fontFamily: "var(--font-mono)" }}>
-                          {t("receipt.qrDue", { amount: formatTable(activeBill.qrAmount ?? 0) })}
+                          {t("receipt.qrDue", { amount: formatTable(activeBill.qrAmount ?? 0), currency })}
                         </div>
                       )}
                     </div>
@@ -718,7 +758,7 @@ export function ReceiptModal({
                       <span>{formatTable(taxableAmount)}</span>
                     </div>
                     <div style={{ display: "flex", justifyContent: "space-between" }}>
-                      <span>{t("receipt.vatLabel", { rate: activeBill.taxRate })}</span>
+                      <span>{t("receipt.vatLabel", { rate: activeBill.taxRate, taxLabel })}</span>
                       <span>{formatTable(activeBill.taxAmount)}</span>
                     </div>
                   </>
@@ -735,13 +775,14 @@ export function ReceiptModal({
                   }}
                 >
                   <span>{t("receipt.grandTotal")}</span>
-                  <span>Rs. {formatTable(activeBill.total)}</span>
+                  <span>{currency} {formatTable(activeBill.total)}</span>
                 </div>
               </div>
             </div>
 
             {/* Signatory Lines */}
             <div
+              className="print-avoid-break"
               style={{
                 display: "grid",
                 gridTemplateColumns: "1fr 1fr",
@@ -804,7 +845,7 @@ export function ReceiptModal({
                     marginTop: "2px",
                   }}
                 >
-                  {t("receipt.panVatShort")} {settings.panVatNo}
+                  {t("receipt.panVatShort", { taxIdLabel })} {settings.panVatNo}
                 </div>
               )}
             </div>
@@ -834,14 +875,46 @@ export function ReceiptModal({
                   <strong>{t("receipt.payColon")}</strong> {activeBill.paymentMethod}
                 </div>
               </div>
-              <Stamp kind={isDraft ? "neutral" : activeBill.paymentMethod === "CREDIT" ? "due" : "paid"}>
-                {isDraft
-                  ? t("receipt.stampDraft")
-                  : activeBill.paymentMethod === "CREDIT"
-                    ? t("receipt.stampDue")
-                    : t("receipt.stampPaid")}
+              <Stamp
+                kind={
+                  isVoided
+                    ? "due"
+                    : isDraft
+                      ? "neutral"
+                      : activeBill.paymentMethod === "CREDIT"
+                        ? "due"
+                        : "paid"
+                }
+              >
+                {isVoided
+                  ? t("receipt.stampVoided")
+                  : isDraft
+                    ? t("receipt.stampDraft")
+                    : activeBill.paymentMethod === "CREDIT"
+                      ? t("receipt.stampDue")
+                      : t("receipt.stampPaid")}
               </Stamp>
             </div>
+
+            {isVoided && (
+              <div
+                role="status"
+                style={{
+                  border: "var(--border-thin) solid var(--red)",
+                  background: "var(--paper)",
+                  color: "var(--red)",
+                  padding: "var(--space-2)",
+                  fontSize: "var(--text-xs)",
+                  fontWeight: 700,
+                }}
+              >
+                {t("sales.voidedInfo", {
+                  at: activeBill.voidedAt ?? "",
+                  by: activeBill.voidedBy ?? "owner",
+                  reason: activeBill.voidReason ?? "",
+                })}
+              </div>
+            )}
 
             {/* Items */}
             <table
@@ -881,6 +954,7 @@ export function ReceiptModal({
 
             {/* Totals */}
             <div
+              className="print-avoid-break"
               style={{
                 display: "flex",
                 flexDirection: "column",
@@ -901,7 +975,7 @@ export function ReceiptModal({
               )}
               {activeBill.taxAmount > 0 && (
                 <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span>{t("receipt.vatLabel", { rate: activeBill.taxRate })}</span>
+                  <span>{t("receipt.vatLabel", { rate: activeBill.taxRate, taxLabel })}</span>
                   <span>{formatTable(activeBill.taxAmount)}</span>
                 </div>
               )}
@@ -916,7 +990,7 @@ export function ReceiptModal({
                   fontWeight: 700,
                 }}
               >
-                <span>{t("receipt.totalRs")}</span>
+                <span>{t("receipt.totalRs", { currency })}</span>
                 <span>{formatTable(activeBill.total)}</span>
               </div>
             </div>
@@ -924,6 +998,7 @@ export function ReceiptModal({
             {/* Payment QR on 80mm receipt */}
             {showBillPaymentQr && settings.paymentQrDataUrl && (
               <div
+                className="print-avoid-break"
                 style={{
                   textAlign: "center",
                   paddingTop: "var(--space-2)",

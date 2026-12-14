@@ -1,16 +1,18 @@
 import type { CashShiftDto } from "@shared/ipc/shifts";
 import { nowDbDateTime } from "../../../main/domain/dates";
+import { formatCard } from "../../money";
 import type { MockModule } from "../mockApi";
 import { getMockSessionRole, getMockSessionUsername } from "./auth";
 import { appendAuditLog, getStore, saveStore } from "./store";
 
 function computeTotals(openedAt: string, untilAt: string) {
   const store = getStore();
+  const voidedBillIds = new Set(store.bills.filter((b) => Boolean(b.voidedAt)).map((b) => b.id));
   let cashSales = 0;
   let qrTotal = 0;
   let creditTotal = 0;
   for (const b of store.bills) {
-    if (b.soldAt >= openedAt && b.soldAt <= untilAt) {
+    if (!b.voidedAt && b.soldAt >= openedAt && b.soldAt <= untilAt) {
       if (b.paymentMethod === "CASH") cashSales += b.total;
       else if (b.paymentMethod === "QR") qrTotal += b.total;
       else if (b.paymentMethod === "CREDIT") creditTotal += b.total;
@@ -22,7 +24,13 @@ function computeTotals(openedAt: string, untilAt: string) {
     }
   }
   const cashRefunds = store.saleReturns
-    .filter((r) => r.refundMethod === "CASH" && r.returnedAt >= openedAt && r.returnedAt <= untilAt)
+    .filter(
+      (r) =>
+        !voidedBillIds.has(r.billId) &&
+        r.refundMethod === "CASH" &&
+        r.returnedAt >= openedAt &&
+        r.returnedAt <= untilAt,
+    )
     .reduce((sum, r) => sum + r.totalRefund, 0);
   return { cashSales, qrTotal, creditTotal, cashRefunds };
 }
@@ -81,7 +89,7 @@ const shiftsMock: MockModule = {
       action: "SHIFT_OPENED",
       entityType: "shift",
       entityId: created.id,
-      summary: `Opened cash shift #${created.id} with Rs. ${(created.openingCash / 100).toFixed(2)}`,
+      summary: `Opened cash shift #${created.id} with ${formatCard(created.openingCash)}`,
     });
     saveStore();
     return refreshOpenShift(created);

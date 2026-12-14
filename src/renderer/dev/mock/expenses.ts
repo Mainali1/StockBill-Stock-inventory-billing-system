@@ -1,5 +1,6 @@
 import type { ExpenseDto, ExpenseInput } from "@shared/ipc/expenses";
 import { isValidDate, nowDbDateTime } from "../../../main/domain/dates";
+import { formatCard } from "../../money";
 import type { MockModule } from "../mockApi";
 import { getMockSessionRole, getMockSessionUsername, requireOwnerRole } from "./auth";
 import { appendAuditLog, getStore, saveStore } from "./store";
@@ -80,7 +81,7 @@ const expensesMock: MockModule = {
       action: "EXPENSE_CREATED",
       entityType: "expense",
       entityId: created.id,
-      summary: `${category}: ${description} (Rs. ${(created.amount / 100).toFixed(2)})`,
+      summary: `${category}: ${description} (${formatCard(created.amount)})`,
     });
     saveStore();
     return created;

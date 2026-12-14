@@ -60,34 +60,77 @@ export function paisaToRupeesString(p: number): string {
   return `${sign}${rupees}.${paisa.toString().padStart(2, "0")}`;
 }
 
+export type NumberLocale = "en-IN" | "en-US";
+
+export interface MoneyFormatConfig {
+  currencySymbol: string;
+  numberLocale: NumberLocale;
+  taxLabel: string;
+  taxIdLabel: string;
+}
+
+const DEFAULT_MONEY_CONFIG: MoneyFormatConfig = {
+  currencySymbol: "Rs.",
+  numberLocale: "en-IN",
+  taxLabel: "VAT",
+  taxIdLabel: "PAN / VAT No.",
+};
+
+let activeConfig: MoneyFormatConfig = { ...DEFAULT_MONEY_CONFIG };
+
+export function setMoneyFormatConfig(partial: Partial<MoneyFormatConfig>): void {
+  const nextSymbol = partial.currencySymbol?.trim();
+  const nextLocale = partial.numberLocale === "en-US" || partial.numberLocale === "en-IN"
+    ? partial.numberLocale
+    : undefined;
+  const nextTaxLabel = partial.taxLabel?.trim();
+  const nextTaxIdLabel = partial.taxIdLabel?.trim();
+  activeConfig = {
+    currencySymbol: nextSymbol || activeConfig.currencySymbol,
+    numberLocale: nextLocale ?? activeConfig.numberLocale,
+    taxLabel: nextTaxLabel || activeConfig.taxLabel,
+    taxIdLabel: nextTaxIdLabel || activeConfig.taxIdLabel,
+  };
+}
+
+export function resetMoneyFormatConfig(): void {
+  activeConfig = { ...DEFAULT_MONEY_CONFIG };
+}
+
+export function getMoneyFormatConfig(): MoneyFormatConfig {
+  return { ...activeConfig };
+}
+
+export function getCurrencySymbol(): string {
+  return activeConfig.currencySymbol;
+}
+
 /**
- * Returns "Rs. 48,250" for whole rupees and "Rs. 48,250.50" when there are paisa.
- * Indian grouping through Intl.NumberFormat('en-IN').
+ * Returns e.g. "Rs. 48,250" or "₹ 48,250" for whole currency and decimals when there are paisa/cents.
  */
 export function formatCard(p: number): string {
   const abs = Math.abs(Math.round(p));
   const hasPaisa = abs % 100 !== 0;
   const rupeesValue = abs / 100;
 
-  const formatter = new Intl.NumberFormat("en-IN", {
+  const formatter = new Intl.NumberFormat(activeConfig.numberLocale, {
     minimumFractionDigits: hasPaisa ? 2 : 0,
     maximumFractionDigits: hasPaisa ? 2 : 0,
   });
 
   const formatted = formatter.format(rupeesValue);
   const sign = p < 0 ? "-" : "";
-  return `${sign}Rs. ${formatted}`;
+  return `${sign}${activeConfig.currencySymbol} ${formatted}`;
 }
 
 /**
- * Returns "3,220.50", always two decimals, no prefix.
- * Indian grouping through Intl.NumberFormat('en-IN').
+ * Returns e.g. "3,220.50", always two decimals, no prefix, using configured locale grouping.
  */
 export function formatTable(p: number): string {
   const abs = Math.abs(Math.round(p));
   const rupeesValue = abs / 100;
 
-  const formatter = new Intl.NumberFormat("en-IN", {
+  const formatter = new Intl.NumberFormat(activeConfig.numberLocale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });

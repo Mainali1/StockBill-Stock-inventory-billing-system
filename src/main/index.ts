@@ -79,10 +79,25 @@ function createWindow(initialMode: WindowMode = "windowed"): BrowserWindow {
   return window;
 }
 
-app.whenReady().then(() => {
-  const databasePath =
-    process.env.STOCKBILL_DB ?? join(app.getPath("userData"), "stockbill.db");
-  const db = openDatabase(databasePath);
+const hasSingleInstanceLock =
+  !app.isPackaged || Boolean(process.env.STOCKBILL_DB) || app.requestSingleInstanceLock();
+
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    const existing = BrowserWindow.getAllWindows()[0];
+    if (existing) {
+      if (existing.isMinimized()) existing.restore();
+      existing.focus();
+    }
+  });
+
+  app.whenReady()
+    .then(() => {
+      const databasePath =
+        process.env.STOCKBILL_DB ?? join(app.getPath("userData"), "stockbill.db");
+      const db = openDatabase(databasePath);
   activeDb = db;
   registerAllHandlers(db);
   void syncManager.start(db, {
@@ -100,12 +115,17 @@ app.whenReady().then(() => {
   const initialWindowMode = getSavedWindowMode(db);
   createWindow(initialWindowMode);
 
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow(getSavedWindowMode(getDatabase() ?? db));
-    }
-  });
-});
+      app.on("activate", () => {
+        if (BrowserWindow.getAllWindows().length === 0) {
+          createWindow(getSavedWindowMode(getDatabase() ?? db));
+        }
+      });
+    })
+    .catch((err) => {
+      console.error("StockBill failed during startup:", err);
+      app.quit();
+    });
+}
 
 function cleanupShutdownHandles(db: BetterSqlite3.Database): void {
   void syncManager.stop();

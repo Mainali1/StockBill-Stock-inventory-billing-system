@@ -9,7 +9,7 @@ import type {
   StockReportDto,
 } from "@shared/ipc/reports";
 import type { ExpenseDto } from "@shared/ipc/expenses";
-import { formatCard, formatTable, rupeesToPaisa } from "../../main/domain/money";
+import { formatCard, formatTable, rupeesToPaisa } from "../money";
 import { formatLong, formatShort, todayDb } from "../../main/domain/dates";
 import { resolveRange, type RangePreset } from "../../main/domain/reports";
 import { ApiCallError, call } from "../api";
@@ -56,7 +56,9 @@ export function ReportsPage(): React.JSX.Element {
   const [expDescription, setExpDescription] = useState<string>("");
   const [expAmountRupees, setExpAmountRupees] = useState<string>("");
   const [savingExpense, setSavingExpense] = useState<boolean>(false);
-  const [shopName, setShopName] = useState<string>("Demo Mart");
+  const [deletingExpenseId, setDeletingExpenseId] = useState<number | null>(null);
+  const [exportingCsv, setExportingCsv] = useState<boolean>(false);
+  const [shopName, setShopName] = useState<string>("");
 
   const toast = useToast();
   const { error: toastError } = toast;
@@ -182,12 +184,16 @@ export function ReportsPage(): React.JSX.Element {
   };
 
   const handleDeleteExpense = async (id: number) => {
+    if (deletingExpenseId !== null) return;
+    setDeletingExpenseId(id);
     try {
       await call("expenses:delete", { id });
       toast.success("Expense deleted.");
       await loadExpenses(from, to);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to delete expense.");
+    } finally {
+      setDeletingExpenseId(null);
     }
   };
 
@@ -201,7 +207,9 @@ export function ReportsPage(): React.JSX.Element {
   };
 
   const handleExportCsv = async () => {
+    if (exportingCsv) return;
     const exportTab: ReportTab = tab === "expenses" ? "profit" : tab;
+    setExportingCsv(true);
     try {
       const res = await call("reports:exportCsv", { tab: exportTab, from, to });
       if (res.saved) {
@@ -221,6 +229,8 @@ export function ReportsPage(): React.JSX.Element {
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Failed to export CSV.";
       toast.error(message);
+    } finally {
+      setExportingCsv(false);
     }
   };
 
@@ -264,7 +274,7 @@ export function ReportsPage(): React.JSX.Element {
             }
             right={
               <div style={{ display: "flex", gap: "var(--space-2)" }}>
-                <Button variant="secondary" onClick={handleExportCsv}>
+                <Button variant="secondary" disabled={exportingCsv} onClick={handleExportCsv}>
                   {t("rep.exportCsv")}
                 </Button>
                 <Button variant="primary" onClick={handlePrint}>
@@ -439,17 +449,17 @@ export function ReportsPage(): React.JSX.Element {
           <EmptyState title={t("rep.couldNotLoad")} hint={error} />
         ) : tab === "expenses" && isOwner ? (
           <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-5)" }}>
-            <div style={{ display: "flex", gap: "var(--space-4)" }}>
-              <div style={{ flex: 1 }}>
+            <div style={{ display: "flex", gap: "var(--space-4)", flexWrap: "wrap" }}>
+              <div style={{ flex: "1 1 220px" }}>
                 <StatCard label={t("rep.operatingExpenses")} value={formatCard(expensesTotal)} tone={expensesTotal > 0 ? "bad" : "default"} />
               </div>
-              <div style={{ flex: 1 }}>
+              <div style={{ flex: "1 1 220px" }}>
                 <StatCard label={t("rep.expenseEntries")} value={expensesList.length.toString()} />
               </div>
             </div>
 
             <div style={{ display: "flex", gap: "var(--space-6)", alignItems: "flex-start", flexWrap: "wrap" }}>
-              <div style={{ flex: "1 1 320px" }}>
+              <div style={{ flex: "1 1 320px", minWidth: 0 }}>
                 <Panel title={t("rep.recordExpense")}>
                   <form onSubmit={handleSaveExpense} style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
                     <Field label={t("common.date")}>
@@ -484,7 +494,7 @@ export function ReportsPage(): React.JSX.Element {
                 </Panel>
               </div>
 
-              <div style={{ flex: "2 1 460px" }}>
+              <div style={{ flex: "2 1 420px", minWidth: 0 }}>
                 <DataTable
                   columns={[
                     { header: t("rep.colDate"), mono: true, render: (e) => e.expenseDate },
@@ -497,6 +507,7 @@ export function ReportsPage(): React.JSX.Element {
                       render: (e) => (
                         <Button
                           variant="secondary"
+                          disabled={deletingExpenseId === e.id}
                           onClick={() => void handleDeleteExpense(e.id)}
                           style={{ minHeight: "32px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)", color: "var(--red)" }}
                         >

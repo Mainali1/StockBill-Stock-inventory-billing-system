@@ -1,5 +1,7 @@
 import type { UserRole } from "./auth";
 
+export type NumberLocale = "en-IN" | "en-US";
+
 export interface ShopSettingsDto {
   shopName: string;
   address: string;
@@ -9,6 +11,10 @@ export interface ShopSettingsDto {
   receiptFooter: string;
   paymentQrLabel?: string;
   paymentQrDataUrl?: string | null;
+  currencySymbol?: string;
+  numberLocale?: NumberLocale;
+  taxLabel?: string;
+  taxIdLabel?: string;
 }
 
 export interface StaffUserDto {

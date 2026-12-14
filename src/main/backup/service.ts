@@ -159,7 +159,30 @@ export async function runDatabaseBackup(
 
   try {
     mkdirSync(directory, { recursive: true });
+    try {
+      db.pragma("wal_checkpoint(TRUNCATE)");
+    } catch {
+      // Ignore if WAL is not enabled or mock DB does not implement pragma
+    }
     await db.backup(destination);
+
+    const isRealDb = typeof db.name === "string" && db.name.length > 0 && db.name !== ":memory:";
+    if (isRealDb) {
+      let verifyProbe: BetterSqlite3.Database | null = null;
+      try {
+        verifyProbe = new Database(destination, { readonly: true });
+        const check = verifyProbe.pragma("integrity_check", { simple: true }) as string;
+        if (check !== "ok") {
+          throw new DomainError("RULE", "Created backup failed SQLite integrity verification.");
+        }
+      } finally {
+        try {
+          verifyProbe?.close();
+        } catch {
+          // Ignore probe close error
+        }
+      }
+    }
 
     // Prune older automated backups beyond retentionCount
     const existing = readdirSync(directory);
@@ -178,6 +201,13 @@ export async function runDatabaseBackup(
     setSetting(db, KEY_LAST_STATUS, "OK");
     setSetting(db, KEY_LAST_ERROR, "");
   } catch (err) {
+    if (existsSync(destination)) {
+      try {
+        unlinkSync(destination);
+      } catch {
+        // Best-effort cleanup of failed backup file
+      }
+    }
     const message = err instanceof Error ? err.message : "Database backup failed.";
     setSetting(db, KEY_LAST_STATUS, "ERROR");
     setSetting(db, KEY_LAST_ERROR, message);
@@ -233,6 +263,19 @@ export function startDailyBackupScheduler(
     clearTimeout(initialTimer);
     clearInterval(interval);
   };
+}
+
+function cleanupWalSidecars(dbPath: string): void {
+  for (const suffix of ["-wal", "-shm"]) {
+    const sidecar = `${dbPath}${suffix}`;
+    if (existsSync(sidecar)) {
+      try {
+        unlinkSync(sidecar);
+      } catch {
+        // Ignore stale WAL sidecar cleanup error
+      }
+    }
+  }
 }
 
 export async function restoreDatabaseBackup(
@@ -312,23 +355,45 @@ export async function restoreDatabaseBackup(
   }
   db.close();
 
-  copyFileSync(sourcePath, dbPath);
-  for (const suffix of ["-wal", "-shm"]) {
-    const sidecar = `${dbPath}${suffix}`;
-    if (existsSync(sidecar)) {
-      try {
-        unlinkSync(sidecar);
-      } catch {
-        // Ignore stale WAL sidecar cleanup error
-      }
-    }
+  const rollbackPath = `${dbPath}.rollback.tmp`;
+  let hasRollback = false;
+  try {
+    copyFileSync(dbPath, rollbackPath);
+    hasRollback = true;
+  } catch {
+    hasRollback = false;
   }
 
-  const reopened = openDatabase(dbPath);
-  options.onRestoredDb?.(reopened);
+  try {
+    copyFileSync(sourcePath, dbPath);
+    cleanupWalSidecars(dbPath);
+    const reopened = openDatabase(dbPath);
+    if (hasRollback && existsSync(rollbackPath)) {
+      try {
+        unlinkSync(rollbackPath);
+      } catch {
+        // Best-effort rollback cleanup
+      }
+    }
+    options.onRestoredDb?.(reopened);
 
-  return {
-    state: getAutoBackupState(reopened, directory),
-    activeDb: reopened,
-  };
+    return {
+      state: getAutoBackupState(reopened, directory),
+      activeDb: reopened,
+    };
+  } catch (err) {
+    if (hasRollback && existsSync(rollbackPath)) {
+      try {
+        copyFileSync(rollbackPath, dbPath);
+        cleanupWalSidecars(dbPath);
+        const recovered = openDatabase(dbPath);
+        options.onRestoredDb?.(recovered);
+        unlinkSync(rollbackPath);
+      } catch {
+        // Emergency recovery failed; surface clean restore error
+      }
+    }
+    if (err instanceof DomainError) throw err;
+    throw new DomainError("RULE", "Could not open restored database; previous database kept.");
+  }
 }

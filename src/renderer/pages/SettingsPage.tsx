@@ -5,6 +5,7 @@ import type {
   AuditLogDto,
   AutoBackupSchedule,
   AutoBackupStateDto,
+  NumberLocale,
   ShopSettingsDto,
   StaffUserDto,
   WindowMode,
@@ -26,6 +27,7 @@ import { Panel } from "../components/Panel";
 import { Stamp } from "../components/Stamp";
 import { useToast } from "../components/Toast";
 import { useTranslation } from "../i18n";
+import { setMoneyFormatConfig } from "../money";
 import { useSyncRefresh } from "../sync/events";
 
 export function SettingsPage(): React.JSX.Element {
@@ -44,6 +46,10 @@ export function SettingsPage(): React.JSX.Element {
     receiptFooter: "",
     paymentQrLabel: "",
     paymentQrDataUrl: null,
+    currencySymbol: "Rs.",
+    numberLocale: "en-IN",
+    taxLabel: "VAT",
+    taxIdLabel: "PAN / VAT No.",
   });
   const [savingSettings, setSavingSettings] = useState(false);
 
@@ -52,11 +58,16 @@ export function SettingsPage(): React.JSX.Element {
   const [newPassword, setNewPassword] = useState("");
   const [newRole, setNewRole] = useState<UserRole>("cashier");
   const [staffError, setStaffError] = useState<string | null>(null);
+  const [creatingStaff, setCreatingStaff] = useState(false);
+  const [busyStaffId, setBusyStaffId] = useState<number | null>(null);
   const [resetPasswordUserId, setResetPasswordUserId] = useState<number | null>(null);
   const [resetPasswordValue, setResetPasswordValue] = useState("");
   const [savingPasswordReset, setSavingPasswordReset] = useState(false);
 
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [exportingBackup, setExportingBackup] = useState(false);
+  const [restoringJson, setRestoringJson] = useState(false);
+  const [resettingDemo, setResettingDemo] = useState(false);
 
   const [autoBackup, setAutoBackup] = useState<AutoBackupStateDto>({
     config: {
@@ -95,7 +106,7 @@ export function SettingsPage(): React.JSX.Element {
     lastCheckedAt: null,
     canAutoInstall: false,
     config: {
-      autoCheckOnLaunch: true,
+      autoCheckOnLaunch: false,
       repoOwner: "Mainali1",
       repoName: "StockBill-Stock-inventory-billing-system",
     },
@@ -165,7 +176,21 @@ export function SettingsPage(): React.JSX.Element {
         ]);
       if (status?.role) setRole(status.role);
       if (status?.username) setCurrentUsername(status.username);
-      setSettings(s);
+      setSettings((prev) => ({
+        ...prev,
+        ...s,
+        currencySymbol: s.currencySymbol ?? prev.currencySymbol ?? "Rs.",
+        numberLocale: s.numberLocale ?? prev.numberLocale ?? "en-IN",
+        taxLabel: s.taxLabel ?? prev.taxLabel ?? "VAT",
+        taxIdLabel: s.taxIdLabel ?? prev.taxIdLabel ?? "PAN / VAT No.",
+      }));
+      setMoneyFormatConfig({
+        currencySymbol: s.currencySymbol,
+        numberLocale: s.numberLocale,
+        taxLabel: s.taxLabel,
+        taxIdLabel: s.taxIdLabel,
+      });
+      window.dispatchEvent(new CustomEvent("stockbill:settings-updated"));
       setStaff(users);
       if (backupState) {
         setAutoBackup(backupState);
@@ -237,10 +262,25 @@ export function SettingsPage(): React.JSX.Element {
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingSettings) return;
     setSavingSettings(true);
     try {
       const saved = await call("settings:save", settings);
-      setSettings(saved);
+      setSettings((prev) => ({
+        ...prev,
+        ...saved,
+        currencySymbol: saved.currencySymbol ?? prev.currencySymbol ?? "Rs.",
+        numberLocale: saved.numberLocale ?? prev.numberLocale ?? "en-IN",
+        taxLabel: saved.taxLabel ?? prev.taxLabel ?? "VAT",
+        taxIdLabel: saved.taxIdLabel ?? prev.taxIdLabel ?? "PAN / VAT No.",
+      }));
+      setMoneyFormatConfig({
+        currencySymbol: saved.currencySymbol ?? settings.currencySymbol,
+        numberLocale: saved.numberLocale ?? settings.numberLocale,
+        taxLabel: saved.taxLabel ?? settings.taxLabel,
+        taxIdLabel: saved.taxIdLabel ?? settings.taxIdLabel,
+      });
+      window.dispatchEvent(new CustomEvent("stockbill:settings-updated"));
       window.dispatchEvent(
         new CustomEvent("stockbill:sync-event", {
           detail: { revision: Date.now(), domains: ["settings"], channel: "settings:save" },
@@ -306,7 +346,9 @@ export function SettingsPage(): React.JSX.Element {
 
   const handleCreateStaff = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creatingStaff) return;
     setStaffError(null);
+    setCreatingStaff(true);
     try {
       const created = await call("staff:create", {
         username: newUsername,
@@ -319,20 +361,28 @@ export function SettingsPage(): React.JSX.Element {
       success(`Account ${created.username} created.`);
     } catch (err) {
       setStaffError(err instanceof Error ? err.message : "Failed to create account.");
+    } finally {
+      setCreatingStaff(false);
     }
   };
 
   const handleToggleStaff = async (id: number) => {
+    if (busyStaffId !== null) return;
+    setBusyStaffId(id);
     try {
       const updated = await call("staff:toggleActive", { id });
       setStaff((prev) => prev.map((u) => (u.id === id ? updated : u)));
       success(`Updated ${updated.username}.`);
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Could not update account.");
+    } finally {
+      setBusyStaffId(null);
     }
   };
 
   const handleChangeStaffRole = async (id: number, nextRole: UserRole) => {
+    if (busyStaffId !== null) return;
+    setBusyStaffId(id);
     try {
       const updated = await call("staff:updateRole", { id, role: nextRole });
       setStaff((prev) => prev.map((u) => (u.id === id ? updated : u)));
@@ -341,12 +391,14 @@ export function SettingsPage(): React.JSX.Element {
       );
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Could not change role.");
+    } finally {
+      setBusyStaffId(null);
     }
   };
 
   const handleResetStaffPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (resetPasswordUserId === null) return;
+    if (resetPasswordUserId === null || savingPasswordReset) return;
     if (resetPasswordValue.length < 8) {
       toastError("Password must be at least 8 characters.");
       return;
@@ -368,6 +420,8 @@ export function SettingsPage(): React.JSX.Element {
   };
 
   const handleDownloadBackup = async () => {
+    if (exportingBackup) return;
+    setExportingBackup(true);
     try {
       const res = await call("backup:export", undefined);
       const blob = new Blob([res.content], { type: "application/json;charset=utf-8" });
@@ -382,25 +436,40 @@ export function SettingsPage(): React.JSX.Element {
       success(`Downloaded ${res.filename}`);
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Backup export failed.");
+    } finally {
+      setExportingBackup(false);
     }
   };
 
   const handleImportBackup = (file: File) => {
+    if (restoringJson) return;
+    setRestoringJson(true);
     const reader = new FileReader();
     reader.onload = async () => {
-      if (typeof reader.result !== "string") return;
+      if (typeof reader.result !== "string") {
+        setRestoringJson(false);
+        return;
+      }
       try {
         await call("backup:import", { content: reader.result });
         success("Backup restored successfully.");
         await loadAll();
       } catch (err) {
         toastError(err instanceof Error ? err.message : "Failed to restore backup.");
+      } finally {
+        setRestoringJson(false);
       }
+    };
+    reader.onerror = () => {
+      setRestoringJson(false);
+      toastError("Failed to read backup file.");
     };
     reader.readAsText(file);
   };
 
   const handleResetDemo = async () => {
+    if (resettingDemo) return;
+    setResettingDemo(true);
     try {
       await call("backup:resetDemo", undefined);
       setResetConfirmOpen(false);
@@ -408,6 +477,8 @@ export function SettingsPage(): React.JSX.Element {
       await loadAll();
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Failed to reset demo data.");
+    } finally {
+      setResettingDemo(false);
     }
   };
 
@@ -1179,7 +1250,7 @@ export function SettingsPage(): React.JSX.Element {
                       onChange={(e) => setSettings((s) => ({ ...s, phone: e.target.value }))}
                     />
                   </Field>
-                  <Field label="PAN / VAT No.">
+                  <Field label={settings.taxIdLabel || "GSTIN / Tax ID"}>
                     <TextInput
                       mono
                       value={settings.panVatNo}
@@ -1187,7 +1258,130 @@ export function SettingsPage(): React.JSX.Element {
                     />
                   </Field>
                 </div>
-                <Field label={t("set.defaultVat")}>
+
+                {/* Regional Currency, Grouping & Tax Preset */}
+                <div
+                  style={{
+                    border: "var(--border-thin) solid var(--rule)",
+                    background: "var(--paper)",
+                    padding: "var(--space-3)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "var(--space-3)",
+                  }}
+                >
+                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                    <span
+                      style={{
+                        fontSize: "var(--text-xs)",
+                        textTransform: "uppercase",
+                        letterSpacing: "0.06em",
+                        fontWeight: 600,
+                        color: "var(--ink-soft)",
+                      }}
+                    >
+                      {t("set.presetLabel")}
+                    </span>
+                    <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        style={{ minHeight: "32px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
+                        onClick={() =>
+                          setSettings((s) => ({
+                            ...s,
+                            currencySymbol: "₹",
+                            numberLocale: "en-IN",
+                            taxLabel: "GST",
+                            taxIdLabel: "GSTIN",
+                            defaultTaxRate: 18,
+                          }))
+                        }
+                      >
+                        {t("set.presetIndiaGst")}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        style={{ minHeight: "32px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
+                        onClick={() =>
+                          setSettings((s) => ({
+                            ...s,
+                            currencySymbol: "Rs.",
+                            numberLocale: "en-IN",
+                            taxLabel: "VAT",
+                            taxIdLabel: "PAN / VAT No.",
+                            defaultTaxRate: 13,
+                          }))
+                        }
+                      >
+                        {t("set.presetNepalVat")}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        style={{ minHeight: "32px", padding: "0 var(--space-2)", fontSize: "var(--text-xs)" }}
+                        onClick={() =>
+                          setSettings((s) => ({
+                            ...s,
+                            currencySymbol: "$",
+                            numberLocale: "en-US",
+                            taxLabel: "Tax",
+                            taxIdLabel: "Tax ID",
+                            defaultTaxRate: 10,
+                          }))
+                        }
+                      >
+                        {t("set.presetGlobalUsd")}
+                      </Button>
+                    </div>
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "var(--space-3)" }}>
+                    <Field label={t("set.currencySymbol")}>
+                      <TextInput
+                        mono
+                        value={settings.currencySymbol ?? "₹"}
+                        onChange={(e) =>
+                          setSettings((s) => ({ ...s, currencySymbol: e.target.value }))
+                        }
+                        maxLength={10}
+                        required
+                      />
+                    </Field>
+                    <Field label={t("set.numberLocale")}>
+                      <Select
+                        value={settings.numberLocale ?? "en-IN"}
+                        onChange={(e) =>
+                          setSettings((s) => ({
+                            ...s,
+                            numberLocale: (e.target.value === "en-US" ? "en-US" : "en-IN") as NumberLocale,
+                          }))
+                        }
+                      >
+                        <option value="en-IN">{t("set.numberLocaleIn")}</option>
+                        <option value="en-US">{t("set.numberLocaleUs")}</option>
+                      </Select>
+                    </Field>
+                    <Field label={t("set.taxLabel")}>
+                      <TextInput
+                        value={settings.taxLabel ?? "GST"}
+                        onChange={(e) => setSettings((s) => ({ ...s, taxLabel: e.target.value }))}
+                        maxLength={20}
+                        required
+                      />
+                    </Field>
+                    <Field label={t("set.taxIdLabel")}>
+                      <TextInput
+                        value={settings.taxIdLabel ?? "GSTIN"}
+                        onChange={(e) => setSettings((s) => ({ ...s, taxIdLabel: e.target.value }))}
+                        maxLength={30}
+                        required
+                      />
+                    </Field>
+                  </div>
+                </div>
+
+                <Field label={t("set.defaultVat", { taxLabel: settings.taxLabel || "GST" })}>
                   <TextInput
                     mono
                     type="number"
@@ -1375,6 +1569,7 @@ export function SettingsPage(): React.JSX.Element {
                               <Select
                                 aria-label={`Role for ${u.username}`}
                                 value={u.role}
+                                disabled={busyStaffId === u.id}
                                 onChange={(e) =>
                                   void handleChangeStaffRole(u.id, e.target.value as UserRole)
                                 }
@@ -1386,6 +1581,7 @@ export function SettingsPage(): React.JSX.Element {
                               <Button
                                 type="button"
                                 variant="secondary"
+                                disabled={busyStaffId === u.id}
                                 onClick={() => {
                                   setResetPasswordUserId(isResetting ? null : u.id);
                                   setResetPasswordValue("");
@@ -1397,6 +1593,7 @@ export function SettingsPage(): React.JSX.Element {
                               <Button
                                 type="button"
                                 variant="secondary"
+                                disabled={busyStaffId === u.id}
                                 onClick={() => void handleToggleStaff(u.id)}
                                 style={{ minHeight: "32px", padding: "0 10px", fontSize: "var(--text-xs)" }}
                               >
@@ -1494,8 +1691,8 @@ export function SettingsPage(): React.JSX.Element {
                       </Select>
                     </div>
                     <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                      <Button type="submit" variant="secondary">
-                        {t("set.createAccount")}
+                      <Button type="submit" variant="secondary" disabled={creatingStaff}>
+                        {creatingStaff ? t("set.saving") : t("set.createAccount")}
                       </Button>
                     </div>
                   </form>
@@ -1509,7 +1706,12 @@ export function SettingsPage(): React.JSX.Element {
                   </div>
 
                   <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap", alignItems: "center" }}>
-                    <Button type="button" variant="primary" onClick={() => void handleDownloadBackup()}>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      disabled={exportingBackup || restoringJson}
+                      onClick={() => void handleDownloadBackup()}
+                    >
                       {t("set.downloadBackup")}
                     </Button>
                     <label
@@ -1520,7 +1722,8 @@ export function SettingsPage(): React.JSX.Element {
                         padding: "0 var(--space-4)",
                         border: "var(--border-thin) solid var(--ink)",
                         background: "transparent",
-                        cursor: "pointer",
+                        cursor: restoringJson ? "not-allowed" : "pointer",
+                        opacity: restoringJson ? 0.6 : 1,
                         fontSize: "var(--text-sm)",
                         fontWeight: 500,
                       }}
@@ -1529,6 +1732,7 @@ export function SettingsPage(): React.JSX.Element {
                       <input
                         type="file"
                         accept=".json,application/json"
+                        disabled={restoringJson}
                         style={{ display: "none" }}
                         onChange={(e) => {
                           const file = e.target.files?.[0];
@@ -1540,6 +1744,7 @@ export function SettingsPage(): React.JSX.Element {
                     <Button
                       type="button"
                       variant="danger"
+                      disabled={resettingDemo || restoringJson}
                       onClick={() => setResetConfirmOpen(true)}
                     >
                       {t("set.resetDemo")}
@@ -2248,6 +2453,7 @@ export function SettingsPage(): React.JSX.Element {
           title={t("set.restoreTitle")}
           message={t("set.restoreMsg", { file: restoringBackupFile ?? "" })}
           confirmLabel={restoringInFlight ? t("set.restoring") : t("set.restoreBtn")}
+          busy={restoringInFlight}
           destructive
           onConfirm={() => void handleConfirmRestoreAutoBackup()}
           onCancel={() => {
@@ -2259,10 +2465,13 @@ export function SettingsPage(): React.JSX.Element {
           open={resetConfirmOpen}
           title={t("set.resetDemoTitle")}
           message={t("set.resetDemoMsg")}
-          confirmLabel={t("set.resetDemoConfirm")}
+          confirmLabel={resettingDemo ? t("set.saving") : t("set.resetDemoConfirm")}
+          busy={resettingDemo}
           destructive
-          onConfirm={handleResetDemo}
-          onCancel={() => setResetConfirmOpen(false)}
+          onConfirm={() => void handleResetDemo()}
+          onCancel={() => {
+            if (!resettingDemo) setResetConfirmOpen(false);
+          }}
         />
       </PageFrame>
     </>

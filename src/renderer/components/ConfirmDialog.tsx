@@ -7,6 +7,7 @@ export interface ConfirmDialogProps {
   message: string;
   confirmLabel: string;
   destructive?: boolean;
+  busy?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -17,6 +18,7 @@ export function ConfirmDialog({
   message,
   confirmLabel,
   destructive,
+  busy = false,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps): React.JSX.Element | null {
@@ -57,13 +59,13 @@ export function ConfirmDialog({
 
     const handleCancel = (e: Event) => {
       e.preventDefault();
-      onCancel();
+      if (!busy) onCancel();
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        onCancel();
+        if (!busy) onCancel();
       }
     };
 
@@ -73,7 +75,7 @@ export function ConfirmDialog({
       dialog.removeEventListener("cancel", handleCancel);
       dialog.removeEventListener("keydown", handleKeyDown);
     };
-  }, [onCancel]);
+  }, [busy, onCancel]);
 
   if (!open) return null;
 
@@ -100,13 +102,14 @@ export function ConfirmDialog({
         {message}
       </p>
       <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-3)" }}>
-        <Button variant="secondary" onClick={onCancel}>
+        <Button variant="secondary" disabled={busy} onClick={onCancel}>
           Cancel
         </Button>
         <Button
           variant={destructive ? "danger" : "primary"}
+          disabled={busy}
           onClick={() => {
-            onConfirm();
+            if (!busy) onConfirm();
           }}
         >
           {confirmLabel}

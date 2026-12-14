@@ -110,7 +110,7 @@ CREATE TABLE sale_bills (
   tax_rate REAL NOT NULL DEFAULT 0 CHECK (tax_rate >= 0),
   tax_amount INTEGER NOT NULL DEFAULT 0 CHECK (tax_amount >= 0),
   total INTEGER NOT NULL CHECK (total >= 0)
-);
+, voided_at TEXT, voided_by TEXT, void_reason TEXT);
 
 CREATE TABLE sale_return_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -175,6 +175,13 @@ CREATE TABLE supplier_invoices (
   CHECK (paid_amount <= total)
 );
 
+CREATE TABLE supplier_payment_allocations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  payment_id INTEGER NOT NULL REFERENCES supplier_payments(id) ON DELETE CASCADE,
+  invoice_id INTEGER NOT NULL REFERENCES supplier_invoices(id) ON DELETE CASCADE,
+  amount INTEGER NOT NULL CHECK (amount > 0)
+);
+
 CREATE TABLE supplier_payments (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   supplier_id INTEGER NOT NULL REFERENCES suppliers(id),
@@ -230,6 +237,10 @@ CREATE INDEX idx_sales_product ON sales(product_id);
 CREATE INDEX idx_sales_sold_at ON sales(sold_at);
 
 CREATE INDEX idx_stock_adjustments_product ON stock_adjustments(product_id);
+
+CREATE INDEX idx_supplier_payment_alloc_invoice ON supplier_payment_allocations(invoice_id);
+
+CREATE INDEX idx_supplier_payment_alloc_payment ON supplier_payment_allocations(payment_id);
 
 CREATE INDEX idx_supplier_products_product
   ON supplier_products(product_id);

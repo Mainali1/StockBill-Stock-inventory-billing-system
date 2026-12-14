@@ -38,13 +38,17 @@ describe("REL-6: release configuration", () => {
     }
   });
 
-  it("REL-6: electron-builder.yml exists and unpacks native modules", () => {
+  it("REL-6: electron-builder.yml exists, unpacks native modules, and uses non-admin per-user NSIS config", () => {
     const ebPath = path.resolve(__dirname, "../electron-builder.yml");
     expect(fs.existsSync(ebPath)).toBe(true);
 
     const content = fs.readFileSync(ebPath, "utf-8");
     expect(content).toContain("asarUnpack:");
     expect(content).toMatch(/asarUnpack:\s*\n\s*-\s*["']?\*\*\/\*\.node["']?/);
+    expect(content).toMatch(/nsis:[\s\S]*?oneClick:\s*true/);
+    expect(content).toMatch(/nsis:[\s\S]*?perMachine:\s*false/);
+    expect(content).toMatch(/nsis:[\s\S]*?allowElevation:\s*false/);
+    expect(content).toMatch(/nsis:[\s\S]*?packElevateHelper:\s*false/);
   });
 });
 

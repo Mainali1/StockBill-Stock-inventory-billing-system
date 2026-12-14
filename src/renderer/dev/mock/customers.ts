@@ -10,7 +10,7 @@ import { getCustomerDue, getStore, saveStore, type StoreCustomer } from "./store
 function lastPurchaseDate(customerId: number): string | null {
   const store = getStore();
   const bills = store.bills
-    .filter((b) => b.customerId === customerId)
+    .filter((b) => b.customerId === customerId && !b.voidedAt)
     .sort((a, b) => b.soldAt.localeCompare(a.soldAt));
   return bills[0] ? bills[0].soldAt.slice(0, 10) : null;
 }
@@ -153,12 +153,14 @@ const customersMock: MockModule = {
     if (!c) throw { code: "NOT_FOUND", message: "Customer not found." };
     const due = getCustomerDue(store, c.id);
     if (input.amount > due) {
-      const formattedDue = (due / 100).toLocaleString("en-IN", {
+      const locale = store.settings.numberLocale ?? "en-IN";
+      const sym = store.settings.currencySymbol ?? "Rs.";
+      const formattedDue = (due / 100).toLocaleString(locale, {
         minimumFractionDigits: due % 100 !== 0 ? 2 : 0,
       });
       throw {
         code: "RULE",
-        message: `Payment exceeds balance due (Rs. ${formattedDue}).`,
+        message: `Payment exceeds balance due (${sym} ${formattedDue}).`,
       };
     }
     store.customerPayments.push({

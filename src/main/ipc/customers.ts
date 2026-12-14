@@ -2,6 +2,7 @@ import type BetterSqlite3 from "better-sqlite3";
 import { z } from "zod";
 import { recordAuditSafe } from "../db/repositories/audit";
 import * as customersRepo from "../db/repositories/customers";
+import { formatCard } from "../domain/money";
 import { handle } from "./handle";
 
 const saveSchema = z.object({
@@ -75,7 +76,7 @@ export function register(_db: BetterSqlite3.Database): void {
       action: "KHATA_PAYMENT",
       entityType: "customer",
       entityId: detail.id,
-      summary: `Received Rs. ${(input.amount / 100).toFixed(2)} from ${detail.name}`,
+      summary: `Received ${formatCard(input.amount)} from ${detail.name}`,
     });
     return detail;
   });

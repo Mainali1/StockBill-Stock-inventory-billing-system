@@ -43,6 +43,7 @@ export const CHANNELS = [
   "sales:delete",
   "sales:getBill",
   "sales:createReturn",
+  "sales:voidBill",
   "dashboard:get",
   "dashboard:getLowStock",
   "reports:get",

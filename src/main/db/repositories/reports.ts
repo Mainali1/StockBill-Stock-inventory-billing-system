@@ -24,7 +24,9 @@ export function getSaleFacts(
       s.unit_cost AS unitCost
     FROM sales s
     JOIN products p ON p.id = s.product_id
+    LEFT JOIN sale_bills b ON b.bill_no = s.bill_no
     WHERE s.sold_at >= ? AND s.sold_at <= ?
+      AND (b.id IS NULL OR b.voided_at IS NULL)
     ORDER BY s.sold_at ASC, s.id ASC
   `
     )

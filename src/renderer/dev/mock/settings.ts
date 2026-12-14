@@ -122,6 +122,13 @@ const settingsMock: MockModule = {
     ) {
       throw { code: "VALIDATION", message: "Upload a valid PNG, JPEG, or WebP QR image." };
     }
+    const currencySymbol = input.currencySymbol?.trim() || store.settings.currencySymbol || "₹";
+    const numberLocale =
+      input.numberLocale === "en-US" || input.numberLocale === "en-IN"
+        ? input.numberLocale
+        : store.settings.numberLocale ?? "en-IN";
+    const taxLabel = input.taxLabel?.trim() || store.settings.taxLabel || "GST";
+    const taxIdLabel = input.taxIdLabel?.trim() || store.settings.taxIdLabel || "GSTIN";
     store.settings = {
       shopName,
       address: input.address?.trim() ?? "",
@@ -131,6 +138,10 @@ const settingsMock: MockModule = {
       receiptFooter: input.receiptFooter?.trim() ?? "",
       paymentQrLabel: input.paymentQrLabel !== undefined ? input.paymentQrLabel.trim() : store.settings.paymentQrLabel ?? "",
       paymentQrDataUrl: rawQr || null,
+      currencySymbol,
+      numberLocale,
+      taxLabel,
+      taxIdLabel,
     };
     saveStore();
     return { ...store.settings };

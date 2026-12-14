@@ -91,7 +91,7 @@ function getClientIp(req: IncomingMessage): string {
 }
 
 export class SyncHostServer {
-  private readonly db: BetterSqlite3.Database;
+  private db: BetterSqlite3.Database;
   private readonly port: number;
   private readonly host: string;
   private readonly getPairingKey: () => string;
@@ -111,6 +111,10 @@ export class SyncHostServer {
     this.host = options.host ?? "0.0.0.0";
     this.getPairingKey = options.getPairingKey;
     this.onSyncEvent = options.onSyncEvent;
+  }
+
+  setDatabase(db: BetterSqlite3.Database): void {
+    this.db = db;
   }
 
   getPort(): number {
@@ -239,6 +243,7 @@ export class SyncHostServer {
     }
     return new Promise((resolve) => {
       server.close(() => resolve());
+      (server as Server & { closeAllConnections?: () => void }).closeAllConnections?.();
     });
   }
 

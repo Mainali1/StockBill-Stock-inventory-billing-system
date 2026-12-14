@@ -244,61 +244,51 @@ describe("SAL-2: Save sales transaction, stock decrement, and oversell guards", 
   });
 });
 
-describe("SAL-4: Edit and delete sale rows with stock restoration", () => {
+describe("SAL-4: Immutable finalized bills and owner-only audited bill voiding", () => {
   let db: BetterSqlite3.Database;
 
   beforeEach(() => {
     db = openDatabase(":memory:");
     setDatabase(db);
-    setSession({ userId: 1, username: "admin" });
+    setSession({ userId: 1, username: "admin", role: "owner" });
 
     db.prepare("INSERT INTO suppliers (id, name) VALUES (1, 'Supplier A')").run();
-    const insertProd = db.prepare(`
+    db.prepare(`
       INSERT INTO products (id, name, code, category, supplier_id, cost, price, quantity, reorder_level, archived)
-      VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
-    `);
-
-    insertProd.run(1, "Basmati Rice 5kg", "RICE5", "Grocery", 98000, 115000, 20, 10, 0);
+      VALUES (1, 'Basmati Rice 5kg', 'RICE5', 'Grocery', 1, 98000, 115000, 20, 10, 0)
+    `).run();
+    db.prepare(`
+      INSERT INTO customers (id, name, phone, address, created_at)
+      VALUES (1, 'Sita Traders', '9800000000', 'Kathmandu', '2026-11-01 09:00')
+    `).run();
   });
 
-  it("SAL-4: editing quantity applies the stock difference", async () => {
-    const { updateSaleHandler } = await import("./sales");
+  it("SAL-4: updateSaleHandler and deleteSaleHandler refuse modifying finalized sales", async () => {
+    const { updateSaleHandler, deleteSaleHandler } = await import("./sales");
 
     db.prepare(`
       INSERT INTO sales (id, product_id, quantity, unit_price, unit_cost, sold_at)
       VALUES (10, 1, 5, 115000, 98000, '2026-11-03 10:00')
     `).run();
 
-    const res = await updateSaleHandler(
+    const updRes = await updateSaleHandler(
       { id: 10, quantity: 3, unitPrice: 115000, soldAt: "2026-11-03 10:00" },
-      { db, session: { userId: 1, username: "admin" } }
+      { db, session: { userId: 1, username: "admin", role: "owner" } },
     );
-    expect(res.ok).toBe(true);
+    expect(updRes.ok).toBe(false);
+    if (!updRes.ok) {
+      expect(updRes.error.code).toBe("RULE");
+      expect(updRes.error.message).toMatch(/immutable|cannot be edited/i);
+    }
 
-    const prod = db.prepare("SELECT quantity FROM products WHERE id = 1").get() as { quantity: number };
-    expect(prod.quantity).toBe(22);
-
-    const sale = db.prepare("SELECT quantity FROM sales WHERE id = 10").get() as { quantity: number };
-    expect(sale.quantity).toBe(3);
-  });
-
-  it("SAL-4: editing to a quantity above available stock is rejected", async () => {
-    const { updateSaleHandler } = await import("./sales");
-
-    db.prepare(`
-      INSERT INTO sales (id, product_id, quantity, unit_price, unit_cost, sold_at)
-      VALUES (10, 1, 5, 115000, 98000, '2026-11-03 10:00')
-    `).run();
-
-    const res = await updateSaleHandler(
-      { id: 10, quantity: 26, unitPrice: 115000, soldAt: "2026-11-03 10:00" },
-      { db, session: { userId: 1, username: "admin" } }
+    const delRes = await deleteSaleHandler(
+      { id: 10 },
+      { db, session: { userId: 1, username: "admin", role: "owner" } },
     );
-
-    expect(res.ok).toBe(false);
-    if (!res.ok) {
-      expect(res.error.code).toBe("RULE");
-      expect(res.error.message).toBe("Only 25 of Basmati Rice 5kg in stock.");
+    expect(delRes.ok).toBe(false);
+    if (!delRes.ok) {
+      expect(delRes.error.code).toBe("RULE");
+      expect(delRes.error.message).toMatch(/immutable|cannot be deleted/i);
     }
 
     const prod = db.prepare("SELECT quantity FROM products WHERE id = 1").get() as { quantity: number };
@@ -307,80 +297,117 @@ describe("SAL-4: Edit and delete sale rows with stock restoration", () => {
     expect(sale.quantity).toBe(5);
   });
 
-  it("SAL-4: editing the date-time moves the row to another day", async () => {
-    const { updateSaleHandler, getDaySalesHandler } = await import("./sales");
+  it("SAL-4: only owners can void bills and validation requires a reason of at least 3 chars", async () => {
+    const { saveSaleHandler, voidBillHandler } = await import("./sales");
 
-    db.prepare(`
-      INSERT INTO sales (id, product_id, quantity, unit_price, unit_cost, sold_at)
-      VALUES (10, 1, 2, 115000, 98000, '2026-11-03 10:00')
-    `).run();
-
-    const res = await updateSaleHandler(
-      { id: 10, quantity: 2, unitPrice: 115000, soldAt: "2026-11-05 15:30" },
-      { db, session: { userId: 1, username: "admin" } }
+    const saved = await saveSaleHandler(
+      {
+        soldAt: "2026-11-03 10:00",
+        lines: [{ productId: 1, quantity: 2, unitPrice: 115000 }],
+      },
+      { db, session: { userId: 1, username: "admin", role: "owner" } },
     );
-    expect(res.ok).toBe(true);
+    expect(saved.ok).toBe(true);
+    if (!saved.ok) return;
+    const billNo = saved.data.bills?.[0]?.billNo ?? "";
 
-    const day1 = await getDaySalesHandler({ date: "2026-11-03" }, { db, session: { userId: 1, username: "admin" } });
-    if (day1.ok) expect(day1.data.count).toBe(0);
+    const cashierRes = await voidBillHandler(
+      { billNo, reason: "Wrong item" },
+      { db, session: { userId: 2, username: "clerk", role: "cashier" } },
+    );
+    expect(cashierRes.ok).toBe(false);
+    if (!cashierRes.ok) {
+      expect(cashierRes.error.code).toBe("FORBIDDEN");
+    }
 
-    const day2 = await getDaySalesHandler({ date: "2026-11-05" }, { db, session: { userId: 1, username: "admin" } });
-    if (day2.ok) {
-      expect(day2.data.count).toBe(1);
-      expect(day2.data.rows[0]?.soldAt).toBe("2026-11-05 15:30");
+    const shortReasonRes = await voidBillHandler(
+      { billNo, reason: "ab" },
+      { db, session: { userId: 1, username: "admin", role: "owner" } },
+    );
+    expect(shortReasonRes.ok).toBe(false);
+    if (!shortReasonRes.ok) {
+      expect(shortReasonRes.error.code).toBe("VALIDATION");
     }
   });
 
-  it("SAL-4: deleting restores stock exactly once; deleting twice returns NOT_FOUND", async () => {
-    const { deleteSaleHandler } = await import("./sales");
+  it("SAL-4: voiding restores only unreturned stock, reverses Khata due, and excludes bill from totals and reports", async () => {
+    const { saveSaleHandler, createSaleReturnHandler, voidBillHandler, getDaySalesHandler } =
+      await import("./sales");
+    const { getCustomerDetail } = await import("../db/repositories/customers");
+    const { getDashboardData } = await import("../db/repositories/dashboard");
 
-    db.prepare(`
-      INSERT INTO sales (id, product_id, quantity, unit_price, unit_cost, sold_at)
-      VALUES (10, 1, 4, 115000, 98000, '2026-11-03 10:00')
-    `).run();
-
-    const res1 = await deleteSaleHandler({ id: 10 }, { db, session: { userId: 1, username: "admin" } });
-    expect(res1.ok).toBe(true);
-
-    const prod = db.prepare("SELECT quantity FROM products WHERE id = 1").get() as { quantity: number };
-    expect(prod.quantity).toBe(24);
-
-    const saleCount = (db.prepare("SELECT COUNT(*) as cnt FROM sales WHERE id = 10").get() as { cnt: number }).cnt;
-    expect(saleCount).toBe(0);
-
-    const res2 = await deleteSaleHandler({ id: 10 }, { db, session: { userId: 1, username: "admin" } });
-    expect(res2.ok).toBe(false);
-    if (!res2.ok) {
-      expect(res2.error.code).toBe("NOT_FOUND");
-    }
-    const prodAfter = db.prepare("SELECT quantity FROM products WHERE id = 1").get() as { quantity: number };
-    expect(prodAfter.quantity).toBe(24);
-  });
-
-  it("SAL-4: edit never changes unit cost or product", async () => {
-    const { updateSaleHandler } = await import("./sales");
-
-    db.prepare(`
-      INSERT INTO sales (id, product_id, quantity, unit_price, unit_cost, sold_at)
-      VALUES (10, 1, 2, 115000, 98000, '2026-11-03 10:00')
-    `).run();
-
-    db.prepare("UPDATE products SET cost = 90000 WHERE id = 1").run();
-
-    const res = await updateSaleHandler(
-      { id: 10, quantity: 3, unitPrice: 120000, soldAt: "2026-11-03 11:00" },
-      { db, session: { userId: 1, username: "admin" } }
+    const saved = await saveSaleHandler(
+      {
+        soldAt: "2026-11-03 10:00",
+        customerId: 1,
+        paymentMethod: "CREDIT",
+        lines: [{ productId: 1, quantity: 5, unitPrice: 115000 }],
+      },
+      { db, session: { userId: 1, username: "admin", role: "owner" } },
     );
-    expect(res.ok).toBe(true);
+    expect(saved.ok).toBe(true);
+    if (!saved.ok) return;
+    const billNo = saved.data.bills?.[0]?.billNo ?? "";
 
-    const sale = db.prepare("SELECT product_id, unit_cost, unit_price FROM sales WHERE id = 10").get() as {
-      product_id: number;
-      unit_cost: number;
-      unit_price: number;
-    };
-    expect(sale.product_id).toBe(1);
-    expect(sale.unit_cost).toBe(98000);
-    expect(sale.unit_price).toBe(120000);
+    // Stock: 20 -> 15; Customer Khata due: 575,000
+    expect((db.prepare("SELECT quantity FROM products WHERE id = 1").get() as { quantity: number }).quantity).toBe(15);
+    expect(getCustomerDetail(db, 1).due).toBe(575000);
+
+    // Partial return of 2 units restores 2 -> stock 17
+    const retRes = await createSaleReturnHandler(
+      {
+        billNo,
+        returnedAt: "2026-11-03 11:00",
+        refundMethod: "CREDIT_NOTE",
+        reason: "2 bags torn",
+        items: [{ productId: 1, quantity: 2 }],
+      },
+      { db, session: { userId: 1, username: "admin", role: "owner" } },
+    );
+    expect(retRes.ok).toBe(true);
+    expect((db.prepare("SELECT quantity FROM products WHERE id = 1").get() as { quantity: number }).quantity).toBe(17);
+
+    // Void remaining bill -> restores remaining 3 units -> stock 20, due 0
+    const voidRes = await voidBillHandler(
+      { billNo, reason: "Customer cancelled order" },
+      { db, session: { userId: 1, username: "admin", role: "owner" } },
+    );
+    expect(voidRes.ok).toBe(true);
+    if (!voidRes.ok) return;
+
+    expect(voidRes.data.voidedAt).toBeTruthy();
+    expect(voidRes.data.voidedBy).toBe("admin");
+    expect(voidRes.data.voidReason).toBe("Customer cancelled order");
+    expect((db.prepare("SELECT quantity FROM products WHERE id = 1").get() as { quantity: number }).quantity).toBe(20);
+    expect(getCustomerDetail(db, 1).due).toBe(0);
+
+    // Excluded from day sales totals & dashboard summary
+    const day = await getDaySalesHandler(
+      { date: "2026-11-03" },
+      { db, session: { userId: 1, username: "admin", role: "owner" } },
+    );
+    expect(day.ok).toBe(true);
+    if (day.ok) {
+      expect(day.data.total).toBe(0);
+      expect(day.data.profit).toBe(0);
+      expect(day.data.count).toBe(0);
+      expect(day.data.rows).toHaveLength(0);
+      expect(day.data.bills?.[0]?.voidedAt).toBeTruthy();
+    }
+
+    const dash = getDashboardData(db, "2026-11-03");
+    expect(dash.sales).toBe(0);
+    expect(dash.profit).toBe(0);
+
+    // Double-void rejected
+    const voidAgain = await voidBillHandler(
+      { billNo, reason: "Duplicate void" },
+      { db, session: { userId: 1, username: "admin", role: "owner" } },
+    );
+    expect(voidAgain.ok).toBe(false);
+    if (!voidAgain.ok) {
+      expect(voidAgain.error.code).toBe("RULE");
+    }
   });
 });
 
@@ -627,6 +654,63 @@ describe("SAL-12: Fractional quantities for weight/volume items", () => {
       quantity: number;
     };
     expect(prodAfterReturn.quantity).toBe(9.25);
+  });
+
+  it("SAL-8: full return across multiple lines with discount and tax refunds exact bill total with zero rounding dust", async () => {
+    const { saveSaleHandler, createSaleReturnHandler } = await import("./sales");
+
+    const saleRes = await saveSaleHandler(
+      {
+        soldAt: "2026-11-05 14:00",
+        discount: 333, // Rs. 3.33 discount
+        applyTax: true,
+        taxRate: 13,
+        lines: [
+          { productId: 1, quantity: 1.5, unitPrice: 18500 }, // 27750
+          { productId: 2, quantity: 3, unitPrice: 4000 }, // 12000
+        ],
+      },
+      { db, session: { userId: 1, username: "admin", role: "owner" } },
+    );
+    expect(saleRes.ok).toBe(true);
+    if (!saleRes.ok) return;
+
+    const bill = saleRes.data.bills?.[0];
+    expect(bill).toBeDefined();
+    if (!bill) return;
+    expect(bill.subtotal).toBe(39750);
+    // taxable = 39417, 13% tax = 5124 -> total = 44541
+    expect(bill.total).toBe(44541);
+
+    // Partial return of item 2 first, then remaining return of item 1
+    const r1 = await createSaleReturnHandler(
+      {
+        billNo: bill.billNo,
+        returnedAt: "2026-11-05 14:30",
+        refundMethod: "CASH",
+        items: [{ productId: 2, quantity: 1 }],
+      },
+      { db, session: { userId: 1, username: "admin", role: "owner" } },
+    );
+    expect(r1.ok).toBe(true);
+    if (!r1.ok) return;
+
+    const r2 = await createSaleReturnHandler(
+      {
+        billNo: bill.billNo,
+        returnedAt: "2026-11-05 15:00",
+        refundMethod: "CASH",
+        items: [
+          { productId: 1, quantity: 1.5 },
+          { productId: 2, quantity: 2 },
+        ],
+      },
+      { db, session: { userId: 1, username: "admin", role: "owner" } },
+    );
+    expect(r2.ok).toBe(true);
+    if (!r2.ok) return;
+
+    expect(r1.data.totalRefund + r2.data.totalRefund).toBe(bill.total);
   });
 });
 

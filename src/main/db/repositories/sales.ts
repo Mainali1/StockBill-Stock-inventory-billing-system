@@ -12,7 +12,7 @@ import type {
   SalesSaveInput,
 } from "@shared/ipc/sales";
 import { isFractionalUnit, isValidUnitQty, lineAmount, roundQty } from "@shared/units";
-import { addDays, hourOf, isValidDateTime } from "../../domain/dates";
+import { addDays, hourOf, isValidDateTime, nowDbDateTime } from "../../domain/dates";
 import { DomainError } from "../../domain/errors";
 import * as settingsRepo from "./settings";
 import { getById, listForPicker, type ProductRecord } from "./products";
@@ -100,6 +100,9 @@ export function getBillByNo(db: BetterSqlite3.Database, billNo: string): SaleBil
         taxRate: number;
         taxAmount: number;
         total: number;
+        voidedAt: string | null;
+        voidedBy: string | null;
+        voidReason: string | null;
       }
     >(
       `SELECT
@@ -116,7 +119,10 @@ export function getBillByNo(db: BetterSqlite3.Database, billNo: string): SaleBil
          b.discount,
          b.tax_rate AS taxRate,
          b.tax_amount AS taxAmount,
-         b.total
+         b.total,
+         b.voided_at AS voidedAt,
+         b.voided_by AS voidedBy,
+         b.void_reason AS voidReason
        FROM sale_bills b
        LEFT JOIN customers c ON c.id = b.customer_id
        WHERE b.bill_no = ?`,
@@ -177,7 +183,9 @@ export function getDaySales(db: BetterSqlite3.Database, date: string): DaySalesD
       `SELECT s.id, s.product_id, p.name as product_name, p.unit, s.quantity, s.unit_price, s.unit_cost, s.sold_at, s.bill_no
        FROM sales s
        JOIN products p ON s.product_id = p.id
+       LEFT JOIN sale_bills b ON b.bill_no = s.bill_no
        WHERE s.sold_at >= ? AND s.sold_at < ?
+         AND (b.id IS NULL OR b.voided_at IS NULL)
        ORDER BY s.sold_at ASC, s.id ASC`,
     )
     .all(start, end);
@@ -240,7 +248,11 @@ export function getDaySales(db: BetterSqlite3.Database, date: string): DaySalesD
 
   const dayReturnIds = db
     .prepare<[string, string], { id: number; billId: number }>(
-      `SELECT id, bill_id AS billId FROM sale_returns WHERE returned_at >= ? AND returned_at < ? ORDER BY id DESC`,
+      `SELECT r.id, r.bill_id AS billId
+       FROM sale_returns r
+       JOIN sale_bills b ON b.id = r.bill_id
+       WHERE r.returned_at >= ? AND r.returned_at < ? AND b.voided_at IS NULL
+       ORDER BY r.id DESC`,
     )
     .all(start, end);
 
@@ -467,6 +479,9 @@ export function createSaleReturn(
   }
 
   const bill = getBillByNo(db, input.billNo);
+  if (bill.voidedAt) {
+    throw new DomainError("RULE", "Voided bills cannot have returns recorded against them.");
+  }
   if (input.refundMethod === "CREDIT_NOTE" && !bill.customerId) {
     throw new DomainError(
       "VALIDATION",
@@ -518,7 +533,7 @@ export function createSaleReturn(
     );
   }
 
-  let totalRefund = 0;
+  let rawReturnSubtotal = 0;
   const returnLines: { productId: number; quantity: number; unitPrice: number }[] = [];
   for (const [productId, reqQty] of consolidatedRequest.entries()) {
     const billed = billedQtyByProduct.get(productId);
@@ -532,8 +547,31 @@ export function createSaleReturn(
         `Cannot return ${reqQty} unit(s); only ${Math.max(0, maxReturnable)} unit(s) remaining on ${bill.billNo}.`,
       );
     }
-    totalRefund += lineAmount(reqQty, billed.unitPrice);
+    rawReturnSubtotal += lineAmount(reqQty, billed.unitPrice);
     returnLines.push({ productId, quantity: roundQty(reqQty), unitPrice: billed.unitPrice });
+  }
+
+  let isReturningAllRemaining = true;
+  for (const [productId, billed] of billedQtyByProduct.entries()) {
+    const returnedBefore = alreadyReturnedMap.get(productId) ?? 0;
+    const returningNow = consolidatedRequest.get(productId) ?? 0;
+    if (roundQty(billed.quantity - returnedBefore - returningNow) > 1e-6) {
+      isReturningAllRemaining = false;
+      break;
+    }
+  }
+
+  const remainingBillRefundable = Math.max(0, bill.total - (bill.returnedAmount ?? 0));
+  let totalRefund = rawReturnSubtotal;
+  if (isReturningAllRemaining) {
+    totalRefund = remainingBillRefundable;
+  } else if (bill.subtotal > 0 && (bill.discount > 0 || bill.taxAmount > 0)) {
+    totalRefund = Math.min(
+      remainingBillRefundable,
+      Math.max(0, Math.round((rawReturnSubtotal * bill.total) / bill.subtotal)),
+    );
+  } else {
+    totalRefund = Math.min(remainingBillRefundable, rawReturnSubtotal);
   }
 
   const reason = input.reason?.trim() || null;
@@ -575,83 +613,77 @@ export function createSaleReturn(
   return created;
 }
 
-export function updateSale(
+export function voidSaleBill(
   db: BetterSqlite3.Database,
-  input: { id: number; quantity: number; unitPrice: number; soldAt: string },
-): void {
-  if (!isValidDateTime(input.soldAt)) {
-    throw new DomainError("VALIDATION", "Enter a valid date and time.");
-  }
-  if (typeof input.quantity !== "number" || !Number.isFinite(input.quantity) || input.quantity <= 0) {
-    throw new DomainError("VALIDATION", "Enter a quantity greater than 0.");
-  }
-  if (!Number.isInteger(input.unitPrice) || input.unitPrice < 0) {
-    throw new DomainError("VALIDATION", "Enter an amount of 0 or more, with at most 2 decimals.");
+  input: { billNo: string; reason: string },
+  actorUsername: string,
+): SaleBillDto {
+  const reason = input.reason?.trim() ?? "";
+  if (reason.length < 3) {
+    throw new DomainError("VALIDATION", "Enter a reason (at least 3 characters) to void this bill.", {
+      reason: "Enter a reason (at least 3 characters).",
+    });
   }
 
-  const existing = db
-    .prepare<[number], { id: number; product_id: number; quantity: number }>(
-      "SELECT id, product_id, quantity FROM sales WHERE id = ?",
-    )
-    .get(input.id);
-
-  if (!existing) {
-    throw new DomainError("NOT_FOUND", "Sale not found.");
+  const bill = getBillByNo(db, input.billNo);
+  if (bill.voidedAt) {
+    throw new DomainError("RULE", `Bill ${bill.billNo} has already been voided.`);
   }
 
-  const product = getById(db, existing.product_id);
-  if (!product) {
-    throw new DomainError("NOT_FOUND", "Product not found.");
+  const alreadyReturnedMap = new Map<number, number>();
+  for (const ret of bill.returns ?? []) {
+    for (const item of ret.items) {
+      alreadyReturnedMap.set(
+        item.productId,
+        roundQty((alreadyReturnedMap.get(item.productId) ?? 0) + item.quantity),
+      );
+    }
   }
 
-  if (!isValidUnitQty(input.quantity, product.unit, { positive: true })) {
-    throw new DomainError(
-      "VALIDATION",
-      isFractionalUnit(product.unit)
-        ? "Enter a quantity greater than 0 (up to 3 decimals)."
-        : "Enter a whole number of 1 or more.",
+  const restoreByProduct = new Map<number, number>();
+  for (const item of bill.items) {
+    restoreByProduct.set(
+      item.productId,
+      roundQty((restoreByProduct.get(item.productId) ?? 0) + item.quantity),
     );
   }
-
-  const roundedQty = roundQty(input.quantity);
-  const delta = roundQty(existing.quantity - roundedQty);
-  const availableStock = roundQty(product.quantity + existing.quantity);
-
-  if (product.quantity + delta < -1e-9) {
-    throw new DomainError("RULE", `Only ${availableStock} of ${product.name} in stock.`);
+  for (const [productId, returnedQty] of alreadyReturnedMap.entries()) {
+    const billedQty = restoreByProduct.get(productId) ?? 0;
+    restoreByProduct.set(productId, Math.max(0, roundQty(billedQty - returnedQty)));
   }
 
-  const runTransaction = db.transaction(() => {
-    db.prepare<[number, number]>(
-      "UPDATE products SET quantity = ROUND(MAX(0, quantity + ?), 3) WHERE id = ?",
-    ).run(delta, product.id);
+  const voidedAt = nowDbDateTime();
+  db.transaction(() => {
+    const restoreStockStmt = db.prepare<[number, number]>(
+      "UPDATE products SET quantity = ROUND(quantity + ?, 3) WHERE id = ?",
+    );
+    for (const [productId, restoreQty] of restoreByProduct.entries()) {
+      if (restoreQty > 0) {
+        restoreStockStmt.run(restoreQty, productId);
+      }
+    }
 
-    db.prepare<[number, number, string, number]>(
-      "UPDATE sales SET quantity = ?, unit_price = ?, sold_at = ? WHERE id = ?",
-    ).run(roundedQty, input.unitPrice, input.soldAt, input.id);
-  });
+    db.prepare<[string, string, string, number]>(
+      "UPDATE sale_bills SET voided_at = ?, voided_by = ?, void_reason = ? WHERE id = ?",
+    ).run(voidedAt, actorUsername, reason, bill.id);
+  })();
 
-  runTransaction();
+  return getBillByNo(db, bill.billNo);
 }
 
-export function deleteSale(db: BetterSqlite3.Database, id: number): void {
-  const existing = db
-    .prepare<[number], { id: number; product_id: number; quantity: number }>(
-      "SELECT id, product_id, quantity FROM sales WHERE id = ?",
-    )
-    .get(id);
+export function updateSale(
+  _db: BetterSqlite3.Database,
+  _input: { id: number; quantity: number; unitPrice: number; soldAt: string },
+): void {
+  throw new DomainError(
+    "RULE",
+    "Finalized sales bills cannot be edited. Void the bill or record a sales return instead.",
+  );
+}
 
-  if (!existing) {
-    throw new DomainError("NOT_FOUND", "Sale not found.");
-  }
-
-  const runTransaction = db.transaction(() => {
-    db.prepare<[number, number]>(
-      "UPDATE products SET quantity = ROUND(quantity + ?, 3) WHERE id = ?",
-    ).run(roundQty(existing.quantity), existing.product_id);
-
-    db.prepare<[number]>("DELETE FROM sales WHERE id = ?").run(id);
-  });
-
-  runTransaction();
+export function deleteSale(_db: BetterSqlite3.Database, _id: number): void {
+  throw new DomainError(
+    "RULE",
+    "Finalized sales bills cannot be deleted. Void the bill or record a sales return instead.",
+  );
 }
